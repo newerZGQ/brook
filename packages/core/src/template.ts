@@ -1,0 +1,403 @@
+import {
+  templateSchema,
+  workflowDefaultsSchema,
+  type EdgeDefinition,
+  type NodeDefinition,
+  type IoSpec,
+  type TemplateValidationIssue,
+  type TemplateValidationResult,
+  type WorkflowDefinition,
+  type WorkflowTemplate,
+} from '@brook/contracts';
+import path from 'node:path';
+
+export interface ValidateTemplateOptions {
+  profileIds?: string[];
+}
+
+export interface TemplateValidationOutcome {
+  template?: WorkflowTemplate;
+  result: TemplateValidationResult;
+  graph?: WorkflowGraphInfo;
+}
+
+export interface WorkflowGraphInfo {
+  nodeIds: string[];
+  entryIds: string[];
+  terminalIds: string[];
+  preds: Map<string, string[]>;
+  succs: Map<string, string[]>;
+  /** Nodes reachable downstream from each node (including itself). */
+  downstream: Map<string, string[]>;
+  /** Nodes that can reach each node (including itself). */
+  ancestors: Map<string, string[]>;
+  /** Topological order. */
+  topo: string[];
+}
+
+export function resolveDefaults(template: WorkflowTemplate) {
+  return workflowDefaultsSchema.parse(template.defaults ?? {});
+}
+
+export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinition {
+  const defaults = resolveDefaults(template);
+  const nodes: NodeDefinition[] = template.nodes.map((node) => ({
+    ...node,
+    inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
+    outputs: node.outputs.map((io) => ({ ...io, required: io.required ?? false })),
+    max_rounds: node.max_rounds ?? defaults.max_rounds,
+    ...(node.ai
+      ? {
+          ai: {
+            agent: node.ai.agent,
+            prompt: node.ai.prompt,
+            retries: node.ai.retries ?? defaults.ai_retries,
+            timeout_seconds: node.ai.timeout_seconds ?? defaults.ai_timeout_seconds,
+          },
+        }
+      : {}),
+  }));
+  return {
+    schema: 'workflow/v1',
+    name: template.name,
+    ...(template.description ? { description: template.description } : {}),
+    source_template: {
+      id: template.id,
+      name: template.name,
+      revision: template.revision,
+    },
+    defaults,
+    nodes,
+    edges: template.edges,
+    rework: template.rework,
+  };
+}
+
+export function workflowFromTemplate(template: WorkflowTemplate): WorkflowDefinition {
+  return normalizeWorkflow(template);
+}
+
+/**
+ * Build graph information for a validated DAG. Returns undefined when the
+ * graph has cycles or invalid edge targets (the caller already reported those).
+ */
+export function analyzeGraph(
+  nodeIds: string[],
+  edges: EdgeDefinition[],
+): WorkflowGraphInfo | undefined {
+  const idSet = new Set(nodeIds);
+  const preds = new Map<string, string[]>();
+  const succs = new Map<string, string[]>();
+  for (const id of nodeIds) {
+    preds.set(id, []);
+    succs.set(id, []);
+  }
+  for (const edge of edges) {
+    if (!idSet.has(edge.from) || !idSet.has(edge.to)) return undefined;
+    preds.get(edge.to)!.push(edge.from);
+    succs.get(edge.from)!.push(edge.to);
+  }
+  // Kahn topological sort, tie-broken by definition order for determinism.
+  const orderIndex = new Map(nodeIds.map((id, i) => [id, i]));
+  const indegree = new Map(nodeIds.map((id) => [id, preds.get(id)!.length]));
+  const ready = nodeIds.filter((id) => indegree.get(id) === 0);
+  ready.sort((a, b) => orderIndex.get(a)! - orderIndex.get(b)!);
+  const topo: string[] = [];
+  while (ready.length > 0) {
+    const id = ready.shift()!;
+    topo.push(id);
+    for (const next of succs.get(id)!) {
+      const d = indegree.get(next)! - 1;
+      indegree.set(next, d);
+      if (d === 0) {
+        ready.push(next);
+        ready.sort((a, b) => orderIndex.get(a)! - orderIndex.get(b)!);
+      }
+    }
+  }
+  if (topo.length !== nodeIds.length) return undefined;
+
+  const downstream = new Map<string, string[]>();
+  const ancestors = new Map<string, string[]>();
+  const collect = (start: string, next: Map<string, string[]>): string[] => {
+    const seen = new Set<string>([start]);
+    const stack = [start];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      for (const n of next.get(current)!) {
+        if (!seen.has(n)) {
+          seen.add(n);
+          stack.push(n);
+        }
+      }
+    }
+    // Return in topological order for deterministic processing.
+    return topo.filter((id) => seen.has(id));
+  };
+  for (const id of nodeIds) {
+    downstream.set(id, collect(id, succs));
+    ancestors.set(id, collect(id, preds));
+  }
+  return {
+    nodeIds,
+    entryIds: nodeIds.filter((id) => preds.get(id)!.length === 0),
+    terminalIds: nodeIds.filter((id) => succs.get(id)!.length === 0),
+    preds,
+    succs,
+    downstream,
+    ancestors,
+    topo,
+  };
+}
+
+function checkIoPath(p: string, kind: 'input' | 'output'): string | undefined {
+  if (!p) return 'path is empty';
+  if (path.posix.isAbsolute(p) || path.win32.isAbsolute(p)) return 'path must be workspace-relative';
+  if (p.includes('\\')) return 'path must use forward slashes';
+  if (p.includes('\0')) return 'path contains an invalid character';
+  if (p.split('/').some((seg) => seg === '..')) return 'path must not contain ".."';
+  const normalized = path.posix.normalize(p);
+  if (normalized.startsWith('..')) return 'path escapes workspace';
+  if (normalized !== p && !p.endsWith('/')) return 'path must be normalized';
+  const isDir = p.endsWith('/');
+  if (kind === 'output') {
+    if (!p.startsWith('artifacts/')) return 'outputs must be under artifacts/';
+    if (isDir) return 'outputs must be files, not directories';
+    if (normalized !== p) return 'path must be normalized';
+    return undefined;
+  }
+  if (!p.startsWith('inputs/') && !p.startsWith('artifacts/')) {
+    return 'inputs must be under inputs/ or artifacts/';
+  }
+  if (isDir && normalized !== p) return 'path must be normalized';
+  return undefined;
+}
+
+export function validateTemplate(
+  input: unknown,
+  options: ValidateTemplateOptions = {},
+): TemplateValidationOutcome {
+  const errors: TemplateValidationIssue[] = [];
+  const warnings: TemplateValidationIssue[] = [];
+  const parsed = templateSchema.safeParse(input);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      errors.push({
+        code: 'schema',
+        message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+        path: issue.path.join('.'),
+        severity: 'error',
+      });
+    }
+    return { result: { valid: false, errors, warnings } };
+  }
+  const template = parsed.data;
+  const nodeIds = template.nodes.map((n) => n.id);
+  const nodeMap = new Map<string, NodeDefinition>();
+
+  if (new Set(nodeIds).size !== nodeIds.length) {
+    errors.push({ code: 'duplicate_node_id', message: 'node ids must be unique', severity: 'error' });
+  }
+  for (const node of template.nodes) {
+    if (nodeMap.has(node.id)) continue;
+    nodeMap.set(node.id, node);
+  }
+  if (template.nodes.length === 0) {
+    errors.push({ code: 'no_nodes', message: 'template must define at least one node', severity: 'error' });
+  }
+
+  const seenEdges = new Set<string>();
+  for (const [i, edge] of template.edges.entries()) {
+    if (!nodeMap.has(edge.from)) {
+      errors.push({
+        code: 'edge_source_missing',
+        message: `edge #${i + 1} references missing source node "${edge.from}"`,
+        severity: 'error',
+      });
+    }
+    if (!nodeMap.has(edge.to)) {
+      errors.push({
+        code: 'edge_target_missing',
+        message: `edge #${i + 1} references missing target node "${edge.to}"`,
+        severity: 'error',
+      });
+    }
+    if (edge.from === edge.to) {
+      errors.push({
+        code: 'self_edge',
+        message: `node "${edge.from}" cannot be its own successor`,
+        nodeId: edge.from,
+        severity: 'error',
+      });
+    }
+    const key = `${edge.from}->${edge.to}`;
+    if (seenEdges.has(key)) {
+      errors.push({
+        code: 'duplicate_edge',
+        message: `duplicate edge ${key}`,
+        severity: 'error',
+      });
+    }
+    seenEdges.add(key);
+  }
+
+  const graph = analyzeGraph(nodeIds, template.edges);
+  if (!graph) {
+    errors.push({
+      code: 'cycle_or_invalid_graph',
+      message: 'workflow edges must form a DAG with valid targets',
+      severity: 'error',
+    });
+  }
+
+  if (graph) {
+    if (graph.entryIds.length === 0) {
+      errors.push({ code: 'no_entry', message: 'workflow must have at least one entry node', severity: 'error' });
+    }
+    if (graph.terminalIds.length === 0) {
+      errors.push({ code: 'no_terminal', message: 'workflow must have at least one terminal node', severity: 'error' });
+    }
+    const reachable = new Set<string>();
+    const stack = [...graph.entryIds];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (reachable.has(id)) continue;
+      reachable.add(id);
+      for (const next of graph.succs.get(id) ?? []) stack.push(next);
+    }
+    for (const node of template.nodes) {
+      if (!reachable.has(node.id)) {
+        errors.push({
+          code: 'unreachable_node',
+          message: `node "${node.id}" is not reachable from any entry node`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+    }
+  }
+
+  const outputOwner = new Map<string, string>();
+  for (const node of template.nodes) {
+    for (const [i, io] of node.outputs.entries()) {
+      const problem = checkIoPath(io.path, 'output');
+      if (problem) {
+        errors.push({
+          code: 'invalid_output_path',
+          message: `node "${node.id}" output #${i + 1} (${io.path}): ${problem}`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+      const owner = outputOwner.get(io.path);
+      if (owner && owner !== node.id) {
+        errors.push({
+          code: 'duplicate_output_path',
+          message: `output "${io.path}" is declared by both "${owner}" and "${node.id}"`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      } else {
+        outputOwner.set(io.path, node.id);
+      }
+    }
+    for (const [i, io] of node.inputs.entries()) {
+      const problem = checkIoPath(io.path, 'input');
+      if (problem) {
+        errors.push({
+          code: 'invalid_input_path',
+          message: `node "${node.id}" input #${i + 1} (${io.path}): ${problem}`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+        continue;
+      }
+      if (io.path.startsWith('artifacts/')) {
+        const ancestors = graph?.ancestors.get(node.id) ?? [];
+        const isDir = io.path.endsWith('/');
+        const match = ancestors.some((ancestorId) => {
+          const ancestor = nodeMap.get(ancestorId);
+          if (!ancestor) return false;
+          return ancestor.outputs.some((out) =>
+            isDir ? out.path.startsWith(io.path) : out.path === io.path,
+          );
+        });
+        if (!match) {
+          errors.push({
+            code: 'input_not_from_ancestor',
+            message: `node "${node.id}" input "${io.path}" must be an output of an ancestor node`,
+            nodeId: node.id,
+            severity: 'error',
+          });
+        }
+      }
+    }
+  }
+
+  // AI and pass-method rules.
+  for (const node of template.nodes) {
+    if (node.ai) {
+      if (!node.ai.prompt.trim()) {
+        errors.push({ code: 'ai_prompt_missing', message: `node "${node.id}" AI prompt must not be empty`, nodeId: node.id, severity: 'error' });
+      }
+      if (!node.ai.agent.trim()) {
+        errors.push({ code: 'ai_agent_missing', message: `node "${node.id}" AI agent profile must not be empty`, nodeId: node.id, severity: 'error' });
+      }
+      if (node.outputs.length === 0) {
+        errors.push({ code: 'ai_without_output', message: `node "${node.id}" has an AI worker but declares no outputs`, nodeId: node.id, severity: 'error' });
+      }
+      if (options.profileIds && !options.profileIds.includes(node.ai.agent)) {
+        warnings.push({ code: 'unknown_agent_profile', message: `node "${node.id}" references unknown agent profile "${node.ai.agent}"`, nodeId: node.id, severity: 'warning' });
+      }
+    }
+    if (node.pass_method === 'ai_ready') {
+      if (!node.ai) {
+        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI worker`, nodeId: node.id, severity: 'error' });
+      }
+      if (!node.outputs.some((o) => o.required)) {
+        errors.push({ code: 'ai_ready_without_required_output', message: `node "${node.id}" uses ai_ready but has no required output`, nodeId: node.id, severity: 'error' });
+      }
+    }
+    const reworkTarget = template.rework[node.id];
+    if (node.pass_method === 'review') {
+      if (!reworkTarget) {
+        errors.push({ code: 'review_without_rework', message: `review node "${node.id}" must declare a rework target`, nodeId: node.id, severity: 'error' });
+      }
+    } else if (reworkTarget) {
+      errors.push({ code: 'rework_on_non_review', message: `non-review node "${node.id}" must not declare a rework target`, nodeId: node.id, severity: 'error' });
+    }
+  }
+
+  for (const [reviewId, targetId] of Object.entries(template.rework)) {
+    const review = nodeMap.get(reviewId);
+    if (!review) {
+      errors.push({ code: 'rework_source_missing', message: `rework source "${reviewId}" does not exist`, nodeId: reviewId, severity: 'error' });
+      continue;
+    }
+    if (review.pass_method !== 'review') {
+      errors.push({ code: 'rework_on_non_review', message: `"${reviewId}" is not a review node but declares a rework target`, nodeId: reviewId, severity: 'error' });
+    }
+    if (!nodeMap.has(targetId)) {
+      errors.push({ code: 'rework_target_missing', message: `rework target "${targetId}" does not exist`, nodeId: reviewId, severity: 'error' });
+      continue;
+    }
+    if (targetId === reviewId) {
+      errors.push({ code: 'rework_target_self', message: `review node "${reviewId}" cannot rework itself`, nodeId: reviewId, severity: 'error' });
+    }
+    const ancestors = graph?.ancestors.get(reviewId) ?? [];
+    if (!ancestors.includes(targetId)) {
+      errors.push({ code: 'rework_target_not_ancestor', message: `rework target "${targetId}" must be an ancestor of "${reviewId}"`, nodeId: reviewId, severity: 'error' });
+    }
+  }
+
+  const valid = errors.length === 0;
+  return {
+    template,
+    graph: graph && valid ? graph : graph,
+    result: { valid, errors, warnings },
+  };
+}
+
+export function ioStatusIsRequired(ios: IoSpec[]): IoSpec[] {
+  return ios.filter((io) => io.required);
+}

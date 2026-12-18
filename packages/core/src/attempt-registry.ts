@@ -1,0 +1,43 @@
+import type { WorkerToolset } from '@brook/agent-runtime';
+
+export interface AttemptRecord {
+  attemptId: string;
+  projectId: string;
+  nodeId: string;
+  round: number;
+  token: string;
+  tools: WorkerToolset;
+  active: boolean;
+  createdAt: string;
+}
+
+export class AttemptRegistry {
+  private readonly byId = new Map<string, AttemptRecord>();
+  private readonly byToken = new Map<string, AttemptRecord>();
+
+  register(record: AttemptRecord): void {
+    this.byId.set(record.attemptId, record);
+    this.byToken.set(record.token, record);
+  }
+
+  get(attemptId: string): AttemptRecord | undefined {
+    return this.byId.get(attemptId);
+  }
+
+  getByToken(token: string): AttemptRecord | undefined {
+    return this.byToken.get(token);
+  }
+
+  revoke(attemptId: string): void {
+    const record = this.byId.get(attemptId);
+    if (record) record.active = false;
+  }
+
+  remove(attemptId: string): void {
+    const record = this.byId.get(attemptId);
+    if (!record) return;
+    record.active = false;
+    this.byId.delete(attemptId);
+    this.byToken.delete(record.token);
+  }
+}

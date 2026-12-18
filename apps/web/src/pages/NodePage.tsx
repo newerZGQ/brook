@@ -1,0 +1,767 @@
+import { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import type { ReopenImpact } from '@brook/contracts';
+import { api, errorMessage } from '../api';
+import { useNodeDetail } from '../hooks';
+import {
+  ErrorBanner,
+  Field,
+  formatDateTime,
+  InfoBanner,
+  Loading,
+  Modal,
+  NodeStatusBadge,
+  PageHeader,
+  PassMethodExplanation,
+  PassMethodLabel,
+} from '../components';
+import type { IoAvailability, NodeDetail, ProjectResponse } from '../types';
+
+type NodeAction = 'submit' | 'approve' | 'request-changes' | 'reject' | 'retry' | 'reopen';
+
+interface ActionVariables {
+  action: NodeAction;
+  body: Record<string, unknown>;
+  revision: number;
+}
+
+const failureLabels: Record<string, string> = {
+  max_rounds: 'Maximum rounds reached',
+  rejected: 'Rejected by owner',
+  ai_retries_exhausted: 'AI retries exhausted',
+};
+
+const waitingLabels: Record<string, string> = {
+  missing_inputs: 'Required inputs are missing',
+  upstream_rework: 'Waiting for upstream rework',
+  review_rework: 'Waiting for reworked content',
+};
+
+function ioStatusText(item: IoAvailability): string {
+  if (!item.exists) return 'Missing';
+  if (item.kind === 'directory') return item.nonEmpty ? 'Directory (non-empty)' : 'Directory (empty)';
+  return item.nonEmpty ? 'Present' : 'Empty';
+}
+
+function ioStatusClass(item: IoAvailability): string {
+  if (!item.exists) return item.required ? 'bad' : 'muted';
+  if (!item.nonEmpty && item.required) return 'warn';
+  return 'good';
+}
+
+function IoTable({
+  title,
+  hint,
+  items,
+  projectId,
+}: {
+  title: string;
+  hint: string;
+  items: IoAvailability[];
+  projectId: string;
+}) {
+  return (
+    <div className="io-block">
+      <div className="card-head">
+        <h2>{title}</h2>
+        <span className="muted small">{hint}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="muted small">None declared for this node.</p>
+      ) : (
+        <table className="io-table">
+          <thead>
+            <tr>
+              <th>Path</th>
+              <th>Required</th>
+              <th>Status</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => {
+              const href =
+                item.kind === 'directory'
+                  ? `/projects/${projectId}/files?dir=${encodeURIComponent(item.path)}`
+                  : `/projects/${projectId}/files?path=${encodeURIComponent(item.path)}`;
+              return (
+                <tr key={item.path}>
+                  <td>
+                    <Link to={href} className="mono-link">
+                      {item.path}
+                    </Link>
+                  </td>
+                  <td>{item.required ? 'Required' : 'Optional'}</td>
+                  <td>
+                    <span className={`io-status ${ioStatusClass(item)}`}>{ioStatusText(item)}</span>
+                  </td>
+                  <td className="muted small">{item.description ?? '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function statusBanner(detail: NodeDetail) {
+  const { state, definition, ai } = detail;
+  if (state.status === 'running' && state.phase === 'ai_drafting') {
+    return (
+      <InfoBanner>
+        AI is drafting this node for round {state.round}
+        {ai.configured ? ` (attempt ${state.ai.attempt} of ${ai.maxAttempts})` : ''}.{' '}
+        {!state.ai.active_attempt_id && 'The attempt is queued. '}
+        In-app editing of the declared outputs is disabled while AI drafts. Direct edits to workspace files are
+        still possible, but the successful attempt will overwrite them.
+      </InfoBanner>
+    );
+  }
+  if (state.status === 'running' && state.phase === 'waiting_for_human') {
+    return (
+      <InfoBanner>
+        {waitingLabels[state.waiting_reason ?? 'missing_inputs']}. Add the required inputs in the{' '}
+        <Link to={`/projects/${detail.projectId}/files?dir=inputs`}>Files</Link> page; the node continues
+        automatically when the inputs arrive.
+      </InfoBanner>
+    );
+  }
+  if (state.status === 'running' && state.phase === 'changes_requested') {
+    return (
+      <InfoBanner>
+        {waitingLabels[state.waiting_reason ?? 'review_rework']}. This node waits until its predecessors pass
+        before it can start its next round.
+      </InfoBanner>
+    );
+  }
+  if (state.status === 'running' && state.phase === 'awaiting_review') {
+    return <InfoBanner>Content is ready for the owner to review. Approve, Request changes, or Reject below.</InfoBanner>;
+  }
+  if (state.status === 'failed') {
+    return (
+      <div className="banner error">
+        Failed in round {state.round}: {failureLabels[state.failure_reason ?? ''] ?? state.failure_reason ?? 'unknown reason'}.
+        A manual Retry starts a new round and explicitly bypasses the max_rounds limit.
+      </div>
+    );
+  }
+  if (state.status === 'passed') {
+    return (
+      <InfoBanner>
+        This node passed in round {state.round}. Reopen is an explicit owner action: it starts a new round here and
+        cascades to passed downstream nodes. Editing files without Reopen does not change node state.
+      </InfoBanner>
+    );
+  }
+  if (state.status === 'not_run') {
+    return (
+      <InfoBanner>
+        This node has not run yet (round 0). It starts automatically after the project starts and all predecessors of
+        this node have passed.
+      </InfoBanner>
+    );
+  }
+  if (definition.pass_method === 'owner_submit' && state.phase === 'human_work') {
+    return <InfoBanner>Edit the declared outputs in Files, then use Submit when the required outputs are ready.</InfoBanner>;
+  }
+  return null;
+}
+
+export function NodePage() {
+  const { projectId = '', nodeId = '' } = useParams();
+  const queryClient = useQueryClient();
+  const detail = useNodeDetail(projectId, nodeId);
+  const [comment, setComment] = useState('');
+  const [newComment, setNewComment] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [reopenImpact, setReopenImpact] = useState<ReopenImpact | null>(null);
+  const [reopenLoading, setReopenLoading] = useState(false);
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['node', projectId, nodeId] });
+    void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    void queryClient.invalidateQueries({ queryKey: ['events', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+  };
+
+  const action = useMutation({
+    mutationFn: (vars: ActionVariables) =>
+      api<ProjectResponse>(
+        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/${vars.action}`,
+        { method: 'POST', body: vars.body, ifMatch: vars.revision },
+      ),
+    onSuccess: () => {
+      setLocalError(null);
+      setComment('');
+      setReopenImpact(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setLocalError(errorMessage(err));
+      setReopenImpact(null);
+      invalidate();
+    },
+  });
+
+  const addComment = useMutation({
+    mutationFn: () =>
+      api<{ comment: unknown }>(
+        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/comments`,
+        { method: 'POST', body: { body: newComment } },
+      ),
+    onSuccess: () => {
+      setNewComment('');
+      setLocalError(null);
+      invalidate();
+    },
+    onError: (err) => setLocalError(errorMessage(err)),
+  });
+
+  const updateComment = useMutation({
+    mutationFn: (vars: { commentId: string; status: 'open' | 'resolved' }) =>
+      api<unknown>(
+        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(
+          nodeId,
+        )}/comments/${encodeURIComponent(vars.commentId)}`,
+        { method: 'PATCH', body: { status: vars.status } },
+      ),
+    onSuccess: () => {
+      setLocalError(null);
+      invalidate();
+    },
+    onError: (err) => setLocalError(errorMessage(err)),
+  });
+
+  if (detail.isLoading) return <Loading label="Loading node…" />;
+  if (detail.error) return <ErrorBanner message={errorMessage(detail.error)} />;
+  if (!detail.data) return null;
+  const node = detail.data;
+  const { state, definition, ai, availableActions } = node;
+  const can = (name: string) => availableActions.includes(name);
+  const error = localError || (action.error ? errorMessage(action.error) : null);
+
+  const runAction = (actionName: NodeAction, body: Record<string, unknown>) => {
+    setLocalError(null);
+    action.mutate({ action: actionName, body, revision: state.revision });
+  };
+
+  const submit = () => runAction('submit', {});
+  const approve = () => runAction('approve', { ...(comment.trim() ? { comment: comment.trim() } : {}) });
+  const reject = () => runAction('reject', { ...(comment.trim() ? { comment: comment.trim() } : {}) });
+  const requestChanges = () => {
+    if (!comment.trim()) {
+      setLocalError('A comment is required to request changes.');
+      return;
+    }
+    runAction('request-changes', { comment: comment.trim() });
+  };
+
+  const openReopen = async () => {
+    setLocalError(null);
+    setReopenLoading(true);
+    try {
+      const impact = await api<ReopenImpact>(
+        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/reopen-impact`,
+      );
+      setReopenImpact(impact);
+    } catch (err) {
+      setLocalError(errorMessage(err));
+      invalidate();
+    } finally {
+      setReopenLoading(false);
+    }
+  };
+
+  const confirmReopen = () => {
+    if (!reopenImpact) return;
+    setLocalError(null);
+    action.mutate({
+      action: 'reopen',
+      body: { impactToken: reopenImpact.impactToken },
+      revision: state.revision,
+    });
+  };
+
+  return (
+    <div>
+      <PageHeader
+        breadcrumb={<Link to={`/projects/${projectId}`}>← Project</Link>}
+        title={
+          <span className="title-with-badge">
+            {definition.title} <NodeStatusBadge node={state} />
+          </span>
+        }
+        subtitle={
+          <>
+            <code>{definition.id}</code> · <PassMethodLabel method={definition.pass_method} /> ·{' '}
+            <PassMethodExplanation method={definition.pass_method} />
+          </>
+        }
+        actions={
+          <>
+            <Link className="button" to={`/projects/${projectId}`}>
+              Project
+            </Link>
+            <Link className="button" to={`/projects/${projectId}/files`}>
+              Files
+            </Link>
+          </>
+        }
+      />
+      <ErrorBanner message={error} />
+      {statusBanner(node)}
+
+      <div className="node-layout">
+        <div className="node-main">
+          <div className="card">
+            <div className="card-head">
+              <h2>Owner actions</h2>
+              <span className="muted small">Node revision {state.revision}</span>
+            </div>
+            {definition.pass_method === 'review' && state.phase === 'awaiting_review' && (
+              <div className="action-panel">
+                <Field
+                  label="Review comment"
+                  hint="Required for Request changes; optional for Approve and Reject. The comment is included in the generated record file."
+                >
+                  <textarea
+                    rows={3}
+                    value={comment}
+                    onChange={(event) => setComment(event.target.value)}
+                    placeholder="Explain your decision or what should change…"
+                  />
+                </Field>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={!can('approve') || action.isPending}
+                    title={!can('approve') ? 'Required inputs or outputs are missing' : undefined}
+                    onClick={approve}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="button warning"
+                    disabled={!can('request-changes') || action.isPending}
+                    onClick={requestChanges}
+                  >
+                    Request changes
+                  </button>
+                  <button
+                    type="button"
+                    className="button danger"
+                    disabled={!can('reject') || action.isPending}
+                    onClick={reject}
+                  >
+                    Reject
+                  </button>
+                </div>
+                {!can('approve') && (
+                  <p className="muted small">
+                    Approve becomes available after the required inputs exist and the required outputs are present.
+                  </p>
+                )}
+                {node.reworkTarget && (
+                  <p className="muted small">
+                    Request changes creates a change request and returns work to <code>{node.reworkTarget}</code>.
+                  </p>
+                )}
+              </div>
+            )}
+            {definition.pass_method === 'owner_submit' && (
+              <div className="action-panel">
+                <p className="muted small">
+                  Submit passes the node when the required inputs exist and the required outputs are present and
+                  non-empty.
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={!can('submit') || action.isPending}
+                    title={!can('submit') ? 'Not available in the current phase or required files are missing' : undefined}
+                    onClick={submit}
+                  >
+                    Submit
+                  </button>
+                </div>
+              </div>
+            )}
+            {state.status === 'failed' && (
+              <div className="action-panel">
+                <p className="muted small">
+                  Retry starts round {state.round + 1} and clears the failure reason. Manual retry overrides the
+                  automatic max_rounds limit.
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={!can('retry') || action.isPending}
+                    onClick={() => runAction('retry', {})}
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            )}
+            {state.status === 'passed' && (
+              <div className="action-panel">
+                <p className="muted small">
+                  Reopen starts a new round for this node and all passed downstream nodes. You will see the affected
+                  nodes before confirming.
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!can('reopen') || action.isPending || reopenLoading}
+                    onClick={() => void openReopen()}
+                  >
+                    {reopenLoading ? 'Calculating impact…' : 'Reopen…'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!['submit', 'approve', 'request-changes', 'reject', 'retry', 'reopen'].some(can) &&
+              state.status !== 'failed' &&
+              state.status !== 'passed' && (
+                <p className="muted small">
+                  No pass/fail action is available while this node is {state.status === 'running' ? `running · ${state.phase}` : state.status}.
+                </p>
+              )}
+          </div>
+
+          <div className="card">
+            <IoTable title="Declared inputs" hint="Read-only snapshot for each AI attempt" items={node.inputs} projectId={projectId} />
+            <div className="divider" />
+            <IoTable title="Declared outputs" hint="Current workspace artifacts" items={node.outputs} projectId={projectId} />
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>AI worker</h2>
+              {definition.ai ? (
+                <span className="muted small">Automatic · no manual Generate button</span>
+              ) : (
+                <span className="muted small">Not configured</span>
+              )}
+            </div>
+            {definition.ai ? (
+              <>
+                <div className="attempt-grid">
+                  <div>
+                    <span className="stat-label">Agent profile</span>
+                    <div>{definition.ai.agent}</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Retries</span>
+                    <div>{definition.ai.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Timeout</span>
+                    <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Attempts this round</span>
+                    <div>{state.ai.attempt}</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Active attempt</span>
+                    <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Completed round</span>
+                    <div>{state.ai.completed_round || '—'}</div>
+                  </div>
+                </div>
+                <details className="prompt-details">
+                  <summary>Stage prompt</summary>
+                  <pre>{definition.ai.prompt}</pre>
+                </details>
+                {node.attempts.length === 0 ? (
+                  <p className="muted small">No attempts recorded yet.</p>
+                ) : (
+                  <table className="io-table attempt-table">
+                    <thead>
+                      <tr>
+                        <th>Attempt</th>
+                        <th>Round</th>
+                        <th>Status</th>
+                        <th>Runtime / profile</th>
+                        <th>Started</th>
+                        <th>Failure / summary</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {node.attempts.map((attempt) => (
+                        <tr key={attempt.attemptId}>
+                          <td>
+                            #{attempt.attempt ?? '—'}{' '}
+                            <span className="muted small">
+                              <code>{attempt.attemptId.slice(0, 14)}</code>
+                            </span>
+                          </td>
+                          <td>{attempt.round ?? '—'}</td>
+                          <td>{attempt.status ?? '—'}</td>
+                          <td className="small">
+                            {attempt.runtimeId ?? '—'} / {attempt.profileId ?? '—'}
+                          </td>
+                          <td className="small">{formatDateTime(attempt.startedAt)}</td>
+                          <td className="small">
+                            {attempt.failureCode
+                              ? `${attempt.failureCode}${attempt.failureMessage ? `: ${attempt.failureMessage}` : ''}`
+                              : attempt.summary ?? '—'}
+                            {attempt.sessionRef && (
+                              <div className="muted mono-small">{attempt.sessionRef}</div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </>
+            ) : (
+              <p className="muted small">
+                This node does not use an AI worker. Complete it by editing files and using its pass method
+                (<PassMethodLabel method={definition.pass_method} />).
+              </p>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Change requests</h2>
+              <span className="muted small">{node.openChangeRequestsForTarget.length} open for this node</span>
+            </div>
+            {node.changeRequests.length === 0 ? (
+              <p className="muted small">No change requests touch this node.</p>
+            ) : (
+              <ul className="simple-list">
+                {node.changeRequests.map((cr) => (
+                  <li key={cr.id}>
+                    <div className="list-row-head">
+                      <span>
+                        <code>{cr.sourceNode}</code> → <code>{cr.targetNode}</code>
+                      </span>
+                      <span className={`pill ${cr.status === 'open' ? 'warn' : 'good'}`}>{cr.status}</span>
+                    </div>
+                    <p>{cr.comment}</p>
+                    <div className="muted small">
+                      Created {formatDateTime(cr.createdAt)} · Round {cr.sourceRound}
+                      {cr.resolvedAt ? ` · Resolved ${formatDateTime(cr.resolvedAt)}` : ''}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Comments</h2>
+              <span className="muted small">{node.comments.length} total · no @mentions or notifications</span>
+            </div>
+            {node.comments.length === 0 ? (
+              <p className="muted small">No comments yet.</p>
+            ) : (
+              <ul className="comment-list">
+                {node.comments.map((item) => (
+                  <li key={item.id} className={item.status === 'resolved' ? 'resolved' : undefined}>
+                    <div className="list-row-head">
+                      <span className="muted small">
+                        {item.author} · {formatDateTime(item.createdAt)}
+                      </span>
+                      <span className="comment-actions">
+                        <span className={`pill ${item.status === 'open' ? 'warn' : 'good'}`}>{item.status}</span>
+                        <button
+                          type="button"
+                          className="link-button"
+                          disabled={updateComment.isPending}
+                          onClick={() =>
+                            updateComment.mutate({
+                              commentId: item.id,
+                              status: item.status === 'open' ? 'resolved' : 'open',
+                            })
+                          }
+                        >
+                          {item.status === 'open' ? 'Resolve' : 'Reopen'}
+                        </button>
+                      </span>
+                    </div>
+                    <p>{item.body}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="action-panel comment-form">
+              <Field label="Add comment" hint="Comments are feedback only; they never change node state. Open comments are included in AI rework input.">
+                <textarea
+                  rows={2}
+                  value={newComment}
+                  onChange={(event) => setNewComment(event.target.value)}
+                  placeholder="Leave feedback on the current content…"
+                />
+              </Field>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!newComment.trim() || addComment.isPending}
+                  onClick={() => addComment.mutate()}
+                >
+                  {addComment.isPending ? 'Adding…' : 'Add comment'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside className="node-side">
+          <div className="card">
+            <div className="card-head">
+              <h2>State</h2>
+            </div>
+            <dl className="kv">
+              <dt>Status</dt>
+              <dd>
+                <NodeStatusBadge node={state} />
+              </dd>
+              <dt>Round</dt>
+              <dd>{state.round}</dd>
+              <dt>Phase</dt>
+              <dd>{state.phase ?? '—'}</dd>
+              <dt>Waiting reason</dt>
+              <dd>{state.waiting_reason ? waitingLabels[state.waiting_reason] ?? state.waiting_reason : '—'}</dd>
+              <dt>Round pending</dt>
+              <dd>{state.round_pending ? 'Yes — review waits for new content' : 'No'}</dd>
+              <dt>Failure reason</dt>
+              <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
+              <dt>Max rounds</dt>
+              <dd>{definition.max_rounds ?? node.state.round}</dd>
+              <dt>Rework target</dt>
+              <dd>{node.reworkTarget ?? '—'}</dd>
+              <dt>Updated</dt>
+              <dd>{formatDateTime(state.updated_at)}</dd>
+            </dl>
+            <p className="muted small">
+              Status, round, and phase are persisted in <code>progress/nodes/{nodeId}/node.yaml</code>.
+            </p>
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Review record</h2>
+            </div>
+            {state.last_decision ? (
+              <div className="last-decision">
+                <div className="muted small">Last decision</div>
+                <div className="decision-line">
+                  <strong>{state.last_decision.decision.replace('_', ' ')}</strong> · round {state.last_decision.round}
+                </div>
+                <div className="muted small">
+                  {formatDateTime(state.last_decision.at)} by {state.last_decision.by}
+                </div>
+                {state.last_decision.comment && <p>{state.last_decision.comment}</p>}
+              </div>
+            ) : (
+              <p className="muted small">No review decision recorded yet.</p>
+            )}
+            <p className="muted small">
+              Generated file:{' '}
+              {node.recordFile.exists ? (
+                <Link to={`/projects/${projectId}/files?path=${encodeURIComponent(node.recordFile.path)}`}>
+                  {node.recordFile.path}
+                </Link>
+              ) : (
+                <code>{node.recordFile.path}</code>
+              )}
+              {node.recordFile.exists ? '' : ' (not generated yet)'}
+            </p>
+            <p className="muted small">
+              Records are overwritten on the next decision and are not version history.
+            </p>
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h2>Scope reminders</h2>
+            </div>
+            <ul className="scope-list">
+              <li>No manual Generate/Regenerate: entering Running starts AI automatically.</li>
+              <li>No artifact versions, diffs, or rollback.</li>
+              <li>No reviewers, roles, or multi-user approvals — the single owner decides.</li>
+              <li>Editing files never passes, fails, or reopens a node by itself.</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+
+      {reopenImpact && (
+        <Modal
+          title="Confirm reopen"
+          onClose={() => setReopenImpact(null)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setReopenImpact(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button primary"
+                disabled={action.isPending}
+                onClick={confirmReopen}
+              >
+                {action.isPending ? 'Reopening…' : 'Reopen affected nodes'}
+              </button>
+            </>
+          }
+        >
+          <p>
+            Reopening <strong>{definition.title}</strong> starts a new round for the affected nodes below. Nodes
+            with an AI worker run again automatically, and passed downstream content is invalidated.
+          </p>
+          <table className="io-table">
+            <thead>
+              <tr>
+                <th>Node</th>
+                <th>Round</th>
+                <th>Warning</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reopenImpact.affected.map((plan) => (
+                <tr key={plan.nodeId}>
+                  <td>
+                    {plan.nodeTitle} <code>{plan.nodeId}</code>
+                  </td>
+                  <td>
+                    {plan.currentRound} → {plan.nextRound}
+                  </td>
+                  <td>
+                    {plan.willExceedMaxRounds ? (
+                      <span className="io-status warn">Exceeds max_rounds — node will fail and need manual Retry</span>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted small">
+            The impact token is tied to the current project revision. If anything changes before you confirm, the
+            request returns 409 and you must review the impact again.
+          </p>
+        </Modal>
+      )}
+    </div>
+  );
+}

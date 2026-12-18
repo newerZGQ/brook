@@ -1,0 +1,61 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+import { appConfigSchema, type AppConfig } from '@brook/contracts';
+import { atomicWrite, ensureDir, toYaml } from './fs.js';
+
+export function defaultAppConfig(appDataDir: string): AppConfig {
+  const dshHome = process.env.DSH_HOME ?? '';
+  return appConfigSchema.parse({
+    server: { host: '127.0.0.1', port: 8787 },
+    agentRuntimes: {
+      fake: { adapter: 'builtin:fake', options: {} },
+      dsh: {
+        adapter: 'builtin:dsh',
+        options: {
+          executable: 'dsh',
+          home: dshHome,
+          workerProfile: 'workflow-worker',
+        },
+      },
+    },
+    agentProfiles: {
+      default: { runtime: 'fake', options: {} },
+      'product-writer': { runtime: 'fake', options: { model: 'fake-product-writer' } },
+      engineering: { runtime: 'fake', options: { model: 'fake-engineering' } },
+    },
+    ai: { concurrency: 1 },
+    paths: {
+      templates: path.join(appDataDir, 'templates'),
+      projects: path.join(appDataDir, 'projects'),
+    },
+  });
+}
+
+function resolvePath(appDataDir: string, p: string | undefined, fallback: string): string {
+  const value = p && p.length > 0 ? p : fallback;
+  return path.isAbsolute(value) ? value : path.resolve(appDataDir, value);
+}
+
+export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
+  await ensureDir(appDataDir);
+  const configPath = path.join(appDataDir, 'config.yaml');
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const created = defaultAppConfig(appDataDir);
+    await atomicWrite(configPath, toYaml(created));
+    return created;
+  }
+  const parsed = appConfigSchema.parse(YAML.parse(raw) ?? {});
+  parsed.paths.templates = resolvePath(appDataDir, parsed.paths.templates, path.join(appDataDir, 'templates'));
+  parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
+  return parsed;
+}
+
+export async function writeConfig(config: AppConfig, appDataDir: string): Promise<void> {
+  await ensureDir(appDataDir);
+  await atomicWrite(path.join(appDataDir, 'config.yaml'), toYaml(config));
+}

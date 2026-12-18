@@ -1,0 +1,97 @@
+import { z } from 'zod';
+
+export const passMethodSchema = z.enum(['owner_submit', 'ai_ready', 'review']);
+export type PassMethod = z.infer<typeof passMethodSchema>;
+
+export const ioSpecSchema = z.object({
+  path: z.string().min(1),
+  required: z.boolean().default(false),
+  description: z.string().optional(),
+});
+export type IoSpec = z.infer<typeof ioSpecSchema>;
+
+export const aiSpecSchema = z.object({
+  agent: z.string().min(1),
+  prompt: z.string().min(1),
+  retries: z.number().int().nonnegative().optional(),
+  timeout_seconds: z.number().int().positive().optional(),
+});
+export type AiSpec = z.infer<typeof aiSpecSchema>;
+
+export const nodeIdSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'node id must match ^[a-z0-9][a-z0-9-]*$');
+
+export const nodeDefSchema = z.object({
+  id: nodeIdSchema,
+  title: z.string().min(1),
+  pass_method: passMethodSchema,
+  inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(ioSpecSchema).default([]),
+  ai: aiSpecSchema.optional(),
+  max_rounds: z.number().int().positive().optional(),
+});
+export type NodeDefinition = z.infer<typeof nodeDefSchema>;
+
+export const edgeSchema = z.object({
+  from: nodeIdSchema,
+  to: nodeIdSchema,
+});
+export type EdgeDefinition = z.infer<typeof edgeSchema>;
+
+export const workflowDefaultsSchema = z.object({
+  max_rounds: z.number().int().positive().default(3),
+  ai_retries: z.number().int().nonnegative().default(2),
+  ai_timeout_seconds: z.number().int().positive().default(1800),
+});
+export type WorkflowDefaults = z.infer<typeof workflowDefaultsSchema>;
+
+export const templateSchema = z.object({
+  schema: z.literal('workflow-template/v1'),
+  id: z.string().min(1).max(100),
+  name: z.string().min(1),
+  revision: z.number().int().positive().default(1),
+  description: z.string().optional(),
+  defaults: workflowDefaultsSchema.optional(),
+  nodes: z.array(nodeDefSchema).min(1),
+  edges: z.array(edgeSchema).default([]),
+  rework: z.record(z.string(), z.string()).default({}),
+});
+export type WorkflowTemplate = z.infer<typeof templateSchema>;
+
+export const templateRefSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  revision: z.number().int().positive(),
+});
+export type TemplateRef = z.infer<typeof templateRefSchema>;
+
+export const workflowSchema = z.object({
+  schema: z.literal('workflow/v1'),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  source_template: templateRefSchema,
+  defaults: workflowDefaultsSchema,
+  nodes: z.array(nodeDefSchema).min(1),
+  edges: z.array(edgeSchema).default([]),
+  rework: z.record(z.string(), z.string()).default({}),
+});
+export type WorkflowDefinition = z.infer<typeof workflowSchema>;
+
+export const templateValidationIssueSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  nodeId: z.string().optional(),
+  path: z.string().optional(),
+  severity: z.enum(['error', 'warning']).default('error'),
+});
+export type TemplateValidationIssue = z.infer<typeof templateValidationIssueSchema>;
+
+export const templateValidationResultSchema = z.object({
+  valid: z.boolean(),
+  errors: z.array(templateValidationIssueSchema),
+  warnings: z.array(templateValidationIssueSchema),
+});
+export type TemplateValidationResult = z.infer<typeof templateValidationResultSchema>;

@@ -1,0 +1,27 @@
+{
+  "name": "brook",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "build:packages": "pnpm --filter @brook/contracts --filter @brook/agent-runtime --filter @brook/core --filter @brook/adapter-fake --filter @brook/adapter-dsh --filter @brook/dsh-worker-plugin build",
+    "predev": "pnpm run build:packages",
+    "dev": "pnpm --parallel --filter @brook/server --filter @brook/web dev",
+    "dev:web": "pnpm --filter @brook/web dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "verify": "pnpm -r build && pnpm -r test",
+    "e2e": "playwright test",
+    "e2e:install": "playwright install chromium",
+    "start": "pnpm --filter @brook/server start"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

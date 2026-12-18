@@ -1,0 +1,222 @@
+import {
+  AGENT_PROTOCOL_VERSION,
+  type AgentRuntimeRegistry,
+  type AttemptHost,
+  type AttemptRequest,
+  type AttemptResult,
+  type WorkerToolset,
+} from '@brook/agent-runtime';
+import type { ProjectActor } from './project-actor.js';
+import { sleep } from './fs.js';
+
+export interface AttemptJob {
+  attemptId: string;
+  projectId: string;
+  nodeId: string;
+  round: number;
+  token: string;
+  request: AttemptRequest;
+  tools: WorkerToolset;
+  runtimeDir: string;
+}
+
+export interface AttemptEnqueuer {
+  enqueue(projectId: string, nodeId: string, round: number): void;
+}
+
+export interface SchedulerOptions {
+  concurrency: number;
+  getActor(projectId: string): ProjectActor | undefined;
+  runtimes: AgentRuntimeRegistry;
+  toolApiBase: string;
+  graceMs?: number;
+  log?: (message: string, details?: Record<string, unknown>) => void;
+}
+
+interface QueueItem {
+  key: string;
+  projectId: string;
+  nodeId: string;
+  round: number;
+}
+
+export class AttemptScheduler implements AttemptEnqueuer {
+  private readonly queue: QueueItem[] = [];
+  private readonly queued = new Set<string>();
+  private readonly stopResolvers = new Map<string, (result: AttemptResult) => void>();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly inFlight = new Set<Promise<void>>();
+  private readonly unhealthyRuntimes = new Set<string>();
+  private running = 0;
+  private stopping = false;
+  private paused = false;
+  /** At most one attempt per project at a time (global cap is separate). */
+  private readonly busyProjects = new Set<string>();
+
+  constructor(private readonly options: SchedulerOptions) {}
+
+  pause(): void {
+    this.paused = true;
+  }
+
+  resume(): void {
+    this.paused = false;
+    this.pump();
+  }
+
+  enqueue(projectId: string, nodeId: string, round: number): void {
+    if (this.stopping) return;
+    const key = `${projectId}:${nodeId}:${round}`;
+    if (this.queued.has(key)) return;
+    this.queued.add(key);
+    this.queue.push({ key, projectId, nodeId, round });
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.paused) return;
+    while (!this.stopping && this.running < this.options.concurrency) {
+      // Pick the earliest queued node whose project has no active attempt.
+      // A project's own queue stays in FIFO order because the earlier item for
+      // that project is always chosen before its later items.
+      const index = this.queue.findIndex((item) => !this.busyProjects.has(item.projectId));
+      if (index === -1) break;
+      const [item] = this.queue.splice(index, 1);
+      this.queued.delete(item.key);
+      this.busyProjects.add(item.projectId);
+      this.running += 1;
+      const promise = this.startJob(item)
+        .catch((err) => {
+          this.options.log?.('attempt job crashed', { error: String((err as Error)?.message ?? err) });
+        })
+        .finally(() => {
+          this.running -= 1;
+          this.busyProjects.delete(item.projectId);
+          this.inFlight.delete(promise);
+          this.pump();
+        });
+      this.inFlight.add(promise);
+    }
+  }
+
+  private async startJob(item: QueueItem): Promise<void> {
+    const actor = this.options.getActor(item.projectId);
+    if (!actor) return;
+    const job = await actor.prepareAttempt(item.nodeId, item.round);
+    if (!job) return;
+
+    const runtime = this.options.runtimes.get(job.request.profile.runtimeId);
+    if (!runtime) {
+      await actor.finishAttempt(job.attemptId, {
+        status: 'failed',
+        code: 'agent_unavailable',
+        message: `agent runtime not registered: ${job.request.profile.runtimeId}`,
+      });
+      return;
+    }
+
+    if (this.unhealthyRuntimes.has(runtime.id)) {
+      const health = await runtime.health(job.request.profile).catch(() => ({ ok: false }));
+      if (!health.ok) {
+        await actor.finishAttempt(job.attemptId, {
+          status: 'failed',
+          code: 'agent_unavailable',
+          message: `agent runtime is unhealthy: ${runtime.id}`,
+        });
+        return;
+      }
+      this.unhealthyRuntimes.delete(runtime.id);
+    }
+
+    const controller = new AbortController();
+    this.controllers.set(job.attemptId, controller);
+    const host: AttemptHost = {
+      signal: controller.signal,
+      tools: job.tools,
+      runtimeDir: job.runtimeDir,
+      report: () => undefined,
+      toolBridge: {
+        baseUrl: this.options.toolApiBase.replace(/\/$/, ''),
+        attemptId: job.attemptId,
+        token: job.token,
+        protocolVersion: AGENT_PROTOCOL_VERSION,
+      },
+    };
+
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const runtimePromise: Promise<AttemptResult> = Promise.resolve()
+      .then(() => runtime.start(job.request, host))
+      .catch(
+        (err): AttemptResult => ({
+          status: 'failed',
+          code: 'adapter_error',
+          message: String((err as Error)?.message ?? err),
+        }),
+      );
+    const timeoutPromise = new Promise<AttemptResult>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        resolve({
+          status: 'failed',
+          code: 'timeout',
+          message: `attempt timed out after ${job.request.timeoutMs}ms`,
+        });
+      }, job.request.timeoutMs);
+    });
+    const stopPromise = new Promise<AttemptResult>((resolve) => {
+      this.stopResolvers.set(job.attemptId, resolve);
+    });
+
+    let result = await Promise.race([runtimePromise, timeoutPromise, stopPromise]);
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    this.stopResolvers.delete(job.attemptId);
+    this.controllers.delete(job.attemptId);
+
+    if (timedOut || result.status === 'failed' && result.code === 'service_stopping') {
+      // The attempt has already lost its token; wait briefly for the adapter to
+      // stop the underlying process, then record the failure.
+      const graceMs = this.options.graceMs ?? 5000;
+      const settled = await Promise.race([
+        runtimePromise.then(() => true),
+        sleep(graceMs).then(() => false),
+      ]);
+      if (!settled) {
+        this.unhealthyRuntimes.add(runtime.id);
+        this.options.log?.('attempt did not settle within grace period', {
+          attemptId: job.attemptId,
+          runtimeId: runtime.id,
+        });
+      }
+      result = timedOut
+        ? {
+            status: 'failed',
+            code: 'timeout',
+            message: `attempt timed out after ${job.request.timeoutMs}ms`,
+          }
+        : { status: 'failed', code: 'service_stopping', message: 'service stopping' };
+    }
+
+    await actor.finishAttempt(job.attemptId, result);
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    for (const [attemptId, resolve] of this.stopResolvers) {
+      this.controllers.get(attemptId)?.abort();
+      resolve({ status: 'failed', code: 'service_stopping', message: 'service stopping' });
+    }
+    this.stopResolvers.clear();
+    if (this.inFlight.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...this.inFlight]),
+        sleep(this.options.graceMs ?? 5000),
+      ]);
+    }
+  }
+
+  pendingCount(): number {
+    return this.queue.length + this.running;
+  }
+}

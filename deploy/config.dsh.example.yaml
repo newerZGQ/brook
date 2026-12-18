@@ -1,0 +1,48 @@
+# Example app-data/config.yaml that binds the workflow's logical agent profiles
+# to the real DSH adapter. Copy this over <app-data>/config.yaml after installing
+# the worker profile:
+#
+#   pnpm --filter @brook/adapter-dsh build
+#   pnpm --filter @brook/dsh-worker-plugin build
+#   DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
+#
+# DSH_HOME (profiles, worker plugin and credentials) stays in the deployment
+# layer and is never copied into a project. The optional `home` option below
+# falls back to process.env.DSH_HOME when omitted.
+schema: app-config/v1
+server:
+  host: 127.0.0.1
+  port: 8787
+agentRuntimes:
+  fake:
+    adapter: "builtin:fake"
+    options: {}
+  dsh:
+    adapter: "builtin:dsh"
+    options:
+      executable: "dsh"
+      workerProfile: "workflow-worker"
+      # home: "/path/to/deployment/dsh-home"  # default: process.env.DSH_HOME or ~/.dsh
+agentProfiles:
+  default:
+    runtime: dsh
+    options:
+      provider: "deepseek-official"
+      model: "deepseek-flash"
+  product-writer:
+    runtime: dsh
+    options:
+      provider: "deepseek-official"
+      model: "deepseek-flash"
+      maxTokens: 32768
+  engineering:
+    runtime: dsh
+    options:
+      provider: "deepseek-official"
+      model: "deepseek-flash"
+      maxTokens: 32768
+ai:
+  concurrency: 1
+paths:
+  templates: templates
+  projects: projects

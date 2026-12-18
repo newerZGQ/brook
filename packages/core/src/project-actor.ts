@@ -1,0 +1,1519 @@
+import {
+  lstatSync,
+  promises as fs,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+import { z } from 'zod';
+import {
+  changeRequestSchema,
+  commentSchema,
+  nodeStateSchema,
+  projectSchema,
+  workflowSchema,
+  type ChangeRequest,
+  type Comment,
+  type ContentDigest,
+  type EventActor,
+  type EventType,
+  type InboxFile,
+  type NodeDefinition,
+  type NodeState,
+  type ProjectEvent,
+  type ProjectMeta,
+  type ProjectStatus,
+  type ReopenImpact,
+  type ReopenedNodePlan,
+  type SseEvent,
+  type WorkflowDefinition,
+} from '@brook/contracts';
+import type {
+  AttemptRequest,
+  AttemptResult,
+  ResolvedAgentProfile,
+  TaskPackage,
+  WorkerToolset,
+} from '@brook/agent-runtime';
+import {
+  AppError,
+  notFound,
+  preconditionFailed,
+  revisionConflict,
+  stateConflict,
+} from './errors.js';
+import {
+  appendLinesFsync,
+  atomicWrite,
+  ensureDir,
+  randomId,
+  randomToken,
+  readJson,
+  sha256,
+  toJson,
+  toYaml,
+} from './fs.js';
+import { analyzeGraph, type WorkflowGraphInfo } from './template.js';
+import {
+  activateNode,
+  allPredsPassed,
+  applyReopen,
+  applyRequestChanges,
+  beginNewRound,
+  computeReopenImpact,
+  failNode,
+  nodeDef,
+  passNode,
+  recheckWaitingInputs,
+  setNodePhase,
+  startProjectNodes,
+  type EngineContext,
+} from './state-machine.js';
+import { FsWorkspaceProbe } from './workspace-probe.js';
+import { buildInbox, buildRecord, deriveProjectStatus } from './projections.js';
+import {
+  cleanupAttemptMaterials,
+  createAttemptMaterials,
+  writeManifest,
+} from './attempt-materials.js';
+import { createAttemptTools } from './attempt-tools.js';
+import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
+import type { AttemptRegistry } from './attempt-registry.js';
+
+export interface ProjectActorOptions {
+  dir: string;
+  scheduler: AttemptEnqueuer;
+  attempts: AttemptRegistry;
+  resolveProfile: (profileId: string) => ResolvedAgentProfile;
+  emitSse: (event: SseEvent) => void;
+  workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
+  now?: () => string;
+  log?: (message: string, details?: Record<string, unknown>) => void;
+}
+
+export interface ProjectSnapshot {
+  project: ProjectMeta;
+  workflow: WorkflowDefinition;
+  nodes: Record<string, NodeState>;
+  comments: Record<string, Comment[]>;
+  changeRequests: ChangeRequest[];
+  inbox: InboxFile;
+  status: ProjectStatus;
+  corrupt: boolean;
+}
+
+interface LoadedProject {
+  meta: ProjectMeta;
+  workflow: WorkflowDefinition;
+  graph: WorkflowGraphInfo;
+  nodes: Map<string, NodeState>;
+  comments: Map<string, Comment[]>;
+  changeRequests: Map<string, ChangeRequest>;
+  lastSeq: number;
+  inbox: InboxFile;
+  corrupt: boolean;
+}
+
+interface DraftState {
+  meta: ProjectMeta;
+  nodes: Map<string, NodeState>;
+  comments: Map<string, Comment[]>;
+  changeRequests: Map<string, ChangeRequest>;
+}
+
+interface CommandContext {
+  commandId: string;
+  actor: EventActor;
+  now: string;
+  draft: DraftState;
+  engine: EngineContext;
+  records: Map<string, string>;
+  emit: (type: EventType, nodeId?: string, data?: Record<string, unknown>, round?: number) => void;
+}
+
+interface JournalFile {
+  path: string;
+  content: string;
+}
+
+interface JournalEntry {
+  schema: string;
+  commandId: string;
+  at: string;
+  projectId: string;
+  events: ProjectEvent[];
+  files: JournalFile[];
+}
+
+function defaultNodeState(nodeId: string, now: string): NodeState {
+  return {
+    schema: 'node-state/v1',
+    node_id: nodeId,
+    status: 'not_run',
+    round: 0,
+    phase: null,
+    revision: 0,
+    waiting_reason: null,
+    round_pending: false,
+    failure_reason: null,
+    ai: { attempt: 0, completed_round: 0, active_attempt_id: null },
+    last_decision: null,
+    updated_at: now,
+  };
+}
+
+export class ProjectActor {
+  private readonly dir: string;
+  private readonly progressDir: string;
+  private readonly workspaceDir: string;
+  private state: LoadedProject | null = null;
+  private serial: Promise<void> = Promise.resolve();
+
+  constructor(private readonly options: ProjectActorOptions) {
+    this.dir = options.dir;
+    this.progressDir = path.join(this.dir, 'progress');
+    this.workspaceDir = path.join(this.dir, 'workspace');
+  }
+
+  private now(): string {
+    return this.options.now ? this.options.now() : new Date().toISOString();
+  }
+
+  private enqueueSerial<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.serial.then(fn, fn);
+    this.serial = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private nodeFile(nodeId: string): string {
+    return path.join(this.progressDir, 'nodes', nodeId, 'node.yaml');
+  }
+
+  private eventsFile(): string {
+    return path.join(this.progressDir, 'events.jsonl');
+  }
+
+  private resolveWorkspace(rel: string): string {
+    const abs = path.resolve(this.workspaceDir, rel);
+    const root = path.resolve(this.workspaceDir);
+    if (abs !== root && !abs.startsWith(root + path.sep)) {
+      throw new Error(`path escapes workspace: ${rel}`);
+    }
+    return abs;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Initialization, recovery and loading
+  // ---------------------------------------------------------------------------
+
+  async init(): Promise<void> {
+    await ensureDir(path.join(this.workspaceDir, 'inputs'));
+    await ensureDir(path.join(this.workspaceDir, 'artifacts'));
+    await ensureDir(path.join(this.workspaceDir, 'records'));
+    await ensureDir(path.join(this.progressDir, 'nodes'));
+    await ensureDir(path.join(this.progressDir, 'runtime', 'journal'));
+    await ensureDir(path.join(this.progressDir, 'runtime', 'attempts'));
+    await this.recoverJournals();
+    await this.load();
+    await this.rebuildDerived();
+    await this.cleanupAttemptDirectories();
+
+    const state = this.state!;
+    if (!state.corrupt) {
+      const activeNodes = [...state.nodes.values()].filter((n) => n.ai.active_attempt_id);
+      if (activeNodes.length > 0) {
+        await this.runCommand(
+          (c) => {
+            for (const def of state.workflow.nodes) {
+              const node = c.draft.nodes.get(def.id);
+              if (!node || !node.ai.active_attempt_id) continue;
+              const attemptId = node.ai.active_attempt_id;
+              const attemptNumber = node.ai.attempt;
+              const maxAttempts = (def.ai?.retries ?? 0) + 1;
+              node.ai.active_attempt_id = null;
+              c.emit(
+                'node.ai.attempt_finished',
+                node.node_id,
+                {
+                  attempt: attemptNumber,
+                  status: 'failed',
+                  code: 'agent_lost_on_restart',
+                  attempt_id: attemptId,
+                },
+                node.round,
+              );
+              if (attemptNumber >= maxAttempts) {
+                failNode(c.engine, node, 'ai_retries_exhausted');
+              }
+            }
+          },
+          { actor: { kind: 'system', id: 'recovery' } },
+        );
+      }
+      this.enqueuePendingAi();
+    }
+  }
+
+  private async recoverJournals(): Promise<void> {
+    const dir = path.join(this.progressDir, 'runtime', 'journal');
+    let names: string[];
+    try {
+      names = await fs.readdir(dir);
+    } catch {
+      return;
+    }
+    const parsed: Array<{ abs: string; journal: JournalEntry }> = [];
+    for (const name of names.filter((n) => n.endsWith('.json'))) {
+      const abs = path.join(dir, name);
+      try {
+        const raw = await fs.readFile(abs, 'utf8');
+        parsed.push({ abs, journal: JSON.parse(raw) as JournalEntry });
+      } catch (err) {
+        this.options.log?.('unreadable journal entry', { file: name, error: String((err as Error).message) });
+      }
+    }
+    parsed.sort((a, b) => {
+      const seqA = a.journal.events?.[0]?.seq ?? Number.MAX_SAFE_INTEGER;
+      const seqB = b.journal.events?.[0]?.seq ?? Number.MAX_SAFE_INTEGER;
+      return seqA - seqB || String(a.journal.at).localeCompare(String(b.journal.at));
+    });
+    for (const item of parsed) {
+      const journal = item.journal;
+      const events = Array.isArray(journal.events) ? journal.events : [];
+      if (events.length > 0) {
+        const lastSeq = await this.readLastSeq();
+        const missing = events
+          .filter((e) => typeof e.seq === 'number' && e.seq > lastSeq)
+          .sort((a, b) => a.seq - b.seq);
+        if (missing.length > 0) {
+          await appendLinesFsync(
+            this.eventsFile(),
+            missing.map((e) => JSON.stringify(e)),
+          );
+        }
+      }
+      for (const file of journal.files ?? []) {
+        if (typeof file?.path !== 'string' || typeof file?.content !== 'string') continue;
+        const abs = path.resolve(this.dir, file.path);
+        if (!abs.startsWith(path.resolve(this.dir) + path.sep)) continue;
+        await atomicWrite(abs, file.content);
+      }
+      await fs.rm(item.abs).catch(() => undefined);
+    }
+  }
+
+  private async readLastSeq(): Promise<number> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.eventsFile(), 'utf8');
+    } catch {
+      return 0;
+    }
+    let max = 0;
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const event = JSON.parse(line) as { seq?: number };
+        if (typeof event.seq === 'number' && event.seq > max) max = event.seq;
+      } catch {
+        // Ignore a partial/truncated trailing line; later writes are still safe.
+      }
+    }
+    return max;
+  }
+
+  private async load(): Promise<void> {
+    const metaRaw = await fs.readFile(path.join(this.progressDir, 'project.yaml'), 'utf8');
+    const meta = projectSchema.parse(YAML.parse(metaRaw));
+    const workflowRaw = await fs.readFile(path.join(this.progressDir, 'workflow.yaml'), 'utf8');
+    let workflow: WorkflowDefinition;
+    try {
+      workflow = workflowSchema.parse(YAML.parse(workflowRaw));
+    } catch (err) {
+      throw new AppError(
+        'internal_error',
+        `project workflow is invalid: ${(err as Error).message}`,
+        undefined,
+        500,
+      );
+    }
+    const corrupt = sha256(workflowRaw) !== meta.workflow_sha256;
+    const graph = analyzeGraph(
+      workflow.nodes.map((n) => n.id),
+      workflow.edges,
+    );
+    if (!graph) {
+      throw new AppError('internal_error', 'project workflow graph is invalid', undefined, 500);
+    }
+
+    const now = this.now();
+    const nodes = new Map<string, NodeState>();
+    for (const def of workflow.nodes) {
+      let node: NodeState;
+      try {
+        const raw = await fs.readFile(this.nodeFile(def.id), 'utf8');
+        node = nodeStateSchema.parse(YAML.parse(raw));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          node = defaultNodeState(def.id, now);
+        } else {
+          throw new AppError(
+            'internal_error',
+            `node state is invalid for ${def.id}: ${(err as Error).message}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      if (node.node_id !== def.id) {
+        throw new AppError('internal_error', `node state file id mismatch for ${def.id}`, undefined, 500);
+      }
+      nodes.set(def.id, node);
+    }
+
+    const comments = new Map<string, Comment[]>();
+    for (const def of workflow.nodes) {
+      let list: Comment[] = [];
+      try {
+        const raw = await fs.readFile(path.join(this.progressDir, 'comments', `${def.id}.json`), 'utf8');
+        list = z.array(commentSchema).parse(JSON.parse(raw));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new AppError(
+            'internal_error',
+            `comments file is invalid for ${def.id}: ${(err as Error).message}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      comments.set(def.id, list);
+    }
+
+    const changeRequests = new Map<string, ChangeRequest>();
+    const crDir = path.join(this.progressDir, 'change-requests');
+    let crFiles: string[] = [];
+    try {
+      crFiles = (await fs.readdir(crDir)).filter((f) => f.endsWith('.json'));
+    } catch {
+      crFiles = [];
+    }
+    for (const file of crFiles) {
+      try {
+        const raw = await fs.readFile(path.join(crDir, file), 'utf8');
+        const cr = changeRequestSchema.parse(JSON.parse(raw));
+        changeRequests.set(cr.id, cr);
+      } catch (err) {
+        throw new AppError(
+          'internal_error',
+          `change request file is invalid: ${file}: ${(err as Error).message}`,
+          undefined,
+          500,
+        );
+      }
+    }
+
+    const lastSeq = await this.readLastSeq();
+    const inbox = buildInbox(meta, workflow, nodes, now);
+    this.state = {
+      meta,
+      workflow,
+      graph,
+      nodes,
+      comments,
+      changeRequests,
+      lastSeq,
+      inbox,
+      corrupt,
+    };
+  }
+
+  private async rebuildDerived(): Promise<void> {
+    const state = this.state;
+    if (!state) return;
+    const inbox = buildInbox(state.meta, state.workflow, state.nodes, this.now());
+    state.inbox = inbox;
+    if (state.corrupt) return;
+    await atomicWrite(path.join(this.progressDir, 'inbox', 'inbox.json'), toJson(inbox));
+    for (const def of state.workflow.nodes) {
+      const node = state.nodes.get(def.id);
+      if (!node?.last_decision) continue;
+      await atomicWrite(
+        path.join(this.workspaceDir, 'records', `${def.id}.md`),
+        buildRecord(state.meta, def, node),
+      );
+    }
+  }
+
+  private async cleanupAttemptDirectories(): Promise<void> {
+    const dir = path.join(this.progressDir, 'runtime', 'attempts');
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      await cleanupAttemptMaterials(path.join(dir, entry.name)).catch(() => undefined);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Serial command execution and durable commit
+  // ---------------------------------------------------------------------------
+
+  private requireLoaded(): LoadedProject {
+    if (!this.state) throw new AppError('internal_error', 'project is not loaded', undefined, 500);
+    return this.state;
+  }
+
+  private cloneDraft(state: LoadedProject): DraftState {
+    return {
+      meta: structuredClone(state.meta),
+      nodes: new Map([...state.nodes].map(([id, node]) => [id, structuredClone(node)])),
+      comments: new Map([...state.comments].map(([id, list]) => [id, structuredClone(list)])),
+      changeRequests: new Map(
+        [...state.changeRequests].map(([id, cr]) => [id, structuredClone(cr)]),
+      ),
+    };
+  }
+
+  private makeEngine(
+    draftNodes: Map<string, NodeState>,
+    emit: EngineContext['emit'],
+    now: string,
+  ): EngineContext {
+    const state = this.requireLoaded();
+    const probe = this.options.workspaceProbe
+      ? this.options.workspaceProbe(this.workspaceDir)
+      : new FsWorkspaceProbe(this.workspaceDir);
+    return {
+      workflow: state.workflow,
+      graph: state.graph,
+      nodes: draftNodes,
+      probe,
+      now: () => now,
+      emit,
+    };
+  }
+
+  private async runCommand<T>(
+    fn: (ctx: CommandContext) => Promise<T> | T,
+    options: { actor?: EventActor } = {},
+  ): Promise<T> {
+    return this.enqueueSerial(async () => {
+      const state = this.requireLoaded();
+      if (state.corrupt) {
+        throw stateConflict(
+          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
+        );
+      }
+      const commandId = randomId('cmd');
+      const now = this.now();
+      const actor: EventActor = options.actor ?? { kind: 'owner', id: state.meta.owner.id };
+      const draft = this.cloneDraft(state);
+      const events: ProjectEvent[] = [];
+      let seq = state.lastSeq;
+      const emit: CommandContext['emit'] = (type, nodeId, data, round) => {
+        seq += 1;
+        events.push({ seq, commandId, at: now, actor, type, nodeId, round, data });
+      };
+      const records = new Map<string, string>();
+      const engine = this.makeEngine(draft.nodes, emit, now);
+      const ctx: CommandContext = { commandId, actor, now, draft, engine, records, emit };
+      const result = await fn(ctx);
+      await this.commit(draft, events, records, { at: now, commandId });
+      return result;
+    });
+  }
+
+  private async commit(
+    draft: DraftState,
+    events: ProjectEvent[],
+    records: Map<string, string>,
+    info: { at: string; commandId: string },
+  ): Promise<void> {
+    const state = this.requireLoaded();
+    const files: JournalFile[] = [];
+    const changedNodeIds: string[] = [];
+    let changed = false;
+
+    for (const [id, node] of draft.nodes) {
+      const old = state.nodes.get(id);
+      if (!old) {
+        changed = true;
+        node.revision = node.revision + 1;
+        node.updated_at = info.at;
+        changedNodeIds.push(id);
+        files.push({ path: `progress/nodes/${id}/node.yaml`, content: toYaml(node) });
+        continue;
+      }
+      if (JSON.stringify(old) !== JSON.stringify(node)) {
+        node.revision = old.revision + 1;
+        node.updated_at = info.at;
+        changed = true;
+        changedNodeIds.push(id);
+        files.push({ path: `progress/nodes/${id}/node.yaml`, content: toYaml(node) });
+      }
+    }
+
+    for (const [id, list] of draft.comments) {
+      const old = state.comments.get(id) ?? [];
+      if (JSON.stringify(old) !== JSON.stringify(list)) {
+        changed = true;
+        files.push({ path: `progress/comments/${id}.json`, content: toJson(list) });
+      }
+    }
+
+    for (const [id, cr] of draft.changeRequests) {
+      const old = state.changeRequests.get(id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(cr)) {
+        changed = true;
+        files.push({ path: `progress/change-requests/${id}.json`, content: toJson(cr) });
+      }
+    }
+
+    let workspaceChanged = false;
+    for (const [nodeId, content] of records) {
+      files.push({ path: `workspace/records/${nodeId}.md`, content });
+      changed = true;
+      workspaceChanged = true;
+    }
+
+    if (!changed && events.length === 0) return;
+
+    draft.meta.revision = state.meta.revision + 1;
+    files.push({ path: 'progress/project.yaml', content: toYaml(draft.meta) });
+    const inbox = buildInbox(draft.meta, state.workflow, draft.nodes, info.at);
+    files.push({ path: 'progress/inbox/inbox.json', content: toJson(inbox) });
+
+    const journal: JournalEntry = {
+      schema: 'command-journal/v1',
+      commandId: info.commandId,
+      at: info.at,
+      projectId: draft.meta.id,
+      events,
+      files,
+    };
+    const journalPath = path.join(
+      this.progressDir,
+      'runtime',
+      'journal',
+      `${info.commandId}.json`,
+    );
+    await atomicWrite(journalPath, toJson(journal));
+    try {
+      if (events.length > 0) {
+        await appendLinesFsync(
+          this.eventsFile(),
+          events.map((e) => JSON.stringify(e)),
+        );
+      }
+      const projectRoot = path.resolve(this.dir) + path.sep;
+      for (const file of files) {
+        const abs = path.resolve(this.dir, file.path);
+        if (!abs.startsWith(projectRoot)) {
+          throw new Error(`journal file escapes project: ${file.path}`);
+        }
+        await atomicWrite(abs, file.content);
+      }
+    } catch (err) {
+      this.options.log?.('commit failed; journal retained for recovery', {
+        error: String((err as Error).message),
+        commandId: info.commandId,
+      });
+      throw new AppError(
+        'internal_error',
+        `failed to persist command: ${(err as Error).message}`,
+        undefined,
+        500,
+      );
+    }
+    await fs.rm(journalPath).catch(() => undefined);
+
+    state.meta = draft.meta;
+    state.nodes = draft.nodes;
+    state.comments = draft.comments;
+    state.changeRequests = draft.changeRequests;
+    if (events.length > 0) state.lastSeq = events[events.length - 1]!.seq;
+    state.inbox = inbox;
+
+    this.afterCommit({
+      changedNodeIds,
+      workspaceChanged,
+      events,
+      at: info.at,
+    });
+  }
+
+  private afterCommit(info: {
+    changedNodeIds: string[];
+    workspaceChanged: boolean;
+    events: ProjectEvent[];
+    at: string;
+  }): void {
+    const state = this.state;
+    if (!state) return;
+    const projectId = state.meta.id;
+    const sse = (event: Omit<SseEvent, 'at'>) => {
+      try {
+        this.options.emitSse({ ...event, at: info.at } as SseEvent);
+      } catch (err) {
+        this.options.log?.('SSE emit failed', { error: String((err as Error).message) });
+      }
+    };
+    sse({ type: 'project.changed', projectId });
+    for (const nodeId of info.changedNodeIds) {
+      sse({ type: 'node.changed', projectId, nodeId });
+    }
+    if (
+      info.workspaceChanged ||
+      info.events.some((e) => e.type === 'node.outputs_committed')
+    ) {
+      sse({ type: 'workspace.changed', projectId });
+    }
+    sse({ type: 'inbox.changed', projectId });
+    if (info.events.some((e) => e.type.startsWith('node.ai.'))) {
+      sse({ type: 'attempt.changed', projectId });
+    }
+    this.enqueuePendingAi();
+  }
+
+  private enqueuePendingAi(): void {
+    const state = this.state;
+    if (!state || state.corrupt) return;
+    for (const node of state.nodes.values()) {
+      if (
+        node.status === 'running' &&
+        node.phase === 'ai_drafting' &&
+        !node.ai.active_attempt_id
+      ) {
+        this.options.scheduler.enqueue(state.meta.id, node.node_id, node.round);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Snapshots
+  // ---------------------------------------------------------------------------
+
+  getSnapshot(): ProjectSnapshot {
+    const state = this.requireLoaded();
+    return {
+      project: structuredClone(state.meta),
+      workflow: structuredClone(state.workflow),
+      nodes: Object.fromEntries(
+        [...state.nodes].map(([id, node]) => [id, structuredClone(node)]),
+      ),
+      comments: Object.fromEntries(
+        [...state.comments].map(([id, list]) => [id, structuredClone(list)]),
+      ),
+      changeRequests: structuredClone([...state.changeRequests.values()]),
+      inbox: structuredClone(state.inbox),
+      status: deriveProjectStatus(state.nodes.values()),
+      corrupt: state.corrupt,
+    };
+  }
+
+  getNode(nodeId: string): NodeState | undefined {
+    return this.getSnapshot().nodes[nodeId];
+  }
+
+  getProjectDir(): string {
+    return this.dir;
+  }
+
+  getWorkspaceDir(): string {
+    return this.workspaceDir;
+  }
+
+  async getEvents(afterSeq = 0, limit = 200): Promise<ProjectEvent[]> {
+    return this.enqueueSerial(async () => {
+      let raw: string;
+      try {
+        raw = await fs.readFile(this.eventsFile(), 'utf8');
+      } catch {
+        return [];
+      }
+      const events: ProjectEvent[] = [];
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const event = JSON.parse(line) as ProjectEvent;
+          if (typeof event.seq === 'number' && event.seq > afterSeq) events.push(event);
+        } catch {
+          // Skip truncated trailing lines.
+        }
+      }
+      events.sort((a, b) => a.seq - b.seq);
+      const bounded = Math.min(Math.max(limit, 1), 1000);
+      return events.slice(0, bounded);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Owner actions
+  // ---------------------------------------------------------------------------
+
+  private requireNode(ctx: CommandContext, nodeId: string): NodeState {
+    const node = ctx.draft.nodes.get(nodeId);
+    if (!node) throw notFound(`node not found: ${nodeId}`);
+    return node;
+  }
+
+  private assertNodeRevision(node: NodeState, expected: number): void {
+    if (node.revision !== expected) {
+      throw revisionConflict('node revision mismatch', {
+        expected,
+        actual: node.revision,
+      });
+    }
+  }
+
+  async startProject(expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      if (c.draft.meta.revision !== expectedRevision) {
+        throw revisionConflict('project revision mismatch', {
+          expected: expectedRevision,
+          actual: c.draft.meta.revision,
+        });
+      }
+      if (c.draft.meta.started_at) {
+        throw stateConflict('project has already been started');
+      }
+      if (![...c.draft.nodes.values()].every((n) => n.status === 'not_run')) {
+        throw stateConflict('project can only be started while every node is not_run');
+      }
+      c.draft.meta.started_at = c.now;
+      c.emit('project.started', undefined, { started_at: c.now });
+      startProjectNodes(c.engine);
+    });
+  }
+
+  async submit(nodeId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      const def = nodeDef(c.engine, nodeId);
+      if (def.pass_method !== 'owner_submit') {
+        throw preconditionFailed('Submit is only valid for owner_submit nodes', {
+          pass_method: def.pass_method,
+        });
+      }
+      if (node.status !== 'running') {
+        throw stateConflict('Submit requires a running node', { status: node.status });
+      }
+      if (node.phase === 'ai_drafting' || node.phase === 'waiting_for_human') {
+        throw stateConflict('Submit is not available while AI is drafting or inputs are missing', {
+          phase: node.phase,
+        });
+      }
+      if (!c.engine.probe.inputsSatisfied(def)) {
+        throw preconditionFailed('required inputs are missing');
+      }
+      if (!c.engine.probe.requiredOutputsNonEmpty(def)) {
+        throw preconditionFailed('required outputs are missing or empty');
+      }
+      passNode(c.engine, node, 'owner_submit');
+    });
+  }
+
+  async approve(nodeId: string, expectedRevision: number, comment?: string): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      const def = nodeDef(c.engine, nodeId);
+      if (def.pass_method !== 'review') {
+        throw preconditionFailed('Approve is only valid for review nodes', {
+          pass_method: def.pass_method,
+        });
+      }
+      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
+        throw stateConflict('Approve requires a review node awaiting review', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      if (!c.engine.probe.inputsSatisfied(def)) {
+        throw preconditionFailed('required inputs are missing');
+      }
+      if (!c.engine.probe.requiredOutputsExist(def)) {
+        throw preconditionFailed('required outputs are missing');
+      }
+      this.applyDecision(c, node, def, 'approve', comment);
+      c.emit('review.approved', node.node_id, { comment: comment?.trim() || null }, node.round);
+      for (const cr of c.draft.changeRequests.values()) {
+        if (cr.sourceNode === node.node_id && cr.status === 'open') {
+          cr.status = 'resolved';
+          cr.resolvedAt = c.now;
+          c.emit('change_request.resolved', node.node_id, { changeRequestId: cr.id }, node.round);
+        }
+      }
+      passNode(c.engine, node, 'owner', { decision: 'approve' });
+    });
+  }
+
+  async requestChanges(
+    nodeId: string,
+    expectedRevision: number,
+    comment: string,
+  ): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      const def = nodeDef(c.engine, nodeId);
+      if (def.pass_method !== 'review') {
+        throw preconditionFailed('Request changes is only valid for review nodes', {
+          pass_method: def.pass_method,
+        });
+      }
+      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
+        throw stateConflict('Request changes requires a review node awaiting review', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      const text = comment.trim();
+      if (!text) throw preconditionFailed('a comment is required to request changes');
+      const targetId = c.engine.workflow.rework[nodeId];
+      if (!targetId) {
+        throw preconditionFailed('review node has no rework target', { nodeId });
+      }
+      const cr: ChangeRequest = {
+        id: randomId('cr'),
+        sourceNode: nodeId,
+        targetNode: targetId,
+        sourceRound: node.round,
+        comment: text,
+        createdAt: c.now,
+        status: 'open',
+        resolvedAt: null,
+      };
+      c.draft.changeRequests.set(cr.id, cr);
+      c.emit(
+        'change_request.created',
+        node.node_id,
+        { changeRequestId: cr.id, targetNode: targetId, comment: text },
+        node.round,
+      );
+      this.applyDecision(c, node, def, 'request_changes', text, cr.id);
+      c.emit(
+        'review.changes_requested',
+        node.node_id,
+        { comment: text, changeRequestId: cr.id },
+        node.round,
+      );
+      applyRequestChanges(c.engine, nodeId, targetId);
+    });
+  }
+
+  async reject(nodeId: string, expectedRevision: number, comment?: string): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      const def = nodeDef(c.engine, nodeId);
+      if (def.pass_method !== 'review') {
+        throw preconditionFailed('Reject is only valid for review nodes', {
+          pass_method: def.pass_method,
+        });
+      }
+      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
+        throw stateConflict('Reject requires a review node awaiting review', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      this.applyDecision(c, node, def, 'reject', comment);
+      c.emit('review.rejected', node.node_id, { comment: comment?.trim() || null }, node.round);
+      failNode(c.engine, node, 'rejected');
+    });
+  }
+
+  async retry(nodeId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      if (node.status !== 'failed') {
+        throw stateConflict('Retry requires a failed node', { status: node.status });
+      }
+      const fromRound = node.round;
+      c.emit('node.retried', node.node_id, { fromRound, failure_reason: node.failure_reason }, node.round);
+      if (beginNewRound(c.engine, node, { reason: 'retry', explicit: true })) {
+        activateNode(c.engine, node);
+      }
+    });
+  }
+
+  async reopenImpact(nodeId: string): Promise<ReopenImpact> {
+    return this.enqueueSerial(async () => {
+      const state = this.requireLoaded();
+      if (state.corrupt) {
+        throw stateConflict(
+          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
+        );
+      }
+      const node = state.nodes.get(nodeId);
+      if (!node) throw notFound(`node not found: ${nodeId}`);
+      if (node.status !== 'passed') {
+        throw stateConflict('only passed nodes can be reopened', { status: node.status });
+      }
+      const engine = this.makeEngine(state.nodes, () => undefined, this.now());
+      const affected = computeReopenImpact(engine, nodeId);
+      return {
+        nodeId,
+        impactToken: this.reopenToken(state.meta.id, state.meta.revision, nodeId, affected),
+        affected,
+      };
+    });
+  }
+
+  private reopenToken(
+    projectId: string,
+    projectRevision: number,
+    nodeId: string,
+    affected: ReopenedNodePlan[],
+  ): string {
+    return sha256(JSON.stringify({ projectId, projectRevision, nodeId, affected }));
+  }
+
+  async reopen(nodeId: string, expectedRevision: number, impactToken: string): Promise<void> {
+    await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      if (node.status !== 'passed') {
+        throw stateConflict('only passed nodes can be reopened', { status: node.status });
+      }
+      const affected = computeReopenImpact(c.engine, nodeId);
+      const token = this.reopenToken(c.draft.meta.id, c.draft.meta.revision, nodeId, affected);
+      if (token !== impactToken) {
+        throw revisionConflict('reopen impact changed; recompute the impact and confirm again', {
+          affected,
+        });
+      }
+      applyReopen(c.engine, nodeId);
+    });
+  }
+
+  async addComment(nodeId: string, body: string): Promise<Comment> {
+    return this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      const text = body.trim();
+      if (!text) throw preconditionFailed('comment body must not be empty');
+      const comment: Comment = {
+        id: randomId('cmt'),
+        nodeId,
+        author: c.draft.meta.owner.id,
+        createdAt: c.now,
+        body: text,
+        status: 'open',
+        resolvedAt: null,
+      };
+      const list = c.draft.comments.get(nodeId) ?? [];
+      list.push(comment);
+      c.draft.comments.set(nodeId, list);
+      c.emit('comment.added', node.node_id, { commentId: comment.id }, node.round);
+      return comment;
+    });
+  }
+
+  async setCommentStatus(
+    nodeId: string,
+    commentId: string,
+    status: 'open' | 'resolved',
+  ): Promise<Comment> {
+    return this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      const list = c.draft.comments.get(nodeId) ?? [];
+      const comment = list.find((cm) => cm.id === commentId);
+      if (!comment) throw notFound(`comment not found: ${commentId}`);
+      if (comment.status !== status) {
+        comment.status = status;
+        comment.resolvedAt = status === 'resolved' ? c.now : null;
+        if (status === 'resolved') {
+          c.emit('comment.resolved', node.node_id, { commentId }, node.round);
+        }
+      }
+      return structuredClone(comment);
+    });
+  }
+
+  private applyDecision(
+    c: CommandContext,
+    node: NodeState,
+    def: NodeDefinition,
+    decision: 'approve' | 'request_changes' | 'reject',
+    comment?: string,
+    changeRequestId?: string,
+  ): void {
+    const openComments = (c.draft.comments.get(node.node_id) ?? [])
+      .filter((cm) => cm.status === 'open')
+      .map((cm) => cm.body);
+    node.last_decision = {
+      decision,
+      round: node.round,
+      at: c.now,
+      by: c.draft.meta.owner.id,
+      ...(comment?.trim() ? { comment: comment.trim() } : {}),
+      ...(changeRequestId ? { change_request_id: changeRequestId } : {}),
+      references: this.collectReferences(def),
+      open_comments: openComments,
+    };
+    c.records.set(node.node_id, buildRecord(c.draft.meta, def, node));
+  }
+
+  private collectReferences(def: NodeDefinition): ContentDigest[] {
+    const out: ContentDigest[] = [];
+    const seen = new Set<string>();
+    const addFile = (rel: string) => {
+      if (seen.has(rel)) return;
+      seen.add(rel);
+      let abs: string;
+      try {
+        abs = this.resolveWorkspace(rel);
+      } catch {
+        return;
+      }
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        return;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) return;
+      try {
+        const buf = readFileSync(abs);
+        out.push({ path: rel, sha256: sha256(buf), bytes: buf.length });
+      } catch {
+        // Reference collection is best-effort metadata.
+      }
+    };
+    const walk = (dirAbs: string, baseRel: string) => {
+      let entries: import('node:fs').Dirent[];
+      try {
+        entries = readdirSync(dirAbs, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const abs = path.join(dirAbs, entry.name);
+        const rel = `${baseRel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          walk(abs, rel);
+        } else if (entry.isFile()) {
+          addFile(rel);
+        }
+      }
+    };
+    for (const io of [...def.inputs, ...def.outputs]) {
+      if (io.path.endsWith('/')) {
+        const abs = this.resolveWorkspace(io.path);
+        let st;
+        try {
+          st = lstatSync(abs);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory() && !st.isSymbolicLink()) {
+          walk(abs, io.path.replace(/\/$/, ''));
+        }
+      } else {
+        addFile(io.path);
+      }
+    }
+    return out;
+  }
+
+  async onWorkspaceChanged(): Promise<void> {
+    await this.runCommand((c) => {
+      recheckWaitingInputs(c.engine);
+    }, { actor: { kind: 'system', id: 'watcher' } });
+  }
+
+  // ---------------------------------------------------------------------------
+  // AI attempt preparation and completion
+  // ---------------------------------------------------------------------------
+
+  private buildTask(
+    c: CommandContext,
+    node: NodeState,
+    def: NodeDefinition,
+    attemptNumber: number,
+  ): TaskPackage {
+    const ai = def.ai;
+    if (!ai) throw new Error(`node ${def.id} has no AI worker`);
+    const openCRs = [...c.draft.changeRequests.values()]
+      .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((cr) => ({ id: cr.id, sourceNode: cr.sourceNode, comment: cr.comment }));
+    const openComments = (c.draft.comments.get(node.node_id) ?? [])
+      .filter((cm) => cm.status === 'open')
+      .map((cm) => ({ id: cm.id, body: cm.body }));
+    return {
+      projectId: c.draft.meta.id,
+      projectName: c.draft.meta.name,
+      nodeId: node.node_id,
+      nodeTitle: def.title,
+      round: node.round,
+      attempt: attemptNumber,
+      passMethod: def.pass_method,
+      prompt: ai.prompt,
+      inputs: def.inputs.map((io) => ({
+        path: io.path,
+        required: io.required,
+        ...(io.description ? { description: io.description } : {}),
+      })),
+      outputs: def.outputs.map((io) => ({
+        path: io.path,
+        required: io.required,
+        ...(io.description ? { description: io.description } : {}),
+      })),
+      openChangeRequests: openCRs,
+      openComments,
+      rules: [
+        'Only access declared inputs and declared current artifacts through the workflow tools.',
+        'Write every required output as Markdown or plain text to its declared path; do not write undeclared files.',
+        'Do not ask the user questions; there is no interactive human in this attempt.',
+        'A final chat summary does not replace the required output files.',
+        'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
+      ],
+    };
+  }
+
+  async prepareAttempt(nodeId: string, round: number): Promise<AttemptJob | null> {
+    return this.runCommand(
+      async (c) => {
+        const node = c.draft.nodes.get(nodeId);
+        if (!node) return null;
+        if (node.status !== 'running') return null;
+        if (node.phase !== 'ai_drafting') return null;
+        if (node.round !== round) return null;
+        if (node.ai.active_attempt_id) return null;
+        const def = nodeDef(c.engine, nodeId);
+        if (!def.ai) return null;
+        const maxAttempts = (def.ai.retries ?? 0) + 1;
+        if (node.ai.attempt >= maxAttempts) {
+          failNode(c.engine, node, 'ai_retries_exhausted');
+          return null;
+        }
+        const attemptNumber = node.ai.attempt + 1;
+
+        let profile: ResolvedAgentProfile;
+        try {
+          profile = this.options.resolveProfile(def.ai.agent);
+        } catch (err) {
+          node.ai.attempt = attemptNumber;
+          c.emit(
+            'node.ai.attempt_started',
+            node.node_id,
+            {
+              attempt: attemptNumber,
+              max_attempts: maxAttempts,
+              profile_id: def.ai.agent,
+            },
+            node.round,
+          );
+          c.emit(
+            'node.ai.attempt_finished',
+            node.node_id,
+            {
+              attempt: attemptNumber,
+              status: 'failed',
+              code: 'agent_unavailable',
+              detail: String((err as Error).message ?? err),
+            },
+            node.round,
+          );
+          if (attemptNumber >= maxAttempts) {
+            failNode(c.engine, node, 'ai_retries_exhausted');
+          }
+          return null;
+        }
+
+        const attemptId = randomId('att');
+        const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+        const materials = await createAttemptMaterials({
+          attemptDir,
+          workspaceDir: this.workspaceDir,
+          nodeDef: def,
+        });
+        const task = this.buildTask(c, node, def, attemptNumber);
+        const timeoutMs = (def.ai.timeout_seconds ?? c.engine.workflow.defaults.ai_timeout_seconds) * 1000;
+        const request: AttemptRequest = {
+          attemptId,
+          projectId: c.draft.meta.id,
+          nodeId,
+          round,
+          attempt: attemptNumber,
+          profile,
+          task,
+          materials,
+          timeoutMs,
+        };
+        const modelRoute: Record<string, unknown> = {};
+        for (const key of ['provider', 'model', 'reasoningEffort', 'maxTokens']) {
+          if (profile.options[key] !== undefined) modelRoute[key] = profile.options[key];
+        }
+        const manifest = {
+          schema: 'attempt-manifest/v1',
+          attempt_id: attemptId,
+          project_id: c.draft.meta.id,
+          node_id: node.node_id,
+          round: node.round,
+          attempt: attemptNumber,
+          runtime_id: profile.runtimeId,
+          profile_id: profile.id,
+          adapter_version: profile.adapterVersion ?? null,
+          model_route: modelRoute,
+          inputs: def.inputs,
+          outputs: def.outputs,
+          materials: {
+            inputs: materials.inputsDir,
+            current: materials.currentDir,
+            staging: materials.stagingDir,
+          },
+          status: 'running',
+          started_at: c.now,
+        };
+        await writeManifest(attemptDir, manifest);
+
+        const { tools } = createAttemptTools({
+          attemptDir,
+          inputs: def.inputs,
+          outputs: def.outputs,
+        });
+        const token = randomToken();
+        node.ai.attempt = attemptNumber;
+        node.ai.active_attempt_id = attemptId;
+        this.options.attempts.register({
+          attemptId,
+          projectId: c.draft.meta.id,
+          nodeId,
+          round,
+          token,
+          tools,
+          active: true,
+          createdAt: c.now,
+        });
+        c.emit(
+          'node.ai.attempt_started',
+          node.node_id,
+          {
+            attempt: attemptNumber,
+            max_attempts: maxAttempts,
+            runtime_id: profile.runtimeId,
+            profile_id: profile.id,
+            attempt_id: attemptId,
+          },
+          node.round,
+        );
+        const runtimeDir = path.join(this.progressDir, 'runtime', profile.runtimeId);
+        const job: AttemptJob = {
+          attemptId,
+          projectId: c.draft.meta.id,
+          nodeId,
+          round,
+          token,
+          request,
+          tools,
+          runtimeDir,
+        };
+        return job;
+      },
+      { actor: { kind: 'system', id: 'scheduler' } },
+    );
+  }
+
+  private async checkAndCommitOutputs(
+    node: NodeState,
+    def: NodeDefinition,
+    attemptId: string,
+  ): Promise<
+    | { ok: true; committed: ContentDigest[] }
+    | { ok: false; reason: string }
+  > {
+    const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+    const stagingDir = path.join(attemptDir, 'staging');
+    const stagingRoot = path.resolve(stagingDir);
+    const pending: Array<{ path: string; buffer: Buffer; sha256: string; bytes: number }> = [];
+    for (const output of def.outputs) {
+      const abs = path.resolve(stagingRoot, output.path);
+      if (!abs.startsWith(stagingRoot + path.sep)) {
+        return { ok: false, reason: `output path escapes staging: ${output.path}` };
+      }
+      const st = await fs.lstat(abs).catch(() => null);
+      if (!st) {
+        if (output.required) {
+          return { ok: false, reason: `required output was not written: ${output.path}` };
+        }
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { ok: false, reason: `output is not a regular file: ${output.path}` };
+      }
+      const buffer = await fs.readFile(abs);
+      if (output.required && buffer.length === 0) {
+        return { ok: false, reason: `required output is empty: ${output.path}` };
+      }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+        if (text.includes('\0')) throw new Error('NUL byte');
+      } catch {
+        return { ok: false, reason: `output is not valid UTF-8 text: ${output.path}` };
+      }
+      pending.push({
+        path: output.path,
+        buffer,
+        sha256: sha256(buffer),
+        bytes: buffer.length,
+      });
+    }
+    for (const item of pending) {
+      await atomicWrite(this.resolveWorkspace(item.path), item.buffer);
+    }
+    return {
+      ok: true,
+      committed: pending.map(({ path: p, sha256: digest, bytes }) => ({
+        path: p,
+        sha256: digest,
+        bytes,
+      })),
+    };
+  }
+
+  async finishAttempt(attemptId: string, result: AttemptResult): Promise<void> {
+    this.options.attempts.revoke(attemptId);
+    const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+    try {
+      await this.runCommand(
+        async (c) => {
+          const node = [...c.draft.nodes.values()].find(
+            (n) => n.ai.active_attempt_id === attemptId,
+          );
+          if (!node) return;
+          const def = nodeDef(c.engine, node.node_id);
+          const attemptNumber = node.ai.attempt;
+          const maxAttempts = (def.ai?.retries ?? 0) + 1;
+          node.ai.active_attempt_id = null;
+          if (node.status !== 'running' || node.phase !== 'ai_drafting') {
+            c.emit(
+              'node.ai.attempt_finished',
+              node.node_id,
+              {
+                attempt: attemptNumber,
+                status: 'failed',
+                code: 'attempt_abandoned',
+                attempt_id: attemptId,
+              },
+              node.round,
+            );
+            return;
+          }
+          let failure: { code: string; detail?: string } | null = null;
+          if (result.status === 'succeeded') {
+            const contract = await this.checkAndCommitOutputs(node, def, attemptId);
+            if (contract.ok) {
+              node.ai.completed_round = node.round;
+              c.emit(
+                'node.ai.attempt_finished',
+                node.node_id,
+                {
+                  attempt: attemptNumber,
+                  status: 'succeeded',
+                  attempt_id: attemptId,
+                  ...(result.summary ? { summary: result.summary } : {}),
+                  ...(result.sessionRef ? { session_ref: result.sessionRef } : {}),
+                },
+                node.round,
+              );
+              if (contract.committed.length > 0) {
+                c.emit(
+                  'node.outputs_committed',
+                  node.node_id,
+                  { outputs: contract.committed },
+                  node.round,
+                );
+              }
+              if (def.pass_method === 'ai_ready') {
+                passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
+              } else if (def.pass_method === 'review') {
+                setNodePhase(c.engine, node, 'awaiting_review', null);
+              } else {
+                setNodePhase(c.engine, node, 'human_work', null);
+              }
+            } else {
+              failure = { code: 'output_contract_failed', detail: contract.reason };
+            }
+          } else if (result.status === 'aborted') {
+            failure = {
+              code: result.message?.includes('timeout') ? 'timeout' : 'aborted',
+              ...(result.message ? { detail: result.message } : {}),
+            };
+          } else {
+            failure = {
+              code: result.code || 'agent_error',
+              ...(result.message ? { detail: result.message } : {}),
+            };
+          }
+          if (failure) {
+            c.emit(
+              'node.ai.attempt_finished',
+              node.node_id,
+              {
+                attempt: attemptNumber,
+                status: 'failed',
+                code: failure.code,
+                ...(failure.detail ? { detail: failure.detail } : {}),
+                attempt_id: attemptId,
+              },
+              node.round,
+            );
+            if (attemptNumber >= maxAttempts) {
+              failNode(c.engine, node, 'ai_retries_exhausted');
+            }
+          }
+        },
+        { actor: { kind: 'ai', id: 'agent' } },
+      );
+    } finally {
+      await this.updateManifestAfterFinish(attemptId, result).catch(() => undefined);
+      await cleanupAttemptMaterials(attemptDir).catch(() => undefined);
+      this.options.attempts.remove(attemptId);
+    }
+  }
+
+  private async updateManifestAfterFinish(
+    attemptId: string,
+    result: AttemptResult,
+  ): Promise<void> {
+    const manifestPath = path.join(
+      this.progressDir,
+      'runtime',
+      'attempts',
+      attemptId,
+      'manifest.json',
+    );
+    const manifest = await readJson<Record<string, unknown>>(manifestPath).catch(() => null);
+    if (!manifest) return;
+    manifest.status = result.status === 'succeeded' ? 'succeeded' : 'failed';
+    manifest.finished_at = this.now();
+    if (result.status === 'succeeded') {
+      if (result.summary) manifest.summary = result.summary;
+      if (result.sessionRef) manifest.session_ref = result.sessionRef;
+    } else if (result.status === 'failed') {
+      manifest.failure_code = result.code;
+      manifest.failure_message = result.message;
+    } else {
+      manifest.failure_code = 'aborted';
+      if (result.message) manifest.failure_message = result.message;
+    }
+    await writeManifest(path.dirname(manifestPath), manifest);
+  }
+}
