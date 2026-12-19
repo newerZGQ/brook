@@ -33,6 +33,7 @@ interface FlowNodeData {
   round: number;
   phase: NodeState['phase'] | null;
   passMethod: ProjectResponse['workflow']['nodes'][number]['pass_method'];
+  questionPreview: string | null;
 }
 
 function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
@@ -41,6 +42,11 @@ function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
       <Handle type="target" position={Position.Top} />
       <div className="flow-node-title">{data.title}</div>
       <div className="flow-node-meta">{formatNodeStatus(data)}</div>
+      {data.questionPreview && (
+        <div className="flow-node-question" title={data.questionPreview}>
+          Q: {data.questionPreview}
+        </div>
+      )}
       <div className="flow-node-pass">{data.passMethod}</div>
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -94,6 +100,14 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
       return `AI attempt started${node}${event.data?.attempt ? ` (#${String(event.data.attempt)})` : ''}`;
     case 'node.ai.attempt_finished':
       return `AI attempt ${String(event.data?.status ?? 'finished')}${node}`;
+    case 'node.ai.attempt_aborted_by_owner':
+      return `AI attempt stopped by owner${node}`;
+    case 'node.ai.question_asked':
+      return `Agent question asked${node}`;
+    case 'node.ai.question_answered':
+      return `Agent question answered${node}`;
+    case 'node.ai.question_closed':
+      return `Agent question closed${node}`;
     case 'node.outputs_committed':
       return `Outputs committed${node}`;
     case 'node.passed':
@@ -158,6 +172,8 @@ export function ProjectPage() {
     const positions = layoutWorkflow(project.data);
     const nodes: Node<FlowNodeData>[] = project.data.workflow.nodes.map((def) => {
       const state = project.data!.nodes[def.id];
+      const questions = project.data!.questions?.[def.id] ?? [];
+      const openQuestion = questions.find((question) => question.status === 'open');
       return {
         id: def.id,
         type: 'workflow',
@@ -168,6 +184,7 @@ export function ProjectPage() {
           round: state?.round ?? 0,
           phase: state?.phase ?? null,
           passMethod: def.pass_method,
+          questionPreview: openQuestion?.question ?? null,
         },
         draggable: false,
         connectable: false,
@@ -308,6 +325,13 @@ export function ProjectPage() {
             <div className="node-list">
               {workflow.nodes.map((def) => {
                 const node = nodes[def.id];
+                const nodeQuestions = project.data.questions?.[def.id] ?? [];
+                const openQuestion = nodeQuestions.find((question) => question.status === 'open');
+                const preview = openQuestion
+                  ? openQuestion.question.length > 160
+                    ? `${openQuestion.question.slice(0, 160)}…`
+                    : openQuestion.question
+                  : null;
                 return (
                   <Link
                     key={def.id}
@@ -321,6 +345,16 @@ export function ProjectPage() {
                         {def.ai ? ` · AI profile ${def.ai.agent}` : ' · no AI worker'}
                         {workflow.rework[def.id] ? ` · rework → ${workflow.rework[def.id]}` : ''}
                       </div>
+                      {preview && (
+                        <div className="question-preview">
+                          Waiting for your answer: {preview}
+                        </div>
+                      )}
+                      {!preview && nodeQuestions.length > 0 && (
+                        <div className="muted small">
+                          {nodeQuestions.length} agent question{nodeQuestions.length === 1 ? '' : 's'}
+                        </div>
+                      )}
                     </div>
                     <NodeStatusBadge
                       node={{

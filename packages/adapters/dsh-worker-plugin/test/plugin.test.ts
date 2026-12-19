@@ -1,0 +1,87 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apply } from '../src/index.js';
+
+type RegisteredTool = {
+  name: string;
+  description: string;
+  execute(
+    args: Record<string, unknown>,
+    exec?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+};
+
+function createContext() {
+  const tools = new Map<string, RegisteredTool>();
+  const ctx = {
+    tools: {
+      register(tool: RegisteredTool) {
+        tools.set(tool.name, tool);
+        return tool;
+      },
+    },
+    on() {
+      return undefined;
+    },
+  };
+  return { ctx, tools };
+}
+
+const originalEnv = { ...process.env };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const key of Object.keys(process.env)) {
+    if (!(key in originalEnv)) delete process.env[key];
+  }
+  Object.assign(process.env, originalEnv);
+});
+
+describe('Brook DSH worker plugin owner questions', () => {
+  it('registers the question tool only when the attempt allows questions', () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    const off = createContext();
+    apply(off.ctx as never);
+    expect(off.tools.has('workflow_ask_user')).toBe(false);
+    expect(off.tools.has('workflow_write_artifact')).toBe(true);
+
+    process.env.BROOK_ASK_USER_LEVEL = 'medium';
+    const medium = createContext();
+    apply(medium.ctx as never);
+    expect(medium.tools.has('workflow_ask_user')).toBe(true);
+  });
+
+  it('forwards the question to the Worker Tool API and returns the answer text', async () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'medium';
+    process.env.BROOK_TOOL_API_BASE = 'http://127.0.0.1:9';
+    process.env.BROOK_ATTEMPT_ID = 'att_test';
+    process.env.BROOK_ATTEMPT_TOKEN = 'tok_test';
+    process.env.BROOK_PROTOCOL_VERSION = '1';
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: true, result: 'Owner answer' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { ctx, tools } = createContext();
+    apply(ctx as never);
+    const result = await tools.get('workflow_ask_user')!.execute(
+      { question: 'Are we ready?' },
+      { signal: new AbortController().signal },
+    );
+    expect(result).toEqual({ text: 'Owner answer' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      { method: string; headers: Record<string, string>; body: string },
+    ];
+    expect(url).toBe('http://127.0.0.1:9/internal/attempts/att_test/tool');
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBe('Bearer tok_test');
+    expect(init.headers['X-Agent-Protocol-Version']).toBe('1');
+    expect(JSON.parse(init.body)).toEqual({
+      tool: 'askUser',
+      args: { question: 'Are we ready?' },
+    });
+  });
+});

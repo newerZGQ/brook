@@ -122,3 +122,21 @@ acceptance criterion is covered, and the remaining verification limits.
   the card fields and `card: { id, name, revision }` provenance. Each workflow node
   chooses its agent profile explicitly in the editor, and deployment config maps that
   profile to a concrete runtime and model.
+- **Agent questions (PRD v0.5)**: AI worker nodes now have a card/node
+  `ai.ask_user_level` (`off`/`low`/`medium`/`high`, caps 0/1/3/6 per round). A new
+  `progress/questions/<node-id>.json` record stores each question/answer; nodes enter
+  phase `awaiting_answer` with the attempt timeout paused, the owner answers in Node detail
+  or Inbox, and `Stop agent` fails the attempt with `aborted_by_owner`. DSH exposes
+  `workflow_ask_user` in its worker plugin; Codex exposes the same tool through a bundled
+  stdio MCP server. New AI cards default to `medium`; definitions without the field remain
+  `off`.
+- **Adapter architecture and out-of-box SDKs**: the adapter SPI lives in
+  `@brook/agent-runtime`; `@brook/agent-adapter-kit` holds SDK-independent prompt/env/health
+  helpers; each SDK adapter exports one `adapter` manifest and keeps config, binary/env,
+  prompt, runtime, and SDK-specific artifacts in separate files. The server loads adapters
+  through one catalog. `@brook/adapter-dsh` auto-provisions `workflow-worker` under
+  `DSH_HOME` with the bundled worker plugin and uses DSH SDK defaults when provider/model
+  are omitted; `@brook/adapter-codex` auto-configures its MCP question server. The default
+  app config exposes `dsh-default` and `codex-default` logical profiles so every built-in
+  SDK is selectable without manual profile setup. Model credentials remain deployment
+  environment configuration.

@@ -1,4 +1,5 @@
 import type {
+  AgentQuestion,
   InboxFile,
   InboxItem,
   NodeDefinition,
@@ -7,6 +8,14 @@ import type {
   ProjectStatus,
   WorkflowDefinition,
 } from '@brook/contracts';
+
+export const inboxKindOrder: Record<InboxItem['kind'], number> = {
+  agent_question: 0,
+  review_due: 1,
+  draft_ready: 2,
+  missing_input: 3,
+  node_failed: 4,
+};
 
 export function deriveProjectStatus(nodes: Iterable<NodeState>): ProjectStatus {
   const list = [...nodes];
@@ -22,6 +31,7 @@ export function buildInbox(
   workflow: WorkflowDefinition,
   nodes: Map<string, NodeState>,
   now: string,
+  questions?: Map<string, AgentQuestion[]>,
 ): InboxFile {
   const items: InboxItem[] = [];
   for (const def of workflow.nodes) {
@@ -44,6 +54,18 @@ export function buildInbox(
       continue;
     }
     if (node.status !== 'running') continue;
+    for (const question of questions?.get(def.id) ?? []) {
+      if (question.status !== 'open') continue;
+      items.push({
+        ...base,
+        id: `${project.id}:${def.id}:question:${question.id}`,
+        kind: 'agent_question',
+        round: question.round,
+        questionId: question.id,
+        questionPreview: question.question,
+        createdAt: question.asked_at,
+      });
+    }
     if (def.pass_method === 'review' && node.phase === 'awaiting_review') {
       items.push({
         ...base,
@@ -75,13 +97,10 @@ export function buildInbox(
       });
     }
   }
-  const order: Record<InboxItem['kind'], number> = {
-    review_due: 0,
-    draft_ready: 1,
-    missing_input: 2,
-    node_failed: 3,
-  };
-  items.sort((a, b) => order[a.kind] - order[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle));
+  items.sort(
+    (a, b) =>
+      inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle),
+  );
   return { schema: 'inbox/v1', generated_at: now, items };
 }
 

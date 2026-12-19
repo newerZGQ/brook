@@ -22,6 +22,9 @@ export interface AttemptJob {
 
 export interface AttemptEnqueuer {
   enqueue(projectId: string, nodeId: string, round: number): void;
+  pauseTimeout?(attemptId: string): void;
+  resumeTimeout?(attemptId: string): void;
+  abortAttempt?(attemptId: string): void;
 }
 
 export interface SchedulerOptions {
@@ -45,6 +48,10 @@ export class AttemptScheduler implements AttemptEnqueuer {
   private readonly queued = new Set<string>();
   private readonly stopResolvers = new Map<string, (result: AttemptResult) => void>();
   private readonly controllers = new Map<string, AbortController>();
+  private readonly timeoutControls = new Map<
+    string,
+    { pause: () => void; resume: () => void }
+  >();
   private readonly inFlight = new Set<Promise<void>>();
   private readonly unhealthyRuntimes = new Set<string>();
   private running = 0;
@@ -71,6 +78,23 @@ export class AttemptScheduler implements AttemptEnqueuer {
     this.queued.add(key);
     this.queue.push({ key, projectId, nodeId, round });
     this.pump();
+  }
+
+  pauseTimeout(attemptId: string): void {
+    this.timeoutControls.get(attemptId)?.pause();
+  }
+
+  resumeTimeout(attemptId: string): void {
+    this.timeoutControls.get(attemptId)?.resume();
+  }
+
+  abortAttempt(attemptId: string): void {
+    this.controllers.get(attemptId)?.abort();
+    this.stopResolvers.get(attemptId)?.({
+      status: 'failed',
+      code: 'aborted_by_owner',
+      message: 'attempt stopped by owner',
+    });
   }
 
   private pump(): void {
@@ -115,6 +139,18 @@ export class AttemptScheduler implements AttemptEnqueuer {
       return;
     }
 
+    if (
+      job.request.task.askUserLevel !== 'off' &&
+      runtime.describe().capabilities.userQuestions !== true
+    ) {
+      await actor.finishAttempt(job.attemptId, {
+        status: 'failed',
+        code: 'agent_questions_unsupported',
+        message: `agent runtime ${runtime.id} does not support owner questions required by ask_user_level ${job.request.task.askUserLevel}`,
+      });
+      return;
+    }
+
     if (this.unhealthyRuntimes.has(runtime.id)) {
       const health = await runtime.health(job.request.profile).catch(() => ({ ok: false }));
       if (!health.ok) {
@@ -133,6 +169,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
     const host: AttemptHost = {
       signal: controller.signal,
       tools: job.tools,
+      askUser: (question, signal) => actor.askQuestionAndWait(job.attemptId, question, signal),
       runtimeDir: job.runtimeDir,
       report: () => undefined,
       toolBridge: {
@@ -145,6 +182,46 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
     let timeoutHandle: NodeJS.Timeout | undefined;
     let timedOut = false;
+    let timeoutRemainingMs = job.request.timeoutMs;
+    let timeoutStartedAt: number | null = null;
+    let timeoutPaused = false;
+    let timeoutSettled = false;
+    let resolveTimeout: (result: AttemptResult) => void = () => undefined;
+    const armTimeout = () => {
+      if (timeoutSettled || timeoutPaused) return;
+      timeoutStartedAt = Date.now();
+      timeoutHandle = setTimeout(() => {
+        if (timeoutSettled) return;
+        timeoutHandle = undefined;
+        timeoutStartedAt = null;
+        timeoutRemainingMs = 0;
+        timedOut = true;
+        controller.abort();
+        resolveTimeout({
+          status: 'failed',
+          code: 'timeout',
+          message: `attempt timed out after ${job.request.timeoutMs}ms`,
+        });
+      }, Math.max(0, timeoutRemainingMs));
+    };
+    const pauseTimeout = () => {
+      if (timeoutSettled || timeoutPaused) return;
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = undefined;
+      }
+      if (timeoutStartedAt !== null) {
+        timeoutRemainingMs = Math.max(0, timeoutRemainingMs - (Date.now() - timeoutStartedAt));
+        timeoutStartedAt = null;
+      }
+      timeoutPaused = true;
+    };
+    const resumeTimeout = () => {
+      if (timeoutSettled || !timeoutPaused) return;
+      timeoutPaused = false;
+      armTimeout();
+    };
+    this.timeoutControls.set(job.attemptId, { pause: pauseTimeout, resume: resumeTimeout });
     const runtimePromise: Promise<AttemptResult> = Promise.resolve()
       .then(() => runtime.start(job.request, host))
       .catch(
@@ -155,22 +232,17 @@ export class AttemptScheduler implements AttemptEnqueuer {
         }),
       );
     const timeoutPromise = new Promise<AttemptResult>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-        resolve({
-          status: 'failed',
-          code: 'timeout',
-          message: `attempt timed out after ${job.request.timeoutMs}ms`,
-        });
-      }, job.request.timeoutMs);
+      resolveTimeout = resolve;
     });
     const stopPromise = new Promise<AttemptResult>((resolve) => {
       this.stopResolvers.set(job.attemptId, resolve);
     });
+    armTimeout();
 
     let result = await Promise.race([runtimePromise, timeoutPromise, stopPromise]);
+    timeoutSettled = true;
     if (timeoutHandle) clearTimeout(timeoutHandle);
+    this.timeoutControls.delete(job.attemptId);
     this.stopResolvers.delete(job.attemptId);
     this.controllers.delete(job.attemptId);
 

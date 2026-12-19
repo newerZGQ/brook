@@ -31,7 +31,33 @@ describe('node card templates', () => {
     const aiCard = cards.find((card) => card.id === 'ai-draft');
     expect(aiCard?.hasAi).toBe(true);
     expect(aiCard?.defaultAgent).toBe('default');
+    expect(aiCard?.ai?.ask_user_level).toBe('medium');
     expect(aiCard?.outputs.length).toBeGreaterThan(0);
+  });
+
+  it('validates the card-level agent question level', () => {
+    const base = {
+      schema: 'node-card/v1',
+      id: 'question-card',
+      name: 'Question Card',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/draft.md', required: true }],
+      ai: { agent: 'default', prompt: 'Draft it.', ask_user_level: 'high' },
+    } as const;
+    const valid = validateNodeCard(base, { profileIds: ['default'] });
+    expect(valid.result.valid).toBe(true);
+    expect(valid.card?.ai?.ask_user_level).toBe('high');
+
+    const invalid = validateNodeCard(
+      {
+        ...base,
+        ai: { ...base.ai, ask_user_level: 'sometimes' },
+      },
+      { profileIds: ['default'] },
+    );
+    expect(invalid.result.valid).toBe(false);
+    expect(invalid.result.errors.map((issue) => issue.code)).toContain('schema');
   });
 
   it('validates local card rules and warns about unknown agent profiles', () => {

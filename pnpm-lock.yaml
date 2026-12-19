@@ -289,6 +289,9 @@ importers:
 
   packages/adapters/codex:
     dependencies:
+      '@brook/agent-adapter-kit':
+        specifier: workspace:*
+        version: link:../../agent-adapter-kit
       '@brook/agent-runtime':
         specifier: workspace:*
         version: link:../../agent-runtime
@@ -308,9 +311,15 @@ importers:
 
   packages/adapters/dsh:
     dependencies:
+      '@brook/agent-adapter-kit':
+        specifier: workspace:*
+        version: link:../../agent-adapter-kit
       '@brook/agent-runtime':
         specifier: workspace:*
         version: link:../../agent-runtime
+      '@brook/dsh-worker-plugin':
+        specifier: workspace:*
+        version: link:../dsh-worker-plugin
       '@deepseek-ai/dsh-sdk-client':
         specifier: 0.3.0-rc.3
         version: 0.3.0-rc.3(b9a71b8df2301aa4d5b794041d09fd5f)
@@ -336,6 +345,19 @@ importers:
       '@brook/agent-runtime':
         specifier: workspace:*
         version: link:../../agent-runtime
+
+  packages/agent-adapter-kit:
+    dependencies:
+      '@brook/agent-runtime':
+        specifier: workspace:*
+        version: link:../agent-runtime
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.8
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
 
   packages/agent-runtime:
     dependencies:

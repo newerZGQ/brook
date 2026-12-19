@@ -10,6 +10,7 @@ import type {
 import { api, errorMessage } from '../api';
 import { useNodeCard, useProfiles } from '../hooks';
 import {
+  AskUserLevelField,
   ErrorBanner,
   Field,
   InfoBanner,
@@ -75,6 +76,7 @@ export function NodeCardEditorPage() {
           prompt: '',
           retries: 2,
           timeout_seconds: 1800,
+          ask_user_level: 'medium',
         },
       }));
     } else {
@@ -356,6 +358,15 @@ export function NodeCardEditorPage() {
                   }
                 />
               </Field>
+              <AskUserLevelField
+                value={draft.ai.ask_user_level}
+                onChange={(level) =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    ai: { ...prev.ai!, ask_user_level: level },
+                  }))
+                }
+              />
               <div className="defaults-grid">
                 <Field label="Retries" hint="Attempts = retries + 1">
                   <input

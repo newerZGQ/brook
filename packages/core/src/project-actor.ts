@@ -9,11 +9,17 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
 import {
+  ANSWER_TEXT_MAX,
+  QUESTION_TEXT_MAX,
+  agentQuestionSchema,
+  askUserLevelLimit,
   changeRequestSchema,
   commentSchema,
   nodeStateSchema,
   projectSchema,
   workflowSchema,
+  type AgentQuestion,
+  type AgentQuestionCloseReason,
   type ChangeRequest,
   type Comment,
   type ContentDigest,
@@ -37,6 +43,7 @@ import type {
   TaskPackage,
   WorkerToolset,
 } from '@brook/agent-runtime';
+import { WorkerToolError } from '@brook/agent-runtime';
 import {
   AppError,
   notFound,
@@ -81,6 +88,7 @@ import {
 import { createAttemptTools } from './attempt-tools.js';
 import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
+import { QuestionBroker } from './question-broker.js';
 
 export interface ProjectActorOptions {
   dir: string;
@@ -99,6 +107,7 @@ export interface ProjectSnapshot {
   nodes: Record<string, NodeState>;
   comments: Record<string, Comment[]>;
   changeRequests: ChangeRequest[];
+  questions: Record<string, AgentQuestion[]>;
   inbox: InboxFile;
   status: ProjectStatus;
   corrupt: boolean;
@@ -111,6 +120,7 @@ interface LoadedProject {
   nodes: Map<string, NodeState>;
   comments: Map<string, Comment[]>;
   changeRequests: Map<string, ChangeRequest>;
+  questions: Map<string, AgentQuestion[]>;
   lastSeq: number;
   inbox: InboxFile;
   corrupt: boolean;
@@ -121,6 +131,7 @@ interface DraftState {
   nodes: Map<string, NodeState>;
   comments: Map<string, Comment[]>;
   changeRequests: Map<string, ChangeRequest>;
+  questions: Map<string, AgentQuestion[]>;
 }
 
 interface CommandContext {
@@ -170,6 +181,7 @@ export class ProjectActor {
   private readonly workspaceDir: string;
   private state: LoadedProject | null = null;
   private serial: Promise<void> = Promise.resolve();
+  private readonly questionBroker = new QuestionBroker();
 
   constructor(private readonly options: ProjectActorOptions) {
     this.dir = options.dir;
@@ -216,6 +228,7 @@ export class ProjectActor {
     await ensureDir(path.join(this.workspaceDir, 'artifacts'));
     await ensureDir(path.join(this.workspaceDir, 'records'));
     await ensureDir(path.join(this.progressDir, 'nodes'));
+    await ensureDir(path.join(this.progressDir, 'questions'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'attempts'));
     await this.recoverJournals();
@@ -235,6 +248,15 @@ export class ProjectActor {
               const attemptId = node.ai.active_attempt_id;
               const attemptNumber = node.ai.attempt;
               const maxAttempts = (def.ai?.retries ?? 0) + 1;
+              this.closeOpenQuestions(
+                c,
+                node.node_id,
+                'service_restart',
+                (question) => question.attempt_id === attemptId,
+              );
+              if (node.phase === 'awaiting_answer') {
+                setNodePhase(c.engine, node, 'ai_drafting', null);
+              }
               node.ai.active_attempt_id = null;
               c.emit(
                 'node.ai.attempt_finished',
@@ -395,6 +417,39 @@ export class ProjectActor {
       comments.set(def.id, list);
     }
 
+    const questions = new Map<string, AgentQuestion[]>();
+    for (const def of workflow.nodes) {
+      let list: AgentQuestion[] = [];
+      try {
+        const raw = await fs.readFile(
+          path.join(this.progressDir, 'questions', `${def.id}.json`),
+          'utf8',
+        );
+        list = z.array(agentQuestionSchema).parse(JSON.parse(raw));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new AppError(
+            'internal_error',
+            `questions file is invalid for ${def.id}: ${(err as Error).message}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      for (const question of list) {
+        if (question.node_id !== def.id) {
+          throw new AppError(
+            'internal_error',
+            `question ${question.id} belongs to ${question.node_id}, not ${def.id}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      list.sort((a, b) => a.seq - b.seq);
+      questions.set(def.id, list);
+    }
+
     const changeRequests = new Map<string, ChangeRequest>();
     const crDir = path.join(this.progressDir, 'change-requests');
     let crFiles: string[] = [];
@@ -419,7 +474,7 @@ export class ProjectActor {
     }
 
     const lastSeq = await this.readLastSeq();
-    const inbox = buildInbox(meta, workflow, nodes, now);
+    const inbox = buildInbox(meta, workflow, nodes, now, questions);
     this.state = {
       meta,
       workflow,
@@ -427,6 +482,7 @@ export class ProjectActor {
       nodes,
       comments,
       changeRequests,
+      questions,
       lastSeq,
       inbox,
       corrupt,
@@ -436,7 +492,13 @@ export class ProjectActor {
   private async rebuildDerived(): Promise<void> {
     const state = this.state;
     if (!state) return;
-    const inbox = buildInbox(state.meta, state.workflow, state.nodes, this.now());
+    const inbox = buildInbox(
+      state.meta,
+      state.workflow,
+      state.nodes,
+      this.now(),
+      state.questions,
+    );
     state.inbox = inbox;
     if (state.corrupt) return;
     await atomicWrite(path.join(this.progressDir, 'inbox', 'inbox.json'), toJson(inbox));
@@ -480,6 +542,9 @@ export class ProjectActor {
       comments: new Map([...state.comments].map(([id, list]) => [id, structuredClone(list)])),
       changeRequests: new Map(
         [...state.changeRequests].map(([id, cr]) => [id, structuredClone(cr)]),
+      ),
+      questions: new Map(
+        [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
       ),
     };
   }
@@ -579,6 +644,14 @@ export class ProjectActor {
       }
     }
 
+    for (const [id, list] of draft.questions) {
+      const old = state.questions.get(id) ?? [];
+      if (JSON.stringify(old) !== JSON.stringify(list)) {
+        changed = true;
+        files.push({ path: `progress/questions/${id}.json`, content: toJson(list) });
+      }
+    }
+
     let workspaceChanged = false;
     for (const [nodeId, content] of records) {
       files.push({ path: `workspace/records/${nodeId}.md`, content });
@@ -590,7 +663,13 @@ export class ProjectActor {
 
     draft.meta.revision = state.meta.revision + 1;
     files.push({ path: 'progress/project.yaml', content: toYaml(draft.meta) });
-    const inbox = buildInbox(draft.meta, state.workflow, draft.nodes, info.at);
+    const inbox = buildInbox(
+      draft.meta,
+      state.workflow,
+      draft.nodes,
+      info.at,
+      draft.questions,
+    );
     files.push({ path: 'progress/inbox/inbox.json', content: toJson(inbox) });
 
     const journal: JournalEntry = {
@@ -641,6 +720,7 @@ export class ProjectActor {
     state.nodes = draft.nodes;
     state.comments = draft.comments;
     state.changeRequests = draft.changeRequests;
+    state.questions = draft.questions;
     if (events.length > 0) state.lastSeq = events[events.length - 1]!.seq;
     state.inbox = inbox;
 
@@ -715,6 +795,9 @@ export class ProjectActor {
         [...state.comments].map(([id, list]) => [id, structuredClone(list)]),
       ),
       changeRequests: structuredClone([...state.changeRequests.values()]),
+      questions: Object.fromEntries(
+        [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
+      ),
       inbox: structuredClone(state.inbox),
       status: deriveProjectStatus(state.nodes.values()),
       corrupt: state.corrupt,
@@ -809,8 +892,12 @@ export class ProjectActor {
       if (node.status !== 'running') {
         throw stateConflict('Submit requires a running node', { status: node.status });
       }
-      if (node.phase === 'ai_drafting' || node.phase === 'waiting_for_human') {
-        throw stateConflict('Submit is not available while AI is drafting or inputs are missing', {
+      if (
+        node.phase === 'ai_drafting' ||
+        node.phase === 'awaiting_answer' ||
+        node.phase === 'waiting_for_human'
+      ) {
+        throw stateConflict('Submit is not available while AI is running or inputs are missing', {
           phase: node.phase,
         });
       }
@@ -1138,6 +1225,301 @@ export class ProjectActor {
   }
 
   // ---------------------------------------------------------------------------
+  // Agent questions
+  // ---------------------------------------------------------------------------
+
+  private closeOpenQuestions(
+    c: CommandContext,
+    nodeId: string,
+    reason: AgentQuestionCloseReason,
+    filter?: (question: AgentQuestion) => boolean,
+  ): AgentQuestion[] {
+    const list = c.draft.questions.get(nodeId) ?? [];
+    const closed: AgentQuestion[] = [];
+    for (const question of list) {
+      if (question.status !== 'open') continue;
+      if (filter && !filter(question)) continue;
+      question.status = 'closed';
+      question.closed_at = c.now;
+      question.close_reason = reason;
+      closed.push(question);
+      c.emit(
+        'node.ai.question_closed',
+        nodeId,
+        {
+          question_id: question.id,
+          attempt_id: question.attempt_id,
+          reason,
+        },
+        question.round,
+      );
+    }
+    return closed;
+  }
+
+  private questionCloseReasonForResult(result: AttemptResult): AgentQuestionCloseReason {
+    if (result.status === 'succeeded') return 'attempt_ended';
+    if (result.status === 'aborted') {
+      return result.message?.includes('timeout') ? 'attempt_timeout' : 'attempt_aborted';
+    }
+    if (result.code === 'timeout') return 'attempt_timeout';
+    if (result.code === 'aborted_by_owner') return 'stopped_by_owner';
+    if (result.code === 'service_stopping') return 'attempt_aborted';
+    return 'attempt_failed';
+  }
+
+  async askQuestion(attemptId: string, question: string): Promise<AgentQuestion> {
+    const text = question.trim();
+    let paused = false;
+    try {
+      const created = await this.runCommand(
+        (c) => {
+        if (!text) {
+          throw new WorkerToolError('invalid_question', 'question must not be empty');
+        }
+        if (text.length > QUESTION_TEXT_MAX) {
+          throw new WorkerToolError(
+            'invalid_question',
+            `question must be at most ${QUESTION_TEXT_MAX} characters`,
+          );
+        }
+        const node = [...c.draft.nodes.values()].find(
+          (candidate) => candidate.ai.active_attempt_id === attemptId,
+        );
+        if (!node) {
+          throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+        }
+        if (node.status !== 'running') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while node is ${node.status}`,
+          );
+        }
+        if (node.phase === 'awaiting_answer') {
+          throw new WorkerToolError(
+            'question_pending',
+            'another question for this node is already waiting for an answer',
+          );
+        }
+        if (node.phase !== 'ai_drafting') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while node phase is ${node.phase ?? 'none'}`,
+          );
+        }
+        const def = nodeDef(c.engine, node.node_id);
+        if (!def.ai) {
+          throw new WorkerToolError('questions_disabled', 'node has no AI worker');
+        }
+        const level = def.ai.ask_user_level ?? 'off';
+        const limit = askUserLevelLimit(level);
+        if (level === 'off' || limit <= 0) {
+          throw new WorkerToolError(
+            'questions_disabled',
+            'agent questions are disabled for this node',
+          );
+        }
+        const list = c.draft.questions.get(node.node_id) ?? [];
+        const usedThisRound = list.filter((q) => q.round === node.round).length;
+        if (usedThisRound >= limit) {
+          throw new WorkerToolError(
+            'question_limit_reached',
+            `agent question limit for this round is ${limit}; ${usedThisRound} already created`,
+          );
+        }
+        const seq = list.reduce((max, q) => Math.max(max, q.seq), 0) + 1;
+        const record: AgentQuestion = {
+          schema: 'agent-question/v1',
+          id: randomId('q'),
+          node_id: node.node_id,
+          round: node.round,
+          attempt_id: attemptId,
+          attempt: node.ai.attempt,
+          seq,
+          question: text,
+          status: 'open',
+          asked_at: c.now,
+          answer: null,
+          answered_at: null,
+          answered_by: null,
+          closed_at: null,
+          close_reason: null,
+        };
+          list.push(record);
+          c.draft.questions.set(node.node_id, list);
+          setNodePhase(c.engine, node, 'awaiting_answer', null);
+          this.options.scheduler.pauseTimeout?.(attemptId);
+          paused = true;
+          c.emit(
+            'node.ai.question_asked',
+            node.node_id,
+            {
+              question_id: record.id,
+              attempt_id: attemptId,
+              attempt: record.attempt,
+              level,
+              limit,
+              question: text,
+            },
+            node.round,
+          );
+          return structuredClone(record);
+        },
+        { actor: { kind: 'ai', id: 'agent' } },
+      );
+      return created;
+    } catch (error) {
+      if (paused) this.options.scheduler.resumeTimeout?.(attemptId);
+      throw error;
+    }
+  }
+
+  async askQuestionAndWait(
+    attemptId: string,
+    question: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const record = await this.askQuestion(attemptId, question);
+    try {
+      const outcome = await this.questionBroker.wait(record.id, signal);
+      if (outcome.status === 'answered') return outcome.answer;
+      throw new WorkerToolError(
+        'question_closed',
+        `question was closed without an answer${outcome.reason ? ` (${outcome.reason})` : ''}`,
+      );
+    } catch (error) {
+      if (error instanceof WorkerToolError) throw error;
+      throw new WorkerToolError(
+        'question_aborted',
+        `question wait ended: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  async answerQuestion(
+    nodeId: string,
+    questionId: string,
+    expectedRevision: number,
+    answer: string,
+  ): Promise<AgentQuestion> {
+    const text = answer.trim();
+    if (!text) throw preconditionFailed('answer must not be empty');
+    if (text.length > ANSWER_TEXT_MAX) {
+      throw preconditionFailed(`answer must be at most ${ANSWER_TEXT_MAX} characters`);
+    }
+    const answered = await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      if (node.status !== 'running' || node.phase !== 'awaiting_answer') {
+        throw stateConflict('answer requires a node awaiting an answer', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      const list = c.draft.questions.get(nodeId) ?? [];
+      const question = list.find((q) => q.id === questionId);
+      if (!question) throw notFound(`question not found: ${questionId}`);
+      if (question.status !== 'open') {
+        throw stateConflict('question is not waiting for an answer', {
+          status: question.status,
+        });
+      }
+      if (
+        !node.ai.active_attempt_id ||
+        question.attempt_id !== node.ai.active_attempt_id ||
+        question.round !== node.round
+      ) {
+        throw stateConflict('question does not belong to the active attempt', {
+          questionId,
+          attemptId: question.attempt_id,
+        });
+      }
+      question.status = 'answered';
+      question.answer = text;
+      question.answered_at = c.now;
+      question.answered_by = c.draft.meta.owner.id;
+      question.closed_at = null;
+      question.close_reason = null;
+      c.draft.questions.set(nodeId, list);
+      setNodePhase(c.engine, node, 'ai_drafting', null);
+      c.emit(
+        'node.ai.question_answered',
+        node.node_id,
+        {
+          question_id: question.id,
+          attempt_id: question.attempt_id,
+          answer: text,
+        },
+        node.round,
+      );
+      return structuredClone(question);
+    });
+    this.options.scheduler.resumeTimeout?.(answered.attempt_id);
+    this.questionBroker.resolve(answered.id, { status: 'answered', answer: text });
+    return answered;
+  }
+
+  async stopAgent(nodeId: string, expectedRevision: number): Promise<void> {
+    const result = await this.runCommand((c) => {
+      const node = this.requireNode(c, nodeId);
+      this.assertNodeRevision(node, expectedRevision);
+      if (node.status !== 'running' || node.phase !== 'awaiting_answer') {
+        throw stateConflict('Stop agent requires a node waiting for an answer', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      const attemptId = node.ai.active_attempt_id;
+      if (!attemptId) {
+        throw stateConflict('node has no active AI attempt', { status: node.status });
+      }
+      const closed = this.closeOpenQuestions(
+        c,
+        node.node_id,
+        'stopped_by_owner',
+        (question) => question.attempt_id === attemptId,
+      );
+      node.ai.active_attempt_id = null;
+      c.emit(
+        'node.ai.attempt_finished',
+        node.node_id,
+        {
+          attempt: node.ai.attempt,
+          status: 'failed',
+          code: 'aborted_by_owner',
+          attempt_id: attemptId,
+        },
+        node.round,
+      );
+      c.emit(
+        'node.ai.attempt_aborted_by_owner',
+        node.node_id,
+        {
+          attempt_id: attemptId,
+          question_ids: closed.map((question) => question.id),
+        },
+        node.round,
+      );
+      failNode(c.engine, node, 'aborted_by_owner');
+      return {
+        attemptId,
+        closed: closed.map((question) => ({
+          id: question.id,
+          reason: question.close_reason,
+        })),
+      };
+    });
+    for (const question of result.closed) {
+      this.questionBroker.resolve(question.id, {
+        status: 'closed',
+        reason: question.reason,
+      });
+    }
+    this.options.attempts.revoke(result.attemptId);
+    this.options.scheduler.abortAttempt?.(result.attemptId);
+  }
+
+  // ---------------------------------------------------------------------------
   // AI attempt preparation and completion
   // ---------------------------------------------------------------------------
 
@@ -1156,6 +1538,18 @@ export class ProjectActor {
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
+    const askUserLevel = ai.ask_user_level ?? 'off';
+    const questionLimit = askUserLevelLimit(askUserLevel);
+    const nodeQuestions = c.draft.questions.get(node.node_id) ?? [];
+    const questionsUsed = nodeQuestions.filter((q) => q.round === node.round).length;
+    const answeredQuestions = nodeQuestions
+      .filter((q) => q.status === 'answered' && q.answer !== null)
+      .map((q) => ({
+        round: q.round,
+        attempt: q.attempt,
+        question: q.question,
+        answer: q.answer as string,
+      }));
     return {
       projectId: c.draft.meta.id,
       projectName: c.draft.meta.name,
@@ -1177,10 +1571,13 @@ export class ProjectActor {
       })),
       openChangeRequests: openCRs,
       openComments,
+      askUserLevel,
+      questionLimit,
+      questionsUsed,
+      answeredQuestions,
       rules: [
         'Only access declared inputs and declared current artifacts through the workflow tools.',
         'Write every required output as Markdown or plain text to its declared path; do not write undeclared files.',
-        'Do not ask the user questions; there is no interactive human in this attempt.',
         'A final chat summary does not replace the required output files.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
       ],
@@ -1272,6 +1669,9 @@ export class ProjectActor {
           profile_id: profile.id,
           adapter_version: profile.adapterVersion ?? null,
           model_route: modelRoute,
+          ask_user_level: task.askUserLevel,
+          question_limit: task.questionLimit,
+          questions_used_before_attempt: task.questionsUsed,
           inputs: def.inputs,
           outputs: def.outputs,
           materials: {
@@ -1391,18 +1791,28 @@ export class ProjectActor {
   async finishAttempt(attemptId: string, result: AttemptResult): Promise<void> {
     this.options.attempts.revoke(attemptId);
     const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+    let closedQuestions: Array<{ id: string; reason: string | null }> = [];
     try {
-      await this.runCommand(
+      closedQuestions = await this.runCommand(
         async (c) => {
           const node = [...c.draft.nodes.values()].find(
             (n) => n.ai.active_attempt_id === attemptId,
           );
-          if (!node) return;
+          if (!node) return [];
           const def = nodeDef(c.engine, node.node_id);
           const attemptNumber = node.ai.attempt;
           const maxAttempts = (def.ai?.retries ?? 0) + 1;
           node.ai.active_attempt_id = null;
-          if (node.status !== 'running' || node.phase !== 'ai_drafting') {
+          if (
+            node.status !== 'running' ||
+            (node.phase !== 'ai_drafting' && node.phase !== 'awaiting_answer')
+          ) {
+            const closed = this.closeOpenQuestions(
+              c,
+              node.node_id,
+              'attempt_aborted',
+              (question) => question.attempt_id === attemptId,
+            );
             c.emit(
               'node.ai.attempt_finished',
               node.node_id,
@@ -1414,7 +1824,20 @@ export class ProjectActor {
               },
               node.round,
             );
-            return;
+            return closed.map((question) => ({
+              id: question.id,
+              reason: question.close_reason,
+            }));
+          }
+          const closeReason = this.questionCloseReasonForResult(result);
+          const closed = this.closeOpenQuestions(
+            c,
+            node.node_id,
+            closeReason,
+            (question) => question.attempt_id === attemptId,
+          );
+          if (node.phase === 'awaiting_answer') {
+            setNodePhase(c.engine, node, 'ai_drafting', null);
           }
           let failure: { code: string; detail?: string } | null = null;
           if (result.status === 'succeeded') {
@@ -1479,10 +1902,20 @@ export class ProjectActor {
               failNode(c.engine, node, 'ai_retries_exhausted');
             }
           }
+          return closed.map((question) => ({
+            id: question.id,
+            reason: question.close_reason,
+          }));
         },
         { actor: { kind: 'ai', id: 'agent' } },
       );
     } finally {
+      for (const question of closedQuestions) {
+        this.questionBroker.resolve(question.id, {
+          status: 'closed',
+          reason: question.reason,
+        });
+      }
       await this.updateManifestAfterFinish(attemptId, result).catch(() => undefined);
       await cleanupAttemptMaterials(attemptDir).catch(() => undefined);
       this.options.attempts.remove(attemptId);

@@ -14,6 +14,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
         adapter: 'builtin:dsh',
         options: {
           home: dshHome,
+          profileHome: path.join(appDataDir, 'dsh-home'),
           workerProfile: 'workflow-worker',
         },
       },
@@ -26,6 +27,8 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       default: { runtime: 'fake', options: {} },
       'product-writer': { runtime: 'fake', options: { model: 'fake-product-writer' } },
       engineering: { runtime: 'fake', options: { model: 'fake-engineering' } },
+      'dsh-default': { runtime: 'dsh', options: {} },
+      'codex-default': { runtime: 'codex', options: {} },
     },
     ai: { concurrency: 1 },
     paths: {

@@ -24,6 +24,7 @@ import type {
 import { api, errorMessage } from '../api';
 import { useNodeCards, useProfiles, useTemplate } from '../hooks';
 import {
+  AskUserLevelField,
   ErrorBanner,
   Field,
   InfoBanner,
@@ -286,6 +287,9 @@ export function TemplateEditorPage() {
               ...(card.ai.timeout_seconds !== undefined
                 ? { timeout_seconds: card.ai.timeout_seconds }
                 : {}),
+              ...(card.ai.ask_user_level !== undefined
+                ? { ask_user_level: card.ai.ask_user_level }
+                : {}),
             },
           }
         : {}),
@@ -356,6 +360,7 @@ export function TemplateEditorPage() {
           prompt: '',
           retries: defaults?.ai_retries ?? 2,
           timeout_seconds: defaults?.ai_timeout_seconds ?? 1800,
+          ask_user_level: 'medium',
         },
       });
     } else {
@@ -942,6 +947,14 @@ export function TemplateEditorPage() {
                         }
                       />
                     </Field>
+                    <AskUserLevelField
+                      value={selectedNode.ai.ask_user_level}
+                      onChange={(level) =>
+                        updateNode(selectedNode.id, {
+                          ai: { ...selectedNode.ai!, ask_user_level: level },
+                        })
+                      }
+                    />
                     <div className="defaults-grid">
                       <Field label="Retries" hint="Attempts = retries + 1">
                         <input

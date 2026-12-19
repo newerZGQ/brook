@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ANSWER_TEXT_MAX } from './question.js';
 
 export const apiErrorCodeSchema = z.enum([
   'bad_request',
@@ -33,6 +34,9 @@ export const rejectBodySchema = z.object({ comment: z.string().optional() }).def
 export const requestChangesBodySchema = z.object({ comment: z.string().min(1) });
 export const reopenBodySchema = z.object({ impactToken: z.string().min(1) });
 export const commentBodySchema = z.object({ body: z.string().min(1) });
+export const answerQuestionBodySchema = z.object({
+  answer: z.string().trim().min(1).max(ANSWER_TEXT_MAX),
+});
 export const updateCommentBodySchema = z.object({ status: z.enum(['open', 'resolved']) });
 export const writeFileBodySchema = z.object({
   path: z.string().min(1),

@@ -10,6 +10,7 @@ import {
 } from '@brook/agent-runtime';
 import {
   actionBodySchema,
+  answerQuestionBodySchema,
   approveBodySchema,
   commentBodySchema,
   createFileBodySchema,
@@ -53,6 +54,7 @@ function projectResponse(snapshot: ProjectSnapshot) {
     nodes: snapshot.nodes,
     comments: snapshot.comments,
     changeRequests: snapshot.changeRequests,
+    questions: snapshot.questions,
     inbox: snapshot.inbox,
     status: snapshot.status,
     corrupt: snapshot.corrupt,
@@ -299,6 +301,29 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return projectResponse(await service.retryNode(id, nodeId, revision));
   });
 
+  app.post('/api/projects/:id/nodes/:nodeId/stop-agent', async (req) => {
+    const { id, nodeId } = req.params as { id: string; nodeId: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.stopAgent(id, nodeId, revision));
+  });
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/questions/:questionId/answer',
+    async (req) => {
+      const { id, nodeId, questionId } = req.params as {
+        id: string;
+        nodeId: string;
+        questionId: string;
+      };
+      const revision = parseIfMatch(req);
+      const body = answerQuestionBodySchema.parse(req.body ?? {});
+      return projectResponse(
+        await service.answerQuestion(id, nodeId, questionId, revision, body.answer),
+      );
+    },
+  );
+
   app.get('/api/projects/:id/nodes/:nodeId/reopen-impact', async (req) => {
     const { id, nodeId } = req.params as { id: string; nodeId: string };
     return service.reopenImpact(id, nodeId);
@@ -451,6 +476,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     if (!record) {
       return reply.code(404).send({ ok: false, error: { code: 'not_found', message: 'attempt not found' } });
     }
+    const body = (req.body ?? {}) as {
+      tool?: string;
+      args?: Record<string, unknown>;
+    };
+    const tool = body.tool;
+    const args = body.args ?? {};
+    const isQuestionTool = tool === 'askUser' || tool === 'workflow_ask_user';
     const snapshot = service.getProjectSnapshot(record.projectId);
     const node = snapshot.nodes[record.nodeId];
     const credentialOk =
@@ -460,22 +492,22 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       node.ai.active_attempt_id === attemptId &&
       node.round === record.round &&
       node.status === 'running' &&
-      node.phase === 'ai_drafting';
+      (isQuestionTool
+        ? node.phase === 'ai_drafting' || node.phase === 'awaiting_answer'
+        : node.phase === 'ai_drafting');
     if (!credentialOk) {
       return reply.code(403).send({
         ok: false,
         error: { code: 'attempt_inactive', message: 'attempt credentials are no longer valid' },
       });
     }
-    const body = (req.body ?? {}) as {
-      tool?: string;
-      args?: Record<string, unknown>;
-    };
-    const tool = body.tool;
-    const args = body.args ?? {};
     try {
       let result: unknown;
       switch (tool) {
+        case 'askUser':
+        case 'workflow_ask_user':
+          result = await service.askQuestion(attemptId, String(args.question ?? ''));
+          break;
         case 'listInputs':
         case 'workflow_list_inputs':
           result = await record.tools.listInputs();

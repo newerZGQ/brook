@@ -5,11 +5,15 @@ project directory.
 
 ## DSH worker profile
 
-`adapters/dsh/install-profile.mjs` installs a dedicated `workflow-worker`
-profile under a deployment `DSH_HOME`:
+`@brook/adapter-dsh` now prepares the dedicated `workflow-worker` profile
+automatically on first health check or attempt, using the bundled
+`@brook/dsh-worker-plugin`. A fresh installation therefore needs no manual
+profile install. `adapters/dsh/install-profile.mjs` remains available to
+pre-provision or verify the profile explicitly:
 
 ```sh
 pnpm --filter @brook/dsh-worker-plugin build
+pnpm --filter @brook/adapter-dsh build
 DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
 ```
 
@@ -17,15 +21,14 @@ The profile is a standalone `@deepseek-ai/dsh-sdk-minimal` composition with:
 
 - `persistent-bash` / `persistent-pwsh` and `tool-fs` disabled (no shell, no
   arbitrary file tools, no image reader);
-- the Brook plugin `@brook/dsh-worker-plugin` mounted, which registers exactly
-  four tools (`workflow_list_inputs`, `workflow_read_input`,
-  `workflow_read_artifact`, `workflow_write_artifact`) and denies every other
-  tool name at execution time;
+- the Brook plugin `@brook/dsh-worker-plugin` mounted, which registers the four
+  workflow I/O tools plus conditional `workflow_ask_user` and denies every
+  other tool name at execution time;
 - `@deepseek-ai/dsh-credentials-local` mounted so the worker resolves the
   deployment-layer `DEEPSEEK_API_KEY` (or other provider credential) from
   `DSH_HOME/.credentials.yaml` without copying it into a project;
-- no approval answerer, no user-question answerer, no subagents, skills,
-  schedules, or MCP servers.
+- no approval answerer, no built-in user-question answerer, no subagents,
+  skills, schedules, or MCP servers; owner questions use the Brook tool.
 
 `DSH_HOME` also holds the profile's credentials and model adapter settings. It
 must not live inside a project. Project session logs are written to
@@ -33,14 +36,18 @@ must not live inside a project. Project session logs are written to
 (`dsh --patch <attempt>/dsh-launch.patch.yml`), so copying a project carries
 its session trace but never carries credentials.
 
-The DSH adapter now drives this profile through the official
+The DSH adapter drives this profile through the official
 `@deepseek-ai/dsh-sdk-client` SDK (it launches the DSH runtime with the profile and
-per-attempt patch). The adapter health check requires:
+per-attempt patch). The adapter auto-provisions the profile when missing and links the
+bundled plugin into it. Health checks:
 
 1. the DSH Node CLI entry responds to `--version`
-2. `<DSH_HOME>/profiles/workflow-worker/package.json` exists;
-3. `node_modules/@brook/dsh-worker-plugin` is installed in that profile;
+2. `<DSH_HOME>/profiles/workflow-worker/package.json` exists (created when missing);
+3. `node_modules/@brook/dsh-worker-plugin` is available in that profile;
 4. the profile's `cordis.patch.yml` mounts `@brook/dsh-worker-plugin`.
+
+`provider` and `model` are optional in the logical agent profile; when omitted, the DSH
+SDK defaults apply.
 
 Use `deploy/config.dsh.example.yaml` as the app config when binding the
 `product-writer` and `engineering` profiles to DSH:
@@ -53,6 +60,9 @@ agentRuntimes:
       workerProfile: "workflow-worker"
       # dshBin: "/path/to/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
 agentProfiles:
+  dsh-default:
+    runtime: dsh
+    options: {}
   product-writer:
     runtime: dsh
     options:

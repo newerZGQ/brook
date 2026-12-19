@@ -1,9 +1,9 @@
-import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { loadAppConfig, type ProductService, type ProjectSnapshot } from '@brook/core';
+import { loadAppConfig, toYaml, type ProductService, type ProjectSnapshot } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
 import { SseHub } from '../src/sse.js';
@@ -707,6 +707,453 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: { ...template, description: 'Stale update' },
     });
     expect(stale.statusCode).toBe(409);
+  });
+});
+
+describe('agent owner questions', () => {
+  function configureQuestions(
+    askQuestions: string[],
+  ): (config: Awaited<ReturnType<typeof loadAppConfig>>) => void {
+    return (config) => {
+      const profile = config.agentProfiles['product-writer'];
+      if (profile) profile.options.fake = { askQuestions };
+    };
+  }
+
+  function singleNodeTemplate(
+    id: string,
+    askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
+    timeoutSeconds = 30,
+    retries = 0,
+  ) {
+    return {
+      schema: 'workflow-template/v1',
+      id,
+      name: 'Question Smoke',
+      revision: 1,
+      defaults: { max_rounds: 2, ai_retries: retries, ai_timeout_seconds: timeoutSeconds },
+      nodes: [
+        {
+          id: 'draft',
+          title: 'Draft',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/draft.md', required: true }],
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Draft the output.',
+            retries,
+            timeout_seconds: timeoutSeconds,
+            ...(askUserLevel ? { ask_user_level: askUserLevel } : {}),
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+  }
+
+  async function startSingleNodeProject(
+    app: FastifyInstance,
+    templateId: string,
+    askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
+    timeoutSeconds = 30,
+    retries = 0,
+  ): Promise<string> {
+    const templateRes = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template: singleNodeTemplate(templateId, askUserLevel, timeoutSeconds, retries) },
+    });
+    expect(templateRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Question Project', templateId },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${snapshot.project.id}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    return snapshot.project.id;
+  }
+
+  async function getDraftDetail(app: FastifyInstance, projectId: string) {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/nodes/draft`,
+    });
+    expect(res.statusCode).toBe(200);
+    return res.json() as {
+      state: { revision: number; status: string; phase: string | null };
+      questions: Array<{
+        id: string;
+        status: string;
+        question: string;
+        answer: string | null;
+        close_reason: string | null;
+        attempt: number;
+      }>;
+      ai: {
+        askUserLevel: string;
+        questionLimit: number;
+        questionsUsedThisRound: number;
+        activeAttemptId: string | null;
+      };
+      availableActions: string[];
+      outputsLocked: boolean;
+    };
+  }
+
+  async function answerDraft(
+    app: FastifyInstance,
+    projectId: string,
+    questionId: string,
+    answer: string,
+  ) {
+    const detail = await getDraftDetail(app, projectId);
+    return app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/nodes/draft/questions/${questionId}/answer`,
+      headers: header(detail.state.revision),
+      payload: { answer },
+    });
+  }
+
+  it('persists a question, records the owner answer, and resumes the same attempt', async () => {
+    const question = 'Should the PRD cover offline mode?';
+    const answer = 'Yes. Include offline cache and conflict handling.';
+    const { app, service } = await setup(configureQuestions([question]));
+    const projectId = await startSingleNodeProject(app, 'question-happy', 'medium');
+    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+
+    const snapshot = service.getProjectSnapshot(projectId);
+    const record = snapshot.questions.draft?.find((entry) => entry.status === 'open');
+    expect(record).toBeTruthy();
+    expect(record!.question).toBe(question);
+    expect(record!.attempt).toBe(1);
+    expect(record!.round).toBe(1);
+    expect(
+      snapshot.inbox.items.some(
+        (item) =>
+          item.kind === 'agent_question' &&
+          item.questionId === record!.id &&
+          item.questionPreview === question,
+      ),
+    ).toBe(true);
+
+    const detail = await getDraftDetail(app, projectId);
+    expect(detail.state.phase).toBe('awaiting_answer');
+    expect(detail.questions).toHaveLength(1);
+    expect(detail.ai.askUserLevel).toBe('medium');
+    expect(detail.ai.questionLimit).toBe(3);
+    expect(detail.ai.questionsUsedThisRound).toBe(1);
+    expect(detail.ai.activeAttemptId).toBeTruthy();
+    expect(detail.availableActions).toContain('stop-agent');
+    expect(detail.outputsLocked).toBe(true);
+    const lockedWrite = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${projectId}/files/content`,
+      payload: { path: 'artifacts/draft.md', content: 'manual edit while waiting' },
+    });
+    expect(lockedWrite.statusCode).toBe(409);
+
+    const answerRes = await answerDraft(app, projectId, record!.id, answer);
+    expect(answerRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+
+    const passed = service.getProjectSnapshot(projectId);
+    const answered = passed.questions.draft?.find((entry) => entry.id === record!.id);
+    expect(answered?.status).toBe('answered');
+    expect(answered?.answer).toBe(answer);
+    expect(answered?.answered_by).toBe('local-owner');
+    expect(answered?.answered_at).toBeTruthy();
+    expect(passed.nodes.draft.ai.attempt).toBe(1);
+    expect(passed.inbox.items.some((item) => item.kind === 'agent_question')).toBe(false);
+
+    const draftContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/draft.md`,
+    });
+    expect(draftContent.statusCode).toBe(200);
+    expect(draftContent.json().content).toContain(answer);
+
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const eventTypes = (eventsRes.json().events as Array<{ type: string }>).map(
+      (event) => event.type,
+    );
+    expect(eventTypes).toContain('node.ai.question_asked');
+    expect(eventTypes).toContain('node.ai.question_answered');
+
+    const progressQuestions = await readFile(
+      path.join(await getProjectPath(service, projectId), 'progress', 'questions', 'draft.json'),
+      'utf8',
+    );
+    expect(JSON.parse(progressQuestions)[0].answer).toBe(answer);
+
+    const secondAnswer = await answerDraft(app, projectId, record!.id, 'Second answer');
+    expect(secondAnswer.statusCode).toBe(409);
+  });
+
+  it('pauses the attempt timeout while waiting for an answer', async () => {
+    const { app, service } = await setup(configureQuestions(['A quick question?']));
+    const projectId = await startSingleNodeProject(app, 'question-timeout', 'medium', 2);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const waiting = service.getProjectSnapshot(projectId);
+    expect(waiting.nodes.draft.status).toBe('running');
+    expect(waiting.nodes.draft.phase).toBe('awaiting_answer');
+    expect(waiting.nodes.draft.failure_reason).toBeNull();
+    const detail = await getDraftDetail(app, projectId);
+    const answerRes = await answerDraft(app, projectId, detail.questions[0]!.id, 'Answered in time.');
+    expect(answerRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+  });
+
+  it('enforces the low-level per-round question cap', async () => {
+    const { app, service } = await setup(configureQuestions(['First question?', 'Second question?']));
+    const projectId = await startSingleNodeProject(app, 'question-cap', 'low');
+    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const detail = await getDraftDetail(app, projectId);
+    const answerRes = await answerDraft(app, projectId, detail.questions[0]!.id, 'First answer.');
+    expect(answerRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    const passed = service.getProjectSnapshot(projectId);
+    expect(passed.questions.draft).toHaveLength(1);
+    const draftContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/draft.md`,
+    });
+    expect(draftContent.json().content).toContain('question limit for this round is 1');
+  });
+
+  it('treats a legacy ai config without ask_user_level as off', async () => {
+    const { app, service } = await setup(configureQuestions(['Should not be allowed?']));
+    const projectId = await startSingleNodeProject(app, 'question-legacy', undefined);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    const passed = service.getProjectSnapshot(projectId);
+    expect(passed.questions.draft ?? []).toHaveLength(0);
+    const detail = await getDraftDetail(app, projectId);
+    expect(detail.ai.askUserLevel).toBe('off');
+    expect(detail.ai.questionLimit).toBe(0);
+  });
+
+  it('passes answered questions into the next attempt with their round and attempt context', async () => {
+    const { app, service } = await setup((config) => {
+      const profile = config.agentProfiles['product-writer'];
+      if (profile) {
+        profile.options.fake = {
+          askQuestions: ['Which regions must the PRD cover?'],
+          askQuestionsOnAttempt: 1,
+          failAfterQuestions: true,
+        };
+      }
+    });
+    const projectId = await startSingleNodeProject(app, 'question-context', 'medium', 30, 1);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const detail = await getDraftDetail(app, projectId);
+    const answerRes = await answerDraft(
+      app,
+      projectId,
+      detail.questions[0]!.id,
+      'Cover EU and US regions.',
+    );
+    expect(answerRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    const passed = service.getProjectSnapshot(projectId);
+    expect(passed.nodes.draft.ai.attempt).toBe(2);
+    expect(passed.questions.draft).toHaveLength(1);
+    const draftContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/draft.md`,
+    });
+    expect(draftContent.json().content).toContain('Previously answered questions');
+    expect(draftContent.json().content).toContain('Which regions must the PRD cover?');
+    expect(draftContent.json().content).toContain('Cover EU and US regions.');
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const finished = (eventsRes.json().events as Array<{
+      type: string;
+      data?: Record<string, unknown>;
+    }>).filter((event) => event.type === 'node.ai.attempt_finished');
+    expect(finished.some((event) => event.data?.status === 'failed')).toBe(true);
+    expect(finished.some((event) => event.data?.status === 'succeeded')).toBe(true);
+  });
+
+  it('stops a waiting attempt, closes the question, and rejects late answers', async () => {
+    const { app, service } = await setup(configureQuestions(['Please answer or stop me.']));
+    const projectId = await startSingleNodeProject(app, 'question-stop', 'medium');
+    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const detail = await getDraftDetail(app, projectId);
+    const stopRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/nodes/draft/stop-agent`,
+      headers: header(detail.state.revision),
+      payload: {},
+    });
+    expect(stopRes.statusCode).toBe(200);
+    const stopped = service.getProjectSnapshot(projectId);
+    expect(stopped.nodes.draft.status).toBe('failed');
+    expect(stopped.nodes.draft.failure_reason).toBe('aborted_by_owner');
+    expect(stopped.nodes.draft.phase).toBeNull();
+    const closed = stopped.questions.draft?.[0];
+    expect(closed?.status).toBe('closed');
+    expect(closed?.close_reason).toBe('stopped_by_owner');
+    expect(stopped.inbox.items.some((item) => item.kind === 'agent_question')).toBe(false);
+    const afterStop = await getDraftDetail(app, projectId);
+    expect(afterStop.availableActions).toContain('retry');
+    expect(afterStop.availableActions).not.toContain('stop-agent');
+    const lateAnswer = await answerDraft(app, projectId, closed!.id, 'Too late.');
+    expect(lateAnswer.statusCode).toBe(409);
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const eventTypes = (eventsRes.json().events as Array<{ type: string }>).map(
+      (event) => event.type,
+    );
+    expect(eventTypes).toContain('node.ai.attempt_aborted_by_owner');
+    expect(eventTypes).toContain('node.ai.question_closed');
+  });
+
+  it('closes an open question when the service restarts and recovers the attempt', async () => {
+    const appDataDir = await mkdtemp(path.join(os.tmpdir(), 'brook-restart-test-'));
+    let first: ProductService | undefined;
+    let second: ProductService | undefined;
+    try {
+      const config = await loadAppConfig(appDataDir);
+      first = (
+        await createService({
+          appDataDir,
+          config,
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+          deferScheduling: true,
+        })
+      ).service;
+      await first.createTemplate(singleNodeTemplate('question-restart', 'medium', 30, 1));
+      const created = await first.createProject({
+        name: 'Restart Project',
+        templateId: 'question-restart',
+      });
+      const projectPath = (await first.listProjects()).find(
+        (project) => project.id === created.project.id,
+      )!.path;
+      const node = created.nodes.draft;
+      const now = new Date().toISOString();
+      await writeFile(
+        path.join(projectPath, 'progress', 'nodes', 'draft', 'node.yaml'),
+        toYaml({
+          ...node,
+          status: 'running',
+          round: 1,
+          phase: 'awaiting_answer',
+          revision: node.revision + 1,
+          ai: { attempt: 1, completed_round: 0, active_attempt_id: 'att_restart' },
+          updated_at: now,
+        }),
+        'utf8',
+      );
+      await writeFile(
+        path.join(projectPath, 'progress', 'questions', 'draft.json'),
+        JSON.stringify(
+          [
+            {
+              schema: 'agent-question/v1',
+              id: 'q_restart',
+              node_id: 'draft',
+              round: 1,
+              attempt_id: 'att_restart',
+              attempt: 1,
+              seq: 1,
+              question: 'Will you survive the restart?',
+              status: 'open',
+              asked_at: now,
+              answer: null,
+              answered_at: null,
+              answered_by: null,
+              closed_at: null,
+              close_reason: null,
+            },
+          ],
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      await first.shutdown();
+      first = undefined;
+
+      second = (
+        await createService({
+          appDataDir,
+          config: await loadAppConfig(appDataDir),
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+          deferScheduling: true,
+        })
+      ).service;
+      const recovered = second.getProjectSnapshot(created.project.id);
+      expect(recovered.questions.draft?.[0]?.status).toBe('closed');
+      expect(recovered.questions.draft?.[0]?.close_reason).toBe('service_restart');
+      expect(recovered.nodes.draft.status).toBe('running');
+      expect(recovered.nodes.draft.phase).toBe('ai_drafting');
+      expect(recovered.nodes.draft.ai.active_attempt_id).toBeNull();
+      expect(recovered.inbox.items.some((item) => item.kind === 'agent_question')).toBe(false);
+    } finally {
+      await second?.shutdown().catch(() => undefined);
+      await first?.shutdown().catch(() => undefined);
+      await rm(appDataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('agent adapter catalog and defaults', () => {
+  it('registers every built-in SDK adapter and exposes ready default profiles', async () => {
+    let dshHome = '';
+    const { app } = await setup((config) => {
+      const appDataDir = path.dirname(config.paths.templates ?? '');
+      dshHome = path.join(appDataDir, 'dsh-home');
+      config.agentRuntimes.dsh!.options = {
+        ...config.agentRuntimes.dsh!.options,
+        home: dshHome,
+      };
+    });
+    const profilesRes = await app.inject({ method: 'GET', url: '/api/agent-profiles' });
+    expect(profilesRes.statusCode).toBe(200);
+    const profiles = profilesRes.json().profiles as Array<{ id: string; runtime: string }>;
+    expect(profiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'dsh-default', runtime: 'dsh' }),
+        expect.objectContaining({ id: 'codex-default', runtime: 'codex' }),
+      ]),
+    );
+
+    const runtimesRes = await app.inject({ method: 'GET', url: '/api/agent-runtimes' });
+    expect(runtimesRes.statusCode).toBe(200);
+    const runtimes = runtimesRes.json().runtimes as Array<{
+      id: string;
+      registered: boolean;
+      health?: { ok: boolean; details?: string };
+    }>;
+    for (const id of ['fake', 'dsh', 'codex']) {
+      const runtime = runtimes.find((entry) => entry.id === id);
+      expect(runtime?.registered).toBe(true);
+      expect(runtime?.health?.ok).toBe(true);
+    }
+    await expect(readdir(path.join(dshHome, 'profiles'))).resolves.toContain(
+      'workflow-worker',
+    );
   });
 });
 

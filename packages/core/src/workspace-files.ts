@@ -46,9 +46,13 @@ export class ProjectFiles {
     for (const def of snapshot.workflow.nodes) {
       if (!def.outputs.some((o) => o.path === normalized)) continue;
       const node = snapshot.nodes[def.id];
-      if (node && node.status === 'running' && node.phase === 'ai_drafting') {
+      if (
+        node &&
+        node.status === 'running' &&
+        (node.phase === 'ai_drafting' || node.phase === 'awaiting_answer')
+      ) {
         throw stateConflict(
-          `file is locked while node "${def.title}" is AI drafting`,
+          `file is locked while node "${def.title}" is running an AI attempt`,
           { nodeId: def.id, phase: node.phase },
         );
       }

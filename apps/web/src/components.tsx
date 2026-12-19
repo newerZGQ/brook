@@ -1,11 +1,17 @@
 import { useEffect, type ReactNode } from 'react';
 import {
+  askUserLevelHints,
+  askUserLevelLabels,
+  askUserLevelLimit,
   formatNodeStatus,
   nodeStatusLabels,
+  type AskUserLevel,
   type NodeState,
   type ProjectStatus,
   type WorkflowDefinition,
 } from '@brook/contracts';
+
+const askUserLevels: AskUserLevel[] = ['off', 'low', 'medium', 'high'];
 
 export function formatDateTime(value?: string | null): string {
   if (!value) return '—';
@@ -128,6 +134,35 @@ export function Field({
       {children}
       {hint && <span className="field-hint">{hint}</span>}
     </label>
+  );
+}
+
+export function AskUserLevelField({
+  value,
+  onChange,
+}: {
+  value: AskUserLevel | undefined;
+  onChange: (level: AskUserLevel) => void;
+}) {
+  const current = value ?? 'off';
+  return (
+    <Field
+      label="Agent questions"
+      hint={`${askUserLevelHints[current]} Max per node round: ${askUserLevelLimit(
+        current,
+      )}. Old definitions without a level are treated as Off.`}
+    >
+      <select
+        value={current}
+        onChange={(event) => onChange(event.target.value as AskUserLevel)}
+      >
+        {askUserLevels.map((level) => (
+          <option key={level} value={level}>
+            {askUserLevelLabels[level]} — max {askUserLevelLimit(level)} per round
+          </option>
+        ))}
+      </select>
+    </Field>
   );
 }
 

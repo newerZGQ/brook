@@ -2,10 +2,12 @@
 
 A local, single-owner workflow product for fixed long-running processes with AI workers,
 human gates, explicit rounds, and file-based state. This repository implements the v0.4
-single-owner core described in:
+single-owner core described in the following documents, plus the v0.5 incremental agent
+question feature:
 
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
+- `docs/PRD-Agent-User-Questions-v0.5.md`
 
 The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
 OpenAI Codex are internal worker runtimes behind a versioned Agent Runtime SPI, not the
@@ -24,7 +26,8 @@ pnpm start
 
 Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
 `./app-data/projects.json`. The generated config binds `product-writer` and `engineering`
-to the built-in fake agent so the whole flow works without a model provider.
+to the built-in fake agent so the whole flow works without a model provider, and also
+provides `dsh-default` / `codex-default` profiles for the built-in SDK adapters.
 
 Useful environment variables:
 
@@ -91,7 +94,7 @@ Review → Technical Design → Technical Review → Final Approval.
 
 The Template Library supports **node card templates**: reusable cards stored under
 `<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, AI
-prompt, default agent profile, retries, timeout, and max rounds. In the template editor,
+prompt, default agent profile, retries, timeout, `ask_user_level`, and max rounds. In the template editor,
 click cards from the **Node cards** palette to add configured nodes, then connect them on
 the canvas to assemble a workflow. Directly editing a node can override any card field,
 including the **Agent profile** used by that node (the profile is bound to a concrete
@@ -101,31 +104,97 @@ name, and revision; later card edits do not change existing workflows or project
 The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
 edited, validated, duplicated, and listed from the **Node cards** page or the API below.
 
+## Agent questions (v0.5 extension)
+
+An AI worker node can pause and ask the project owner one free-text question through its
+card's `ai.ask_user_level` level:
+
+| Level | Max questions per node round | Behavior |
+|---|---:|---|
+| `off` | 0 | No question tool; the prompt says there is no interactive owner. |
+| `low` | 1 | Ask only when blocked by missing critical information. |
+| `medium` | 3 | Ask about important ambiguities; default for newly created AI cards/nodes. |
+| `high` | 6 | Ask more proactively about material ambiguities. |
+
+The question is persisted before the attempt waits, shown on the node card, Node detail,
+and owner Inbox, and recorded under `progress/questions/<node-id>.json`. The node stays
+`running` with phase `awaiting_answer`; the attempt timeout is paused while waiting. The
+owner's answer resumes the same attempt, while `Stop agent` aborts it and fails the node
+with `aborted_by_owner`. Answered questions (with round/attempt labels) are included in
+later attempts for the same node. Only the single owner can answer; questions never
+approve or advance the workflow. Existing definitions without `ask_user_level` behave as
+`off`, so upgrading does not enable questions for old projects.
+
+DSH exposes the tool as `workflow_ask_user` through the worker plugin; the DSH adapter
+provisions a worker profile with the bundled plugin automatically. Codex gets the same tool
+through a small stdio MCP server bundled with `@brook/adapter-codex`; the per-attempt token
+is forwarded through environment variables, not written into project files.
+
+## Agent adapter architecture
+
+The product core only knows the adapter SPI in `@brook/agent-runtime` and the generic
+`agentRuntimes` / `agentProfiles` configuration:
+
+```text
+core (workflow, scheduler, storage)
+  └─ AgentAdapter  (kind + createRuntime(config))
+       ├─ @brook/adapter-fake
+       ├─ @brook/adapter-dsh  → @deepseek-ai/dsh-sdk-client + worker profile plugin
+       └─ @brook/adapter-codex → @openai/codex-sdk + bundled MCP question server
+```
+
+Each SDK adapter exports one `adapter` manifest and keeps its own pieces in
+`packages/adapters/<sdk>/src/`:
+
+- `config.ts` — deployment option types;
+- `binary.ts` / `env.ts` — SDK executable and child environment;
+- `prompt.ts` — SDK-specific prompt rendering using `@brook/agent-adapter-kit`;
+- `runtime.ts` — attempt lifecycle, health and result mapping;
+- SDK-specific artifacts (for example `dsh/src/profile.ts` and `codex/src/mcp/`).
+
+`@brook/agent-adapter-kit` holds SDK-independent prompt sections, environment filtering,
+and health-cache helpers. The server loads adapters through one
+`AgentAdapterCatalog` (adapter id → adapter package), so adding an SDK does not touch
+core state, templates, or the scheduler.
+
 ## Real DSH worker setup
 
 The DSH adapter is built in (`@brook/adapter-dsh`) and drives DSH through the official
 `@deepseek-ai/dsh-sdk-client` SDK (`DeepSeekHarness` and its JSON-RPC client). The
 deployment layer owns the DSH installation, worker profile, plugins, and credentials; the
-project only holds copied workflow state and its own session logs.
+project only holds copied workflow state and its own session logs. The adapter
+auto-provisions the `workflow-worker` profile under its profile home (`DSH_HOME` by
+default) on first health
+check/attempt and the bundled `@brook/dsh-worker-plugin` is linked into it. No manual
+profile install is required for a fresh installation.
+
+When the writable `profileHome` differs from the deployment `home`, the generated
+profile references `<home>/.credentials.yaml` if it exists, so credentials remain in the
+deployment DSH home rather than being copied into the project or app data.
+
+The optional deployment script can pre-provision or verify the profile explicitly:
 
 ```sh
 pnpm --filter @brook/dsh-worker-plugin build
+pnpm --filter @brook/adapter-dsh build
 DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
 ```
 
-`install-profile.mjs` creates a dedicated `workflow-worker` profile based on
-`@deepseek-ai/dsh-sdk-minimal` and:
+The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minimal` and:
 
 - disables `persistent-bash`, `persistent-pwsh`, and `tool-fs`;
-- mounts `@brook/dsh-worker-plugin`, which exposes exactly four tools through the per-attempt
-  Worker Tool API (`workflow_list_inputs`, `workflow_read_input`,
-  `workflow_read_artifact`, `workflow_write_artifact`) and denies every other tool name;
+- mounts `@brook/dsh-worker-plugin`, which exposes the four workflow I/O tools and the
+  conditional `workflow_ask_user` tool through the per-attempt Worker Tool API and denies
+  every other tool name;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
   credentials from `DSH_HOME/.credentials.yaml`;
-- uses no interactive answerer, subagents, Web search, MCP servers, or skills.
+- uses no interactive answerer, subagents, Web search, MCP servers, or skills; the only
+  owner-question channel is `workflow_ask_user`.
 
-Then bind the template's agent profiles to the DSH runtime in `<app-data>/config.yaml`.
-See `deploy/config.dsh.example.yaml` and `deploy/README.md`. Minimal example:
+The default config includes `dsh-default` and `codex-default` logical profiles so all
+built-in SDKs are selectable immediately; add or override profiles in
+`<app-data>/config.yaml` as needed. `provider` and `model` are optional for DSH:
+omitted values use the DSH SDK defaults. Minimal example:
 
 ```yaml
 agentRuntimes:
@@ -133,10 +202,17 @@ agentRuntimes:
     adapter: "builtin:dsh"
     options:
       workerProfile: "workflow-worker"
+      # Optional writable home for the auto-provisioned Brook worker profile;
+      # defaults to `home` (the deployment DSH_HOME). A separate profileHome
+      # lets a read-only deployment DSH_HOME share credentials.
+      # profileHome: "/path/to/app-data/dsh-home"
       # Optional: explicit DSH Node CLI entry. When omitted, the SDK resolves its
       # same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
 agentProfiles:
+  dsh-default:
+    runtime: dsh
+    options: {}
   product-writer:
     runtime: dsh
     options:
@@ -159,9 +235,10 @@ stdin EOF, SIGTERM, and SIGKILL ladders) and the core has already revoked the to
 The legacy `executable` option is still accepted when it points at the DSH Node CLI
 entry; `dshBin` is the direct, preferred option.
 
-The model id comes from the installed DSH DeepSeek adapter catalog (`deepseek-flash` and
-`deepseek-v4-pro` in DSH 0.3.x). Adjust the profile binding if your deployment exposes a
-different model route.
+When `provider` / `model` are omitted, the DSH SDK applies its own default route
+(`deepseek-official` / `deepseek-v4-flash` in DSH 0.3.x). Explicit ids must come from the
+installed DSH DeepSeek adapter catalog; adjust the profile binding if your deployment
+exposes a different model route.
 
 ## Codex SDK worker setup
 
@@ -210,13 +287,14 @@ packages/
                            ProjectActor, journal, projections, scheduler, Worker Tool API
                            tools, files
   agent-runtime/           AgentRuntime SPI, protocol version, registry
+  agent-adapter-kit/       Shared adapter helpers: prompt sections, env allowlists, health cache
   adapters/
     fake/                  Deterministic fake agent for development/tests
-    dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client)
-    codex/                 Codex SDK adapter (@openai/codex-sdk)
-    dsh-worker-plugin/     DSH profile plugin exposing workflow_* tools
+    dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client) + auto-provisioned profile
+    codex/                 Codex SDK adapter (@openai/codex-sdk) + bundled MCP question server
+    dsh-worker-plugin/     DSH profile plugin exposing workflow_* tools and workflow_ask_user
 deploy/
-  adapters/dsh/            Worker-profile installer (deployment layer)
+  adapters/dsh/            Optional worker-profile pre-provision/verification script
   config.dsh.example.yaml  Example DSH deployment binding
   config.codex.example.yaml Example Codex deployment binding
 e2e/                       Playwright specs (browser binary is a separate install)
@@ -293,12 +371,15 @@ Main endpoints (all JSON except SSE):
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`
 - Nodes: `GET /api/projects/:id/nodes/:nodeId`, plus `submit`, `approve`,
-  `request-changes`, `reject`, `retry`, `reopen-impact`, `reopen`, `comments`
+  `request-changes`, `reject`, `retry`, `reopen-impact`, `reopen`, `stop-agent`,
+  `comments`, and
+  `POST /api/projects/:id/nodes/:nodeId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
 - Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox`
 - Internal Worker Tool API: `POST /internal/attempts/:attemptId/tool` with per-attempt
   bearer token and `X-Agent-Protocol-Version`; only the owning active attempt can use it.
+  It serves the workflow I/O tools and the blocking `askUser`/`workflow_ask_user` question tool.
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 
@@ -316,20 +397,28 @@ Implemented test layers:
 - `packages/core/test/state-machine.test.ts` — 9 workflow state-machine tests: start,
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
   cascade, max rounds, Retry override, not_run gating.
-- `packages/core/test/node-cards.test.ts` — node card validation, built-in cards,
-  revisioned updates, and duplication.
-- `apps/server/test/integration.test.ts` — 7 service/API integration tests with the fake
+- `packages/core/test/node-cards.test.ts` — 4 node card tests: validation (including the
+  question level), built-in cards, revisioned updates, and duplication.
+- `packages/agent-adapter-kit/test/kit.test.ts` — 2 shared adapter-kit tests for prompt
+  sections, environment filtering, and health caching.
+- `apps/server/test/integration.test.ts` — 15 service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
   AI drafting edit lock, direct input upload, same-origin host-mapping access, template
-  validation/optimistic concurrency, and node-card CRUD plus assembly into a workflow.
-- `packages/adapters/dsh/test/adapter.test.ts` — DSH SDK adapter tests with a stub DSH
+  validation/optimistic concurrency, node-card CRUD plus assembly into a workflow, and
+  agent questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop
+  agent, retry context, service-restart recovery), plus the adapter catalog and default
+  SDK profile/runtime health.
+- `packages/adapters/dsh/test/adapter.test.ts` — 6 DSH SDK adapter tests with a stub DSH
   Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
-  abort/process termination.
-- `packages/adapters/codex/test/adapter.test.ts` — Codex SDK adapter tests with a stub
+  abort/process termination, question prompt/env injection, and automatic worker-profile
+  provisioning with default provider/model.
+- `packages/adapters/codex/test/adapter.test.ts` — 5 Codex SDK adapter tests with a stub
   Codex CLI: health, thread execution in the isolated workspace, output commit, and
-  no-op output handling.
+  no-op output handling, plus MCP configuration and a stdio `workflow_ask_user` protocol test.
+- `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 2 plugin tests for
+  conditional question-tool registration and Worker Tool API forwarding.
 
 Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 

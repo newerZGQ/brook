@@ -28,6 +28,7 @@ export const BUILTIN_NODE_CARDS: NodeCardTemplate[] = [
     ai: {
       agent: 'default',
       prompt: 'Draft the deliverable for this stage from the declared inputs and write it to artifacts/draft.md.',
+      ask_user_level: 'medium',
     },
   },
   {

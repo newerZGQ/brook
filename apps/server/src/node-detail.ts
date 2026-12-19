@@ -1,11 +1,14 @@
 import { promises as fs, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type {
+  AgentQuestion,
+  AskUserLevel,
   ChangeRequest,
   Comment,
   NodeDefinition,
   NodeState,
 } from '@brook/contracts';
+import { askUserLevelLimit } from '@brook/contracts';
 import { AppError, FsWorkspaceProbe, type ProjectSnapshot } from '@brook/core';
 
 export interface IoAvailability {
@@ -41,6 +44,7 @@ export interface NodeDetail {
   outputs: IoAvailability[];
   comments: Comment[];
   changeRequests: ChangeRequest[];
+  questions: AgentQuestion[];
   openChangeRequestsForTarget: ChangeRequest[];
   reworkTarget: string | null;
   availableActions: string[];
@@ -49,6 +53,9 @@ export interface NodeDetail {
     configured: boolean;
     profileId: string | null;
     maxAttempts: number;
+    askUserLevel: AskUserLevel;
+    questionLimit: number;
+    questionsUsedThisRound: number;
     attempt: number;
     completedRound: number;
     activeAttemptId: string | null;
@@ -100,9 +107,13 @@ function availableActions(
   if (node.status === 'passed') {
     actions.push('reopen');
   }
+  if (node.status === 'running' && node.phase === 'awaiting_answer') {
+    actions.push('stop-agent');
+  }
   if (node.status === 'running' && def.pass_method === 'owner_submit') {
     if (
       node.phase !== 'ai_drafting' &&
+      node.phase !== 'awaiting_answer' &&
       node.phase !== 'waiting_for_human' &&
       probe.inputsSatisfied(def) &&
       probe.requiredOutputsNonEmpty(def)
@@ -174,6 +185,10 @@ export async function buildNodeDetail(
     .filter((cr) => cr.sourceNode === nodeId || cr.targetNode === nodeId)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const maxAttempts = def.ai ? (def.ai.retries ?? 0) + 1 : 0;
+  const questions = [...(snapshot.questions[nodeId] ?? [])].sort((a, b) => a.seq - b.seq);
+  const askUserLevel = def.ai?.ask_user_level ?? 'off';
+  const questionLimit = askUserLevelLimit(askUserLevel);
+  const questionsUsedThisRound = questions.filter((q) => q.round === state.round).length;
   return {
     projectId: snapshot.project.id,
     nodeId,
@@ -183,6 +198,7 @@ export async function buildNodeDetail(
     outputs: def.outputs.map((io) => ioStatus(workspaceDir, io)),
     comments,
     changeRequests,
+    questions,
     openChangeRequestsForTarget: changeRequests.filter(
       (cr) => cr.targetNode === nodeId && cr.status === 'open',
     ),
@@ -193,11 +209,16 @@ export async function buildNodeDetail(
       configured: !!def.ai,
       profileId: def.ai?.agent ?? null,
       maxAttempts,
+      askUserLevel,
+      questionLimit,
+      questionsUsedThisRound,
       attempt: state.ai.attempt,
       completedRound: state.ai.completed_round,
       activeAttemptId: state.ai.active_attempt_id,
     },
     attempts: await readAttempts(projectDir, nodeId),
-    outputsLocked: state.status === 'running' && state.phase === 'ai_drafting',
+    outputsLocked:
+      state.status === 'running' &&
+      (state.phase === 'ai_drafting' || state.phase === 'awaiting_answer'),
   };
 }

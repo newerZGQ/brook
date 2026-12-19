@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -152,6 +153,10 @@ async function setup(): Promise<{
         { id: 'cr_1', sourceNode: 'prd-review', comment: 'Make metrics measurable.' },
       ],
       openComments: [{ id: 'cmt_1', body: 'Clarify rollout.' }],
+      askUserLevel: 'off',
+      questionLimit: 0,
+      questionsUsed: 0,
+      answeredQuestions: [],
       rules: ['Write every required output.', 'Do not change workflow state.'],
     },
     materials: {
@@ -200,6 +205,48 @@ describe('DshAgentRuntime', () => {
     expect(badHealth.ok).toBe(false);
   });
 
+  it('auto-provisions the worker profile and works without explicit provider/model options', async () => {
+    const { request, dir, executable } = await setup();
+    const deploymentHome = path.join(dir, 'deployment-dsh-home');
+    const profileHome = path.join(dir, 'brook-dsh-home');
+    await mkdir(deploymentHome, { recursive: true });
+    await writeFile(path.join(deploymentHome, '.credentials.yaml'), 'version: 1\n');
+    const pluginDir = path.join(dir, 'fake-worker-plugin');
+    await mkdir(pluginDir, { recursive: true });
+    await writeFile(
+      path.join(pluginDir, 'package.json'),
+      JSON.stringify({ name: '@brook/dsh-worker-plugin', main: 'index.js' }),
+    );
+    const runtime = new DshAgentRuntime({
+      executable,
+      home: deploymentHome,
+      profileHome,
+      workerProfile: 'workflow-worker',
+      workerPluginDir: pluginDir,
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const emptyProfile = { ...request.profile, options: {} };
+
+    const health = await runtime.health(emptyProfile);
+    expect(health.ok).toBe(true);
+    const profileDir = path.join(profileHome, 'profiles', 'workflow-worker');
+    expect(existsSync(path.join(profileDir, 'package.json'))).toBe(true);
+    const patch = await readFile(path.join(profileDir, 'cordis.patch.yml'), 'utf8');
+    expect(patch).toContain('@brook/dsh-worker-plugin');
+    expect(patch).toContain(path.join(deploymentHome, '.credentials.yaml'));
+    expect(readlinkSync(path.join(profileDir, 'node_modules', '@brook', 'dsh-worker-plugin'))).toBe(
+      pluginDir,
+    );
+
+    const emptyRequest: AttemptRequest = { ...request, profile: emptyProfile };
+    const result = await runtime.start(
+      emptyRequest,
+      hostFor(emptyRequest, path.join(dir, 'runtime-empty'), new AbortController(), 'tok'),
+    );
+    expect(result.status).toBe('succeeded');
+  });
+
   it('drives the stdio SDK protocol, keeps sessions in the project, and isolates env/token', async () => {
     const { runtime: baseRuntime, request, dir, attemptDir, executable, home } = await setup();
     const capturePath = path.join(dir, 'capture.json');
@@ -234,6 +281,7 @@ describe('DshAgentRuntime', () => {
     expect(capture.env.BROOK_ATTEMPT_ID).toBe(request.attemptId);
     expect(capture.env.BROOK_TOOL_API_BASE).toBe('http://127.0.0.1:9');
     expect(capture.env.BROOK_PROTOCOL_VERSION).toBe('1');
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('off');
     expect(capture.env.SECRET_LEAK_TEST).toBeUndefined();
 
     const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
@@ -255,6 +303,53 @@ describe('DshAgentRuntime', () => {
         expect(text).not.toContain('tok_secret');
       }
     }
+  });
+
+  it('injects the question policy, question tool name, and prior answers into the prompt', async () => {
+    const { request, dir, attemptDir, executable, home } = await setup();
+    const capturePath = path.join(dir, 'capture-medium.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_CAPTURE_PATH: capturePath },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const askRequest: AttemptRequest = {
+      ...request,
+      task: {
+        ...request.task,
+        askUserLevel: 'medium',
+        questionLimit: 3,
+        questionsUsed: 1,
+        answeredQuestions: [
+          {
+            round: 1,
+            attempt: 1,
+            question: 'Should offline mode be included?',
+            answer: 'Yes, include offline cache.',
+          },
+        ],
+      },
+    };
+    const runtimeDir = path.join(dir, 'progress', 'runtime', 'dsh-medium');
+    const controller = new AbortController();
+    const result = await runtime.start(
+      askRequest,
+      hostFor(askRequest, runtimeDir, controller, 'tok_medium'),
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(capturePath, 'utf8')) as {
+      env: Record<string, string>;
+    };
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('medium');
+    const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
+    expect(prompt).toContain('Question policy: medium');
+    expect(prompt).toContain('workflow_ask_user');
+    expect(prompt).toContain('Previously answered owner questions');
+    expect(prompt).toContain('Should offline mode be included?');
+    expect(prompt).toContain('Yes, include offline cache.');
   });
 
   it('returns a failed result on JSON-RPC errors', async () => {

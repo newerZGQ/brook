@@ -1,5 +1,6 @@
 import {
   AGENT_PROTOCOL_VERSION,
+  type AgentAdapter,
   type AgentRuntime,
   type AgentRuntimeDescriptor,
   type AttemptHost,
@@ -22,9 +23,18 @@ export interface FakeAgentOptions {
   delayMs?: number;
   summary?: string;
   unhealthy?: boolean;
+  /** Questions the fake model asks through the attempt host, in order. */
+  askQuestions?: string[];
+  /** Only ask on this attempt number; omit to ask on every attempt. */
+  askQuestionsOnAttempt?: number;
+  /** Return a failed attempt after asking the configured questions. */
+  failAfterQuestions?: boolean;
 }
 
-function renderOutput(request: AttemptRequest): string {
+function renderOutput(
+  request: AttemptRequest,
+  askedQuestions: Array<{ question: string; answer?: string; error?: string }> = [],
+): string {
   const task = request.task;
   const lines: string[] = [];
   lines.push(`# ${task.nodeTitle}`);
@@ -65,6 +75,24 @@ function renderOutput(request: AttemptRequest): string {
     lines.push(`- \`${output.path}\`${output.required ? ' (required)' : ' (optional)'}`);
   }
   lines.push('');
+  if (task.answeredQuestions.length > 0) {
+    lines.push('## Previously answered questions');
+    lines.push('');
+    for (const qa of task.answeredQuestions) {
+      lines.push(`- Q (round ${qa.round}, attempt ${qa.attempt}): ${qa.question}`);
+      lines.push(`  A: ${qa.answer}`);
+    }
+    lines.push('');
+  }
+  if (askedQuestions.length > 0) {
+    lines.push('## Questions asked in this attempt');
+    lines.push('');
+    for (const qa of askedQuestions) {
+      lines.push(`- Q: ${qa.question}`);
+      lines.push(`  ${qa.answer !== undefined ? `A: ${qa.answer}` : `Error: ${qa.error ?? 'unknown'}`}`);
+    }
+    lines.push('');
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -84,6 +112,7 @@ export class FakeAgentRuntime implements AgentRuntime {
         sessionTrace: 'none',
         progressEvents: true,
         cancellation: 'native',
+        userQuestions: true,
       },
     };
   }
@@ -142,7 +171,27 @@ export class FakeAgentRuntime implements AgentRuntime {
       return { status: 'failed', code: 'fake_failure', message: 'fake agent failure' };
     }
 
-    const content = renderOutput(request);
+    const askedQuestions: Array<{ question: string; answer?: string; error?: string }> = [];
+    const shouldAsk =
+      options.askQuestionsOnAttempt === undefined ||
+      options.askQuestionsOnAttempt === request.task.attempt;
+    for (const question of shouldAsk ? options.askQuestions ?? [] : []) {
+      try {
+        if (!host.askUser) throw new Error('attempt host does not support owner questions');
+        const answer = await host.askUser(question, host.signal);
+        askedQuestions.push({ question, answer });
+      } catch (error) {
+        askedQuestions.push({ question, error: (error as Error).message });
+      }
+    }
+    if (options.failAfterQuestions && askedQuestions.length > 0) {
+      return {
+        status: 'failed',
+        code: 'fake_failure_after_questions',
+        message: 'fake agent failed after asking questions',
+      };
+    }
+    const content = renderOutput(request, askedQuestions);
     for (const output of request.task.outputs) {
       if (behavior === 'omit_required' && output.required) continue;
       if (behavior === 'empty_output' && output.required) {
@@ -158,3 +207,10 @@ export class FakeAgentRuntime implements AgentRuntime {
     };
   }
 }
+
+export const adapter: AgentAdapter = {
+  kind: 'builtin:fake',
+  createRuntime(options) {
+    return new FakeAgentRuntime((options.fake ?? options) as FakeAgentOptions);
+  },
+};

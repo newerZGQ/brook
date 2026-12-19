@@ -1,4 +1,6 @@
 import type {
+  AgentQuestion,
+  AskUserLevel,
   ChangeRequest,
   Comment,
   InboxItem,
@@ -18,6 +20,7 @@ export interface ProjectResponse {
   nodes: Record<string, NodeState>;
   comments: Record<string, Comment[]>;
   changeRequests: ChangeRequest[];
+  questions: Record<string, AgentQuestion[]>;
   inbox: { generated_at: string; items: InboxItem[] };
   status: ProjectStatus;
   corrupt: boolean;
@@ -80,6 +83,7 @@ export interface NodeDetail {
   outputs: IoAvailability[];
   comments: Comment[];
   changeRequests: ChangeRequest[];
+  questions: AgentQuestion[];
   openChangeRequestsForTarget: ChangeRequest[];
   reworkTarget: string | null;
   availableActions: string[];
@@ -88,6 +92,9 @@ export interface NodeDetail {
     configured: boolean;
     profileId: string | null;
     maxAttempts: number;
+    askUserLevel: AskUserLevel;
+    questionLimit: number;
+    questionsUsedThisRound: number;
     attempt: number;
     completedRound: number;
     activeAttemptId: string | null;

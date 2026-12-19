@@ -49,6 +49,7 @@ export type ChangeRequest = z.infer<typeof changeRequestSchema>;
 
 export const inboxItemKindSchema = z.enum([
   'review_due',
+  'agent_question',
   'draft_ready',
   'node_failed',
   'missing_input',
@@ -64,6 +65,8 @@ export const inboxItemSchema = z.object({
   kind: inboxItemKindSchema,
   round: z.number().int().nonnegative(),
   aiDraft: z.boolean().optional(),
+  questionId: z.string().optional(),
+  questionPreview: z.string().optional(),
   createdAt: z.string(),
 });
 export type InboxItem = z.infer<typeof inboxItemSchema>;

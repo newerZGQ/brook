@@ -1,6 +1,6 @@
 # Example app-data/config.yaml that binds the workflow's logical agent profiles
-# to the real DSH adapter. Copy this over <app-data>/config.yaml after installing
-# the worker profile:
+# to the real DSH adapter. The adapter auto-provisions its worker profile, so
+# the optional install script below is only needed for explicit pre-provisioning:
 #
 #   pnpm --filter @brook/adapter-dsh build
 #   pnpm --filter @brook/dsh-worker-plugin build
@@ -21,11 +21,18 @@ agentRuntimes:
     adapter: "builtin:dsh"
     options:
       workerProfile: "workflow-worker"
+      # Optional writable home for the auto-provisioned Brook worker profile;
+      # defaults to `home`. A separate profileHome lets a read-only deployment
+      # DSH_HOME share credentials.
+      # profileHome: "/path/to/app-data/dsh-home"
       # Optional explicit DSH Node CLI entry. When omitted, the SDK resolves
       # its same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/path/to/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
       # home: "/path/to/deployment/dsh-home"  # default: process.env.DSH_HOME or ~/.dsh
 agentProfiles:
+  dsh-default:
+    runtime: dsh
+    options: {}
   default:
     runtime: dsh
     options:

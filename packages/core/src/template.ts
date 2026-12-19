@@ -53,6 +53,9 @@ export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinitio
             prompt: node.ai.prompt,
             retries: node.ai.retries ?? defaults.ai_retries,
             timeout_seconds: node.ai.timeout_seconds ?? defaults.ai_timeout_seconds,
+            ...(node.ai.ask_user_level
+              ? { ask_user_level: node.ai.ask_user_level }
+              : {}),
           },
         }
       : {}),

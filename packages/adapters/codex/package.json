@@ -17,6 +17,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@brook/agent-adapter-kit": "workspace:*",
     "@brook/agent-runtime": "workspace:*",
     "@openai/codex": "0.179.0",
     "@openai/codex-sdk": "0.179.0"

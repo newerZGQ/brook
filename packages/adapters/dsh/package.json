@@ -17,7 +17,9 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@brook/agent-adapter-kit": "workspace:*",
     "@brook/agent-runtime": "workspace:*",
+    "@brook/dsh-worker-plugin": "workspace:*",
     "@deepseek-ai/dsh-sdk-client": "0.3.0-rc.3"
   },
   "devDependencies": {

@@ -5,6 +5,7 @@ import type { InboxItem } from '@brook/contracts';
 
 const kindLabels: Record<InboxItem['kind'], string> = {
   review_due: 'Review due',
+  agent_question: 'Agent question',
   draft_ready: 'AI draft ready',
   node_failed: 'Node failed',
   missing_input: 'Missing input',
@@ -12,6 +13,7 @@ const kindLabels: Record<InboxItem['kind'], string> = {
 
 const kindHints: Record<InboxItem['kind'], string> = {
   review_due: 'A review node is awaiting the owner. Open the node to Approve, Request changes, or Reject.',
+  agent_question: 'The AI worker is waiting for your answer. Open the node to answer or stop the agent.',
   draft_ready: 'The AI worker produced a draft for an owner-submit node. Review it, edit if needed, then Submit.',
   node_failed: 'A node failed. Open it to inspect the reason and Retry if you want to continue.',
   missing_input: 'A running node is waiting for required inputs. Upload them under Files and it continues automatically.',
@@ -30,7 +32,7 @@ export function InboxPage() {
     <div>
       <PageHeader
         title="Inbox"
-        subtitle="Owner to-dos across projects: reviews, AI drafts, failures, and missing inputs. Items disappear automatically when the node state changes; there are no notifications or mentions."
+        subtitle="Owner to-dos across projects: reviews, agent questions, AI drafts, failures, and missing inputs. Items disappear automatically when the node state changes; there are no notifications or mentions."
       />
       <ErrorBanner message={inbox.error ? String((inbox.error as Error).message) : null} />
       {inbox.isLoading ? (
@@ -58,6 +60,13 @@ export function InboxPage() {
                           <span className={`pill kind-${item.kind}`}>{kindLabels[item.kind]}</span>
                         </div>
                         <div className="inbox-title">{item.nodeTitle}</div>
+                        {item.kind === 'agent_question' && item.questionPreview && (
+                          <div className="muted small">
+                            {item.questionPreview.length > 240
+                              ? `${item.questionPreview.slice(0, 240)}…`
+                              : item.questionPreview}
+                          </div>
+                        )}
                         <div className="muted small">
                           {kindHints[item.kind]}
                           {item.kind === 'review_due' && item.aiDraft ? ' An AI draft is available for this round.' : ''}

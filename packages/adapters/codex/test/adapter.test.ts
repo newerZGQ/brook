@@ -1,6 +1,10 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AttemptRequest } from '@brook/agent-runtime';
 import { CodexAgentRuntime } from '../src/index.js';
@@ -18,7 +22,11 @@ const cdIndex = args.indexOf('--cd');
 const cwd = cdIndex >= 0 ? args[cdIndex + 1] : process.cwd();
 let input = '';
 try { input = readFileSync(0, 'utf8'); } catch { input = ''; }
-if (process.env.TEST_CAPTURE_FILE) writeFileSync(process.env.TEST_CAPTURE_FILE, JSON.stringify({ args, cwd, input }));
+const env = {};
+for (const [key, value] of Object.entries(process.env)) {
+  if (key.startsWith('BROOK_')) env[key] = value;
+}
+if (process.env.TEST_CAPTURE_FILE) writeFileSync(process.env.TEST_CAPTURE_FILE, JSON.stringify({ args, cwd, input, env }));
 const rel = process.env.TEST_OUTPUT_PATH;
 if (rel && process.env.TEST_SKIP_WRITE !== '1') {
   const destination = path.join(cwd, rel);
@@ -99,6 +107,10 @@ async function setup(extraEnv: Record<string, string> = {}) {
       outputs: [{ path: 'artifacts/draft.md', required: true }],
       openChangeRequests: [],
       openComments: [],
+      askUserLevel: 'off',
+      questionLimit: 0,
+      questionsUsed: 0,
+      answeredQuestions: [],
       rules: [],
     },
     materials: {
@@ -159,6 +171,65 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args).toContain('--skip-git-repo-check');
     expect(capture.cwd).toBe(path.join(attemptDir, 'codex-workspace'));
     expect(capture.input).toContain('Draft the PRD from the notes.');
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask'))).toBe(false);
+  });
+
+  it('configures the Brook MCP question tool only when the card allows questions', async () => {
+    const { runtime, request, captureFile, attemptDir } = await setup();
+    const askRequest: AttemptRequest = {
+      ...request,
+      task: {
+        ...request.task,
+        askUserLevel: 'medium',
+        questionLimit: 3,
+        questionsUsed: 1,
+        answeredQuestions: [
+          {
+            round: 1,
+            attempt: 1,
+            question: 'Should offline mode be included?',
+            answer: 'Yes, include offline cache.',
+          },
+        ],
+      },
+    };
+    const result = await runtime.start(askRequest, {
+      signal: new AbortController().signal,
+      runtimeDir: path.join(attemptDir, 'runtime'),
+      toolBridge: {
+        baseUrl: 'http://127.0.0.1:9',
+        attemptId: askRequest.attemptId,
+        token: 'tok_secret',
+        protocolVersion: 1,
+      },
+      tools: {
+        async listInputs() {
+          return [];
+        },
+        async readInput() {
+          throw new Error('not used');
+        },
+        async readArtifact() {
+          throw new Error('not used');
+        },
+        async writeArtifact() {
+          // The fake CLI writes the output directly into the sandbox.
+        },
+      },
+    });
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await (await import('node:fs/promises')).readFile(captureFile, 'utf8')) as {
+      args: string[];
+      input: string;
+      env: Record<string, string>;
+    };
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask.command'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask.enabled_tools'))).toBe(true);
+    expect(capture.input).toContain('Question policy: medium');
+    expect(capture.input).toContain('workflow_ask_user');
+    expect(capture.input).toContain('Should offline mode be included?');
+    expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_secret');
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('medium');
   });
 
   it('does not rewrite an existing output that the agent left unchanged', async () => {
@@ -187,5 +258,97 @@ describe('CodexAgentRuntime', () => {
     });
     expect(result.status).toBe('succeeded');
     expect(written).toEqual([]);
+  });
+
+  it('serves workflow_ask_user over the stdio MCP protocol', async () => {
+    const requests: Array<{
+      url?: string;
+      authorization?: string;
+      protocol?: string;
+      body: { tool?: string; args?: Record<string, unknown> };
+    }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += String(chunk);
+      });
+      req.on('end', () => {
+        requests.push({
+          url: req.url,
+          authorization: req.headers.authorization,
+          protocol: String(req.headers['x-agent-protocol-version'] ?? ''),
+          body: JSON.parse(raw) as { tool?: string; args?: Record<string, unknown> },
+        });
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, result: 'Owner says hello.' }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no server address');
+    const base = `http://127.0.0.1:${address.port}`;
+    const script = fileURLToPath(new URL('../src/mcp/ask-brook.ts', import.meta.url));
+    const child = spawn(process.execPath, [script], {
+      env: {
+        ...process.env,
+        BROOK_TOOL_API_BASE: base,
+        BROOK_ATTEMPT_ID: 'att_mcp',
+        BROOK_ATTEMPT_TOKEN: 'tok_mcp',
+        BROOK_PROTOCOL_VERSION: '1',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    cleanups.push(async () => {
+      child.kill();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const lines = createInterface({ input: child.stdout });
+    const pending = new Map<number, (message: { result?: Record<string, unknown> }) => void>();
+    lines.on('line', (line) => {
+      if (!line.trim()) return;
+      const message = JSON.parse(line) as { id?: unknown; result?: Record<string, unknown> };
+      if (typeof message.id === 'number') {
+        const resolve = pending.get(message.id);
+        pending.delete(message.id);
+        resolve?.(message);
+      }
+    });
+    const rpc = (message: { id: number; [key: string]: unknown }) =>
+      new Promise<{ result?: Record<string, unknown> }>((resolve, reject) => {
+        pending.set(message.id, resolve);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+        setTimeout(() => {
+          if (pending.delete(message.id)) reject(new Error('MCP response timed out'));
+        }, 5000);
+      });
+
+    const init = await rpc({
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05' },
+    });
+    expect(init.result?.protocolVersion).toBe('2024-11-05');
+    expect(init.result?.capabilities).toEqual({ tools: {} });
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+    );
+    const listed = await rpc({ id: 2, method: 'tools/list' });
+    const tools = listed.result?.tools as Array<{ name: string }>;
+    expect(tools.map((tool) => tool.name)).toContain('workflow_ask_user');
+    const called = await rpc({
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'workflow_ask_user', arguments: { question: 'Are we ready?' } },
+    });
+    const content = called.result?.content as Array<{ type: string; text: string }>;
+    expect(content).toEqual([{ type: 'text', text: 'Owner says hello.' }]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe('/internal/attempts/att_mcp/tool');
+    expect(requests[0]?.authorization).toBe('Bearer tok_mcp');
+    expect(requests[0]?.protocol).toBe('1');
+    expect(requests[0]?.body).toEqual({
+      tool: 'askUser',
+      args: { question: 'Are we ready?' },
+    });
   });
 });

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { NodeCardTemplate } from '@brook/contracts';
+import { askUserLevelLabels } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeCards } from '../hooks';
 import {
@@ -116,7 +117,11 @@ export function NodeCardsPage() {
                   </Link>
                   <div className="muted small">
                     <code>{card.id}</code> · revision {card.revision} · {passMethodLabels[card.pass_method] ?? card.pass_method}
-                    {card.hasAi ? ` · agent ${card.defaultAgent ?? '—'}` : ' · no AI worker'}
+                    {card.hasAi
+                      ? ` · agent ${card.defaultAgent ?? '—'} · questions ${
+                          askUserLevelLabels[card.ai?.ask_user_level ?? 'off']
+                        }`
+                      : ' · no AI worker'}
                   </div>
                 </div>
                 <span className={`pill ${card.validation.valid ? 'good' : 'bad'}`}>

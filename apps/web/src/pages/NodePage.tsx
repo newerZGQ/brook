@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { ReopenImpact } from '@brook/contracts';
+import { askUserLevelLabels, type AgentQuestion, type ReopenImpact } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeDetail } from '../hooks';
 import {
@@ -18,7 +18,14 @@ import {
 } from '../components';
 import type { IoAvailability, NodeDetail, ProjectResponse } from '../types';
 
-type NodeAction = 'submit' | 'approve' | 'request-changes' | 'reject' | 'retry' | 'reopen';
+type NodeAction =
+  | 'submit'
+  | 'approve'
+  | 'request-changes'
+  | 'reject'
+  | 'retry'
+  | 'reopen'
+  | 'stop-agent';
 
 interface ActionVariables {
   action: NodeAction;
@@ -30,6 +37,22 @@ const failureLabels: Record<string, string> = {
   max_rounds: 'Maximum rounds reached',
   rejected: 'Rejected by owner',
   ai_retries_exhausted: 'AI retries exhausted',
+  aborted_by_owner: 'Stopped by owner',
+};
+
+const questionStatusLabels: Record<AgentQuestion['status'], string> = {
+  open: 'Waiting for answer',
+  answered: 'Answered',
+  closed: 'Closed',
+};
+
+const questionCloseLabels: Record<string, string> = {
+  stopped_by_owner: 'Stopped by owner',
+  attempt_failed: 'Attempt failed',
+  attempt_timeout: 'Attempt timed out',
+  attempt_aborted: 'Attempt aborted',
+  attempt_ended: 'Attempt ended',
+  service_restart: 'Service restarted',
 };
 
 const waitingLabels: Record<string, string> = {
@@ -120,6 +143,14 @@ function statusBanner(detail: NodeDetail) {
       </InfoBanner>
     );
   }
+  if (state.status === 'running' && state.phase === 'awaiting_answer') {
+    return (
+      <InfoBanner>
+        AI is waiting for your answer in round {state.round}. Answer below to let the same attempt continue,
+        or stop the agent to end this attempt.
+      </InfoBanner>
+    );
+  }
   if (state.status === 'running' && state.phase === 'waiting_for_human') {
     return (
       <InfoBanner>
@@ -179,6 +210,9 @@ export function NodePage() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [reopenImpact, setReopenImpact] = useState<ReopenImpact | null>(null);
   const [reopenLoading, setReopenLoading] = useState(false);
+  const [answerDraft, setAnswerDraft] = useState<{ questionId: string; text: string } | null>(
+    null,
+  );
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['node', projectId, nodeId] });
@@ -203,6 +237,25 @@ export function NodePage() {
     onError: (err) => {
       setLocalError(errorMessage(err));
       setReopenImpact(null);
+      invalidate();
+    },
+  });
+
+  const answerQuestion = useMutation({
+    mutationFn: (vars: { questionId: string; answer: string; revision: number }) =>
+      api<ProjectResponse>(
+        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(
+          nodeId,
+        )}/questions/${encodeURIComponent(vars.questionId)}/answer`,
+        { method: 'POST', body: { answer: vars.answer }, ifMatch: vars.revision },
+      ),
+    onSuccess: () => {
+      setAnswerDraft(null);
+      setLocalError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setLocalError(errorMessage(err));
       invalidate();
     },
   });
@@ -242,7 +295,13 @@ export function NodePage() {
   const node = detail.data;
   const { state, definition, ai, availableActions } = node;
   const can = (name: string) => availableActions.includes(name);
-  const error = localError || (action.error ? errorMessage(action.error) : null);
+  const openQuestion = node.questions.find((question) => question.status === 'open') ?? null;
+  const answerText =
+    openQuestion && answerDraft?.questionId === openQuestion.id ? answerDraft.text : '';
+  const error =
+    localError ||
+    (action.error ? errorMessage(action.error) : null) ||
+    (answerQuestion.error ? errorMessage(answerQuestion.error) : null);
 
   const runAction = (actionName: NodeAction, body: Record<string, unknown>) => {
     setLocalError(null);
@@ -258,6 +317,19 @@ export function NodePage() {
       return;
     }
     runAction('request-changes', { comment: comment.trim() });
+  };
+  const submitAnswer = () => {
+    if (!openQuestion || !answerText.trim()) return;
+    setLocalError(null);
+    answerQuestion.mutate({
+      questionId: openQuestion.id,
+      answer: answerText.trim(),
+      revision: state.revision,
+    });
+  };
+  const stopAgent = () => {
+    if (!openQuestion) return;
+    runAction('stop-agent', {});
   };
 
   const openReopen = async () => {
@@ -314,6 +386,49 @@ export function NodePage() {
       />
       <ErrorBanner message={error} />
       {statusBanner(node)}
+      {openQuestion && state.phase === 'awaiting_answer' && (
+        <div className="card question-card" id="agent-question">
+          <div className="card-head">
+            <h2>Waiting for your answer</h2>
+            <span className="muted small">
+              Round {openQuestion.round} · Attempt #{openQuestion.attempt} · Asked{' '}
+              {formatDateTime(openQuestion.asked_at)}
+            </span>
+          </div>
+          <p className="question-text">{openQuestion.question}</p>
+          <Field
+            label="Your answer"
+            hint="Your answer is sent to the waiting AI attempt. Answering a question does not approve or pass the node."
+          >
+            <textarea
+              rows={3}
+              value={answerText}
+              onChange={(event) =>
+                setAnswerDraft({ questionId: openQuestion.id, text: event.target.value })
+              }
+              placeholder="Type your answer…"
+            />
+          </Field>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button primary"
+              disabled={!answerText.trim() || answerQuestion.isPending || action.isPending}
+              onClick={submitAnswer}
+            >
+              {answerQuestion.isPending ? 'Submitting…' : 'Submit answer'}
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={!can('stop-agent') || action.isPending || answerQuestion.isPending}
+              onClick={stopAgent}
+            >
+              {action.isPending ? 'Stopping…' : 'Stop agent'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="node-layout">
         <div className="node-main">
@@ -429,7 +544,7 @@ export function NodePage() {
                 </div>
               </div>
             )}
-            {!['submit', 'approve', 'request-changes', 'reject', 'retry', 'reopen'].some(can) &&
+            {!['submit', 'approve', 'request-changes', 'reject', 'retry', 'reopen', 'stop-agent'].some(can) &&
               state.status !== 'failed' &&
               state.status !== 'passed' && (
                 <p className="muted small">
@@ -467,6 +582,13 @@ export function NodePage() {
                   <div>
                     <span className="stat-label">Timeout</span>
                     <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
+                  </div>
+                  <div>
+                    <span className="stat-label">Agent questions</span>
+                    <div>
+                      {askUserLevelLabels[ai.askUserLevel]} · {ai.questionsUsedThisRound}/
+                      {ai.questionLimit} used this round
+                    </div>
                   </div>
                   <div>
                     <span className="stat-label">Attempts this round</span>
@@ -535,6 +657,66 @@ export function NodePage() {
               </p>
             )}
           </div>
+
+          {(definition.ai || node.questions.length > 0) && (
+          <div className="card">
+            <div className="card-head">
+              <h2>Agent questions</h2>
+              <span className="muted small">
+                {node.questions.length} total · {askUserLevelLabels[ai.askUserLevel]}
+              </span>
+            </div>
+            {node.questions.length === 0 ? (
+              <p className="muted small">No agent questions yet.</p>
+            ) : (
+              <ul className="simple-list question-list">
+                {node.questions.map((question) => (
+                  <li key={question.id}>
+                    <div className="list-row-head">
+                      <span className="muted small">
+                        Round {question.round} · Attempt #{question.attempt} · Asked{' '}
+                        {formatDateTime(question.asked_at)}
+                      </span>
+                      <span
+                        className={`pill ${
+                          question.status === 'open'
+                            ? 'warn'
+                            : question.status === 'answered'
+                              ? 'good'
+                              : 'muted'
+                        }`}
+                      >
+                        {questionStatusLabels[question.status]}
+                      </span>
+                    </div>
+                    <p className="question-text">
+                      <strong>Q:</strong> {question.question}
+                    </p>
+                    {question.answer !== null && (
+                      <p className="question-text">
+                        <strong>A:</strong> {question.answer}
+                      </p>
+                    )}
+                    {question.answer !== null && (
+                      <div className="muted small">
+                        Answered {formatDateTime(question.answered_at)}
+                        {question.answered_by ? ` by ${question.answered_by}` : ''}
+                      </div>
+                    )}
+                    {question.status === 'closed' && (
+                      <div className="muted small">
+                        Closed {formatDateTime(question.closed_at)}
+                        {question.close_reason
+                          ? ` · ${questionCloseLabels[question.close_reason] ?? question.close_reason}`
+                          : ''}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          )}
 
           <div className="card">
             <div className="card-head">

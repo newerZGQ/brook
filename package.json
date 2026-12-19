@@ -8,7 +8,7 @@
     "node": ">=24.22.3"
   },
   "scripts": {
-    "build:packages": "pnpm --filter @brook/contracts --filter @brook/agent-runtime --filter @brook/core --filter @brook/adapter-fake --filter @brook/adapter-dsh --filter @brook/adapter-codex --filter @brook/dsh-worker-plugin build",
+    "build:packages": "pnpm --filter @brook/contracts --filter @brook/agent-runtime --filter @brook/agent-adapter-kit --filter @brook/core --filter @brook/adapter-fake --filter @brook/adapter-dsh --filter @brook/adapter-codex --filter @brook/dsh-worker-plugin build",
     "predev": "pnpm run build:packages",
     "dev": "pnpm --parallel --filter @brook/server --filter @brook/web dev",
     "dev:web": "pnpm --filter @brook/web dev",

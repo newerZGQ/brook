@@ -17,6 +17,7 @@ import type {
   WorkflowDefinition,
   WorkflowTemplate,
 } from '@brook/contracts';
+import { WorkerToolError } from '@brook/agent-runtime';
 import type {
   AgentRuntimeRegistry,
   ResolvedAgentProfile,
@@ -43,7 +44,7 @@ import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
 import { AttemptRegistry } from './attempt-registry.js';
 import { AttemptScheduler } from './scheduler.js';
 import { ProjectFiles } from './workspace-files.js';
-import { buildInbox, deriveProjectStatus } from './projections.js';
+import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -393,6 +394,7 @@ export class ProductService {
     await ensureDir(path.join(progressDir, 'nodes'));
     await ensureDir(path.join(progressDir, 'comments'));
     await ensureDir(path.join(progressDir, 'change-requests'));
+    await ensureDir(path.join(progressDir, 'questions'));
     await ensureDir(path.join(progressDir, 'inbox'));
     await ensureDir(path.join(progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(progressDir, 'runtime', 'attempts'));
@@ -502,14 +504,9 @@ export class ProductService {
         items.push(...actor.getSnapshot().inbox.items);
       }
     }
-    const order: Record<InboxItem['kind'], number> = {
-      review_due: 0,
-      draft_ready: 1,
-      missing_input: 2,
-      node_failed: 3,
-    };
     items.sort(
-      (a, b) => order[a.kind] - order[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle),
+      (a, b) =>
+        inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle),
     );
     return { schema: 'inbox/v1', generated_at: new Date().toISOString(), items };
   }
@@ -735,6 +732,44 @@ export class ProductService {
     status: 'open' | 'resolved',
   ): Promise<Comment> {
     return this.getActorOrThrow(projectId).setCommentStatus(nodeId, commentId, status);
+  }
+
+  async askQuestion(
+    attemptId: string,
+    question: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const record = this.attempts.get(attemptId);
+    if (!record || !record.active) {
+      throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+    }
+    return this.getActorOrThrow(record.projectId).askQuestionAndWait(
+      attemptId,
+      question,
+      signal,
+    );
+  }
+
+  async answerQuestion(
+    projectId: string,
+    nodeId: string,
+    questionId: string,
+    expectedRevision: number,
+    answer: string,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.answerQuestion(nodeId, questionId, expectedRevision, answer);
+    return actor.getSnapshot();
+  }
+
+  async stopAgent(
+    projectId: string,
+    nodeId: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.stopAgent(nodeId, expectedRevision);
+    return actor.getSnapshot();
   }
 
   async notifyWorkspaceChanged(projectId: string): Promise<void> {

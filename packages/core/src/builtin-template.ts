@@ -31,13 +31,14 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
         { path: 'inputs/', required: false },
       ],
       outputs: [{ path: 'artifacts/prd.md', required: true }],
-      ai: {
-        agent: 'product-writer',
-        prompt:
-          'Draft the PRD from the Requirement Brief and declared context. Write the complete PRD to artifacts/prd.md.',
-        retries: 2,
-        timeout_seconds: 1800,
-      },
+        ai: {
+          agent: 'product-writer',
+          prompt:
+            'Draft the PRD from the Requirement Brief and declared context. Write the complete PRD to artifacts/prd.md.',
+          retries: 2,
+          timeout_seconds: 1800,
+          ask_user_level: 'medium',
+        },
     },
     {
       id: 'prd-review',
@@ -52,13 +53,14 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
       pass_method: 'ai_ready',
       inputs: [{ path: 'artifacts/prd.md', required: true }],
       outputs: [{ path: 'artifacts/technical-design.md', required: true }],
-      ai: {
-        agent: 'engineering',
-        prompt:
-          'Draft the Technical Design from the PRD. Write it to artifacts/technical-design.md.',
-        retries: 2,
-        timeout_seconds: 1800,
-      },
+        ai: {
+          agent: 'engineering',
+          prompt:
+            'Draft the Technical Design from the PRD. Write it to artifacts/technical-design.md.',
+          retries: 2,
+          timeout_seconds: 1800,
+          ask_user_level: 'medium',
+        },
     },
     {
       id: 'technical-review',

@@ -1,0 +1,53 @@
+import type { TaskPackage } from '@brook/agent-runtime';
+
+/** Common prompt preamble shared by every agent adapter. */
+export function taskHeaderLines(task: TaskPackage): string[] {
+  return [
+    'You are executing one workflow node attempt for Brook.',
+    '',
+    `Project: ${task.projectName} (${task.projectId})`,
+    `Node: ${task.nodeTitle} (${task.nodeId})`,
+    `Round: ${task.round} · Attempt: ${task.attempt} · Pass method: ${task.passMethod}`,
+    '',
+    'The workflow engine owns all node state. Do not attempt to approve, reject, retry, or change workflow state.',
+    '',
+  ];
+}
+
+/**
+ * Owner-question policy section. `toolReference` is adapter-specific text such
+ * as `workflow_ask_user(question)`; the budget and behavior policy stay shared.
+ */
+export function questionPolicyLines(
+  task: TaskPackage,
+  toolReference: string,
+): string[] {
+  if (task.askUserLevel === 'off') {
+    return [
+      '## Owner questions',
+      '',
+      'Questions to the owner are disabled for this node; do not ask questions.',
+      '',
+    ];
+  }
+  return [
+    '## Owner questions',
+    '',
+    `Question policy: ${task.askUserLevel}. You may ask the project owner at most ${task.questionLimit} question(s) in this node round (${task.questionsUsed} already used) using ${toolReference}. Ask only when required information is missing and cannot be inferred from the declared inputs or current artifacts; prefer reasonable assumptions otherwise. Ask one question at a time and wait for the answer. Do not ask for progress updates or approval. If the budget is exhausted or a question is closed, continue with the best available information or let the attempt fail if truly blocked.`,
+    '',
+  ];
+}
+
+/** Previously answered questions from this node, shared across attempts. */
+export function answeredQuestionsLines(task: TaskPackage): string[] {
+  if (task.answeredQuestions.length === 0) return [];
+  return [
+    '## Previously answered owner questions',
+    '',
+    ...task.answeredQuestions.flatMap((qa) => [
+      `- Round ${qa.round}, attempt ${qa.attempt}: ${qa.question}`,
+      `  Answer: ${qa.answer}`,
+    ]),
+    '',
+  ];
+}

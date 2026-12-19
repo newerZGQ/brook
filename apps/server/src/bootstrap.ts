@@ -1,11 +1,11 @@
 import { AgentRuntimeRegistry } from '@brook/agent-runtime';
-import { FakeAgentRuntime } from '@brook/adapter-fake';
 import type { AppConfig } from '@brook/contracts';
 import {
   loadAppConfig,
   ProductService,
 } from '@brook/core';
 import { SseHub } from './sse.js';
+import { agentAdapterCatalog } from './agent-adapters.js';
 
 export interface CreateServiceOptions {
   appDataDir: string;
@@ -33,25 +33,12 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
   const runtimes = new AgentRuntimeRegistry();
   for (const [id, cfg] of Object.entries(config.agentRuntimes)) {
     try {
-      if (cfg.adapter === 'builtin:fake') {
-        runtimes.register(id, new FakeAgentRuntime());
-      } else if (cfg.adapter === 'builtin:dsh') {
-        const moduleName = '@brook/adapter-dsh';
-        const mod = (await import(moduleName)) as {
-          DshAgentRuntime?: new (options: Record<string, unknown>) => import('@brook/agent-runtime').AgentRuntime;
-        };
-        if (!mod.DshAgentRuntime) throw new Error('adapter module does not export DshAgentRuntime');
-        runtimes.register(id, new mod.DshAgentRuntime(cfg.options));
-      } else if (cfg.adapter === 'builtin:codex') {
-        const moduleName = '@brook/adapter-codex';
-        const mod = (await import(moduleName)) as {
-          CodexAgentRuntime?: new (options: Record<string, unknown>) => import('@brook/agent-runtime').AgentRuntime;
-        };
-        if (!mod.CodexAgentRuntime) throw new Error('adapter module does not export CodexAgentRuntime');
-        runtimes.register(id, new mod.CodexAgentRuntime(cfg.options));
-      } else {
+      const adapter = await agentAdapterCatalog.load(cfg.adapter);
+      if (!adapter) {
         log('unsupported agent adapter, skipping runtime', { runtime: id, adapter: cfg.adapter });
+        continue;
       }
+      runtimes.register(id, adapter.createRuntime(cfg.options));
     } catch (err) {
       log('failed to register agent runtime', {
         runtime: id,

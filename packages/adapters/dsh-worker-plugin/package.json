@@ -2,7 +2,7 @@
   "name": "@brook/dsh-worker-plugin",
   "version": "0.4.0",
   "private": true,
-  "description": "DSH worker-profile plugin exposing the four canonical Brook workflow I/O tools over the Worker Tool API.",
+  "description": "DSH worker-profile plugin exposing the canonical Brook workflow I/O tools and the owner-question tool over the Worker Tool API.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -10,7 +10,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"

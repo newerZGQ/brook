@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { askUserLevelSchema } from './question.js';
 
 export const passMethodSchema = z.enum(['owner_submit', 'ai_ready', 'review']);
 export type PassMethod = z.infer<typeof passMethodSchema>;
@@ -15,6 +16,11 @@ export const aiSpecSchema = z.object({
   prompt: z.string().min(1),
   retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),
+  /**
+   * Card/node-level agent question policy. Missing means `off` for legacy
+   * definitions; new AI cards/nodes are created with an explicit level.
+   */
+  ask_user_level: askUserLevelSchema.optional(),
 });
 export type AiSpec = z.infer<typeof aiSpecSchema>;
 
