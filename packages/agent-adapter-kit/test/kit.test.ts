@@ -5,6 +5,7 @@ import {
   HealthCache,
   pickEnvironment,
   questionPolicyLines,
+  reworkDocumentLines,
   taskHeaderLines,
 } from '../src/index.js';
 
@@ -20,6 +21,7 @@ function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
     prompt: 'Do the work.',
     inputs: [],
     outputs: [],
+    reworkDocuments: [],
     openChangeRequests: [],
     openComments: [],
     askUserLevel: 'medium',
@@ -51,6 +53,33 @@ describe('agent adapter kit', () => {
     expect(answered.join('\n')).toContain('Previously answered owner questions');
     expect(answered.join('\n')).toContain('Which region?');
     expect(answered.join('\n')).toContain('EU.');
+  });
+
+  it('renders rework document snapshots as read-only context', () => {
+    const lines = reworkDocumentLines(
+      task({
+        reworkDocuments: [
+          {
+            requestId: 'cr_1',
+            sourceNode: 'client-review',
+            sourceRound: 2,
+            path: 'artifacts/review-report.md',
+            description: 'Client findings',
+            required: true,
+            round: 2,
+            sha256: 'abc123',
+            bytes: 42,
+            content: 'Issue: retry policy is missing.',
+          },
+        ],
+      }),
+    );
+    const text = lines.join('\n');
+    expect(text).toContain('Rework documents');
+    expect(text).toContain('client-review');
+    expect(text).toContain('artifacts/review-report.md');
+    expect(text).toContain('Issue: retry policy is missing.');
+    expect(text).toContain('not declared inputs');
   });
 
   it('filters child environments and caches health results', () => {

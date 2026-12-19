@@ -15,6 +15,8 @@ const CARD_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
 export interface NodeCardLibraryOptions {
   dir: string;
+  runtimeIds?: () => string[];
+  /** Legacy logical profile ids, kept for old templates/cards. */
   profileIds?: () => string[];
 }
 
@@ -47,6 +49,11 @@ export class NodeCardLibrary {
     return ids && ids.length > 0 ? ids : undefined;
   }
 
+  private runtimes(): string[] | undefined {
+    const ids = this.options.runtimeIds?.();
+    return ids && ids.length > 0 ? ids : undefined;
+  }
+
   async list(): Promise<NodeCardSummary[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
@@ -59,7 +66,7 @@ export class NodeCardLibrary {
       } catch {
         continue;
       }
-      const outcome = validateNodeCard(data, { profileIds: this.profiles() });
+      const outcome = validateNodeCard(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
       if (!outcome.card) continue;
       out.push(nodeCardToSummary(outcome.card, outcome.result));
     }
@@ -75,7 +82,7 @@ export class NodeCardLibrary {
     } catch (err) {
       throw badRequest(`node card "${id}" is not valid YAML: ${(err as Error).message}`);
     }
-    const outcome = validateNodeCard(data, { profileIds: this.profiles() });
+    const outcome = validateNodeCard(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
     if (!outcome.card) {
       throw badRequest(`node card "${id}" is invalid`, { errors: outcome.result.errors });
     }
@@ -83,11 +90,11 @@ export class NodeCardLibrary {
   }
 
   validate(input: unknown): TemplateValidationResult {
-    return validateNodeCard(input, { profileIds: this.profiles() }).result;
+    return validateNodeCard(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() }).result;
   }
 
   private validateForWrite(input: unknown): NodeCardTemplate {
-    const outcome = validateNodeCard(input, { profileIds: this.profiles() });
+    const outcome = validateNodeCard(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
     if (!outcome.card || !outcome.result.valid) {
       throw badRequest('node card validation failed', { errors: outcome.result.errors });
     }

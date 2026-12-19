@@ -78,3 +78,35 @@ export async function writeConfig(config: AppConfig, appDataDir: string): Promis
   await ensureDir(appDataDir);
   await atomicWrite(path.join(appDataDir, 'config.yaml'), toYaml(config));
 }
+
+
+/**
+ * Persist only the agent runtime/profile sections while preserving the rest of
+ * config.yaml (including deployment-only paths and unknown fields). The file
+ * can contain credentials entered in the UI, so keep it owner-readable.
+ */
+export async function saveAgentSettings(
+  appDataDir: string,
+  agentRuntimes: AppConfig['agentRuntimes'],
+  agentProfiles: AppConfig['agentProfiles'],
+): Promise<void> {
+  await ensureDir(appDataDir);
+  const configPath = path.join(appDataDir, 'config.yaml');
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = YAML.parse(await fs.readFile(configPath, 'utf8')) ?? {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.yaml must contain an object');
+    }
+    raw = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    raw = defaultAppConfig(appDataDir) as unknown as Record<string, unknown>;
+  }
+  raw.schema = 'app-config/v1';
+  raw.agentRuntimes = agentRuntimes;
+  raw.agentProfiles = agentProfiles;
+  appConfigSchema.parse(raw);
+  await atomicWrite(configPath, toYaml(raw));
+  await fs.chmod(configPath, 0o600).catch(() => undefined);
+}

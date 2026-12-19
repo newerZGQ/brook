@@ -22,7 +22,7 @@ import type {
   WorkflowTemplate,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodeCards, useProfiles, useTemplate } from '../hooks';
+import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
 import {
   AskUserLevelField,
   ErrorBanner,
@@ -95,7 +95,7 @@ const rewardPolicy = 'Modifying a template does not change existing projects. St
 export function TemplateEditorPage() {
   const { templateId = '' } = useParams();
   const templateQuery = useTemplate(templateId);
-  const profiles = useProfiles();
+  const runtimes = useRuntimes();
   const nodeCardsQuery = useNodeCards();
   const queryClient = useQueryClient();
 
@@ -134,7 +134,7 @@ export function TemplateEditorPage() {
   }, [selectedId]);
 
   const selectedNode = draft?.nodes.find((n) => n.id === selectedId) ?? null;
-  const profileList = profiles.data ?? [];
+  const runtimeList = runtimes.data ?? [];
   const cardList = nodeCardsQuery.data ?? [];
 
   const markDirty = () => {
@@ -267,9 +267,9 @@ export function TemplateEditorPage() {
     if (!draft) return;
     const id = uniqueNodeId(card.id);
     const defaultAgent = card.ai
-      ? profileList.some((profile) => profile.id === card.ai!.agent)
+      ? runtimeList.some((runtime) => runtime.id === card.ai!.agent)
         ? card.ai!.agent
-        : profileList[0]?.id ?? card.ai!.agent
+        : runtimeList[0]?.id ?? card.ai!.agent
       : undefined;
     const node: NodeDefinition = {
       id,
@@ -281,7 +281,13 @@ export function TemplateEditorPage() {
       ...(card.ai
         ? {
             ai: {
-              agent: defaultAgent ?? 'default',
+              agent: defaultAgent ?? defaultAgentId(),
+              ...(card.ai.model ? { model: card.ai.model } : {}),
+              ...(card.ai.provider ? { provider: card.ai.provider } : {}),
+              ...(card.ai.reasoningEffort
+                ? { reasoningEffort: card.ai.reasoningEffort }
+                : {}),
+              ...(card.ai.maxTokens !== undefined ? { maxTokens: card.ai.maxTokens } : {}),
               prompt: card.ai.prompt,
               ...(card.ai.retries !== undefined ? { retries: card.ai.retries } : {}),
               ...(card.ai.timeout_seconds !== undefined
@@ -351,12 +357,17 @@ export function TemplateEditorPage() {
     updateDraft((prev) => ({ ...prev, edges: prev.edges.filter((_edge, i) => i !== index) }));
   };
 
+  const defaultAgentId = (): string =>
+    runtimeList.find((runtime) => runtime.adapter === 'builtin:codex')?.id ??
+    runtimeList[0]?.id ??
+    'fake';
+
   const toggleAi = (node: NodeDefinition, enabled: boolean) => {
     const defaults = draft?.defaults;
     if (enabled) {
       updateNode(node.id, {
         ai: {
-          agent: profileList[0]?.id ?? 'default',
+          agent: defaultAgentId(),
           prompt: '',
           retries: defaults?.ai_retries ?? 2,
           timeout_seconds: defaults?.ai_timeout_seconds ?? 1800,
@@ -366,6 +377,26 @@ export function TemplateEditorPage() {
     } else {
       updateNode(node.id, { ai: undefined });
     }
+  };
+
+  const setAiOptionalString = (
+    node: NodeDefinition,
+    key: 'model' | 'provider' | 'reasoningEffort',
+    value: string,
+  ) => {
+    if (!node.ai) return;
+    const ai = { ...node.ai };
+    if (value.trim()) ai[key] = value;
+    else delete ai[key];
+    updateNode(node.id, { ai });
+  };
+
+  const setAiMaxTokens = (node: NodeDefinition, value: string) => {
+    if (!node.ai) return;
+    const ai = { ...node.ai };
+    if (value.trim()) ai.maxTokens = Number(value);
+    else delete ai.maxTokens;
+    updateNode(node.id, { ai });
   };
 
   const setIo = (node: NodeDefinition, field: 'inputs' | 'outputs', list: IoSpec[]) => {
@@ -565,7 +596,11 @@ export function TemplateEditorPage() {
                     <span className="node-card-button-title">{card.name}</span>
                     <span className="muted small">
                       {card.pass_method}
-                      {card.hasAi ? ` · ${card.defaultAgent ?? 'agent'}` : ''}
+                      {card.hasAi
+                        ? ` · ${card.ai?.agent ?? card.defaultAgent ?? 'agent'}${
+                            card.ai?.model ? ` / ${card.ai.model}` : ''
+                          }`
+                        : ''}
                     </span>
                   </button>
                 ))}
@@ -848,6 +883,10 @@ export function TemplateEditorPage() {
                     + Output
                   </button>
                 </div>
+                <p className="muted small">
+                  Mark an output as rework material to send its current snapshot to an upstream node when this
+                  node requests rework.
+                </p>
                 {selectedNode.outputs.length === 0 && <p className="muted small">No declared outputs.</p>}
                 {selectedNode.outputs.map((io, index) => (
                   <div className="io-row" key={index}>
@@ -879,6 +918,22 @@ export function TemplateEditorPage() {
                         }
                       />
                       Required
+                    </label>
+                    <label className="checkbox" title="Send this output snapshot to an upstream target when this node requests rework">
+                      <input
+                        type="checkbox"
+                        checked={!!io.rework_carry}
+                        onChange={(event) =>
+                          setIo(
+                            selectedNode,
+                            'outputs',
+                            selectedNode.outputs.map((item, i) =>
+                              i === index ? { ...item, rework_carry: event.target.checked } : item,
+                            ),
+                          )
+                        }
+                      />
+                      Carry on rework
                     </label>
                     <button
                       type="button"
@@ -913,8 +968,8 @@ export function TemplateEditorPage() {
                 {selectedNode.ai && (
                   <>
                     <Field
-                      label="Agent profile"
-                      hint="Choose the agent for this node. Each profile is bound to a runtime (such as DSH or Codex SDK) and model in deployment configuration."
+                      label="Agent"
+                      hint="Agent runtime id such as codex, dsh, or fake. API keys and endpoints are configured in Settings."
                     >
                       <select
                         value={selectedNode.ai.agent}
@@ -924,18 +979,58 @@ export function TemplateEditorPage() {
                           })
                         }
                       >
-                        {!profileList.some((profile) => profile.id === selectedNode.ai!.agent) && (
+                        {!runtimeList.some((runtime) => runtime.id === selectedNode.ai!.agent) && (
                           <option value={selectedNode.ai.agent}>
                             {selectedNode.ai.agent} (not configured)
                           </option>
                         )}
-                        {profileList.map((profile) => (
-                          <option key={profile.id} value={profile.id}>
-                            {profile.id} · {profile.runtime}
+                        {runtimeList.map((runtime) => (
+                          <option key={runtime.id} value={runtime.id}>
+                            {runtime.id} · {runtime.adapter}
                           </option>
                         ))}
                       </select>
                     </Field>
+                    <Field label="Model" hint="Model id for this agent runtime. Leave blank to use the runtime default.">
+                      <input
+                        value={selectedNode.ai.model ?? ''}
+                        placeholder="e.g. gpt-5-codex or deepseek-flash"
+                        onChange={(event) =>
+                          setAiOptionalString(selectedNode, 'model', event.target.value)
+                        }
+                      />
+                    </Field>
+                    <details className="prompt-details">
+                      <summary>Advanced model options</summary>
+                      <Field label="Provider" hint="Optional provider id, mainly for DSH.">
+                        <input
+                          value={selectedNode.ai.provider ?? ''}
+                          placeholder="e.g. deepseek-official"
+                          onChange={(event) =>
+                            setAiOptionalString(selectedNode, 'provider', event.target.value)
+                          }
+                        />
+                      </Field>
+                      <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
+                        <input
+                          value={selectedNode.ai.reasoningEffort ?? ''}
+                          placeholder="e.g. high"
+                          onChange={(event) =>
+                            setAiOptionalString(selectedNode, 'reasoningEffort', event.target.value)
+                          }
+                        />
+                      </Field>
+                      <Field label="Max tokens" hint="Optional token cap.">
+                        <input
+                          type="number"
+                          min={1}
+                          value={selectedNode.ai.maxTokens ?? ''}
+                          onChange={(event) =>
+                            setAiMaxTokens(selectedNode, event.target.value)
+                          }
+                        />
+                      </Field>
+                    </details>
                     <Field label="Stage prompt" hint="Required for AI workers. Describes the task, output requirements, and quality bar.">
                       <textarea
                         rows={5}

@@ -149,6 +149,7 @@ async function setup(): Promise<{
       prompt: 'Draft the PRD from the requirement brief.',
       inputs: [{ path: 'artifacts/requirement-brief.md', required: true }],
       outputs: [{ path: 'artifacts/prd.md', required: true }],
+      reworkDocuments: [],
       openChangeRequests: [
         { id: 'cr_1', sourceNode: 'prd-review', comment: 'Make metrics measurable.' },
       ],

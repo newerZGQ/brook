@@ -9,13 +9,14 @@ import type {
   NodeState,
 } from '@brook/contracts';
 import { askUserLevelLimit } from '@brook/contracts';
-import { AppError, FsWorkspaceProbe, type ProjectSnapshot } from '@brook/core';
+import { AppError, analyzeGraph, FsWorkspaceProbe, type ProjectSnapshot } from '@brook/core';
 
 export interface IoAvailability {
   path: string;
   required: boolean;
   kind: 'file' | 'directory';
   description?: string;
+  reworkCarry?: boolean;
   exists: boolean;
   nonEmpty: boolean;
 }
@@ -33,6 +34,7 @@ export interface AttemptSummary {
   failureMessage?: string;
   sessionRef?: string;
   summary?: string;
+  modelRoute?: Record<string, unknown>;
 }
 
 export interface NodeDetail {
@@ -52,6 +54,8 @@ export interface NodeDetail {
   ai: {
     configured: boolean;
     profileId: string | null;
+    agentId: string | null;
+    model: string | null;
     maxAttempts: number;
     askUserLevel: AskUserLevel;
     questionLimit: number;
@@ -68,7 +72,10 @@ function ioKind(p: string): 'file' | 'directory' {
   return p.endsWith('/') ? 'directory' : 'file';
 }
 
-function ioStatus(workspaceDir: string, io: { path: string; required: boolean; description?: string }): IoAvailability {
+function ioStatus(
+  workspaceDir: string,
+  io: { path: string; required: boolean; description?: string; rework_carry?: boolean },
+): IoAvailability {
   const abs = path.join(workspaceDir, io.path);
   const kind = ioKind(io.path);
   let exists = false;
@@ -90,6 +97,7 @@ function ioStatus(workspaceDir: string, io: { path: string; required: boolean; d
     required: io.required,
     kind,
     ...(io.description ? { description: io.description } : {}),
+    ...(io.rework_carry ? { reworkCarry: true } : {}),
     exists,
     nonEmpty,
   };
@@ -99,10 +107,14 @@ function availableActions(
   def: NodeDefinition,
   node: NodeState,
   probe: FsWorkspaceProbe,
+  hasAncestors: boolean,
 ): string[] {
   const actions: string[] = [];
   if (node.status === 'failed') {
     actions.push('retry');
+  }
+  if (node.status !== 'not_run' && hasAncestors) {
+    actions.push('rework');
   }
   if (node.status === 'passed') {
     actions.push('reopen');
@@ -158,6 +170,9 @@ async function readAttempts(projectDir: string, nodeId: string): Promise<Attempt
         ...(typeof manifest.failure_message === 'string' ? { failureMessage: manifest.failure_message } : {}),
         ...(typeof manifest.session_ref === 'string' ? { sessionRef: manifest.session_ref } : {}),
         ...(typeof manifest.summary === 'string' ? { summary: manifest.summary } : {}),
+        ...(manifest.model_route && typeof manifest.model_route === 'object' && !Array.isArray(manifest.model_route)
+          ? { modelRoute: manifest.model_route as Record<string, unknown> }
+          : {}),
       });
     } catch {
       // Ignore incomplete attempt directories.
@@ -178,6 +193,11 @@ export async function buildNodeDetail(
   const state = snapshot.nodes[nodeId];
   if (!state) throw new AppError('not_found', `node state not found: ${nodeId}`, undefined, 404);
   const probe = new FsWorkspaceProbe(workspaceDir);
+  const graph = analyzeGraph(
+    snapshot.workflow.nodes.map((node) => node.id),
+    snapshot.workflow.edges,
+  );
+  const hasAncestors = (graph?.ancestors.get(nodeId) ?? []).some((id) => id !== nodeId);
   const recordRel = `records/${nodeId}.md`;
   const recordExists = statSync(path.join(workspaceDir, recordRel), { throwIfNoEntry: false })?.isFile() ?? false;
   const comments = snapshot.comments[nodeId] ?? [];
@@ -203,11 +223,13 @@ export async function buildNodeDetail(
       (cr) => cr.targetNode === nodeId && cr.status === 'open',
     ),
     reworkTarget: snapshot.workflow.rework[nodeId] ?? null,
-    availableActions: availableActions(def, state, probe),
+    availableActions: availableActions(def, state, probe, hasAncestors),
     recordFile: { path: recordRel, exists: recordExists },
     ai: {
       configured: !!def.ai,
       profileId: def.ai?.agent ?? null,
+      agentId: def.ai?.agent ?? null,
+      model: def.ai?.model ?? null,
       maxAttempts,
       askUserLevel,
       questionLimit,

@@ -1,6 +1,7 @@
 import {
   answeredQuestionsLines,
   questionPolicyLines,
+  reworkDocumentLines,
   taskHeaderLines,
 } from '@brook/agent-adapter-kit';
 import type { AttemptRequest } from '@brook/agent-runtime';
@@ -59,6 +60,7 @@ export function renderPrompt(request: AttemptRequest): string {
     }
     lines.push('');
   }
+  lines.push(...reworkDocumentLines(task));
   if (task.openComments.length > 0) {
     lines.push('## Open comments for this node');
     lines.push('');

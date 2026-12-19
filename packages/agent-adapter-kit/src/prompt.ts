@@ -51,3 +51,25 @@ export function answeredQuestionsLines(task: TaskPackage): string[] {
     '',
   ];
 }
+
+/** Snapshot documents marked rework_carry by the requesting node. */
+export function reworkDocumentLines(task: TaskPackage): string[] {
+  if (task.reworkDocuments.length === 0) return [];
+  const lines: string[] = [
+    '## Rework documents',
+    '',
+    'These documents are read-only snapshots created when another node requested this rework. Read them and revise the declared outputs accordingly. They are not declared inputs of this node.',
+    '',
+  ];
+  for (const doc of task.reworkDocuments) {
+    lines.push(
+      `### ${doc.path} (from ${doc.sourceNode}, round ${doc.sourceRound}, request ${doc.requestId})`,
+    );
+    if (doc.description) lines.push(`Description: ${doc.description}`);
+    lines.push(`Snapshot round: ${doc.round} · SHA-256: ${doc.sha256} · Bytes: ${doc.bytes}`);
+    lines.push('');
+    lines.push(doc.content);
+    lines.push('');
+  }
+  return lines;
+}

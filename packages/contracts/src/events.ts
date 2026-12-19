@@ -22,6 +22,7 @@ export const eventTypeSchema = z.enum([
   'node.failed',
   'node.invalidated',
   'node.reopened',
+  'node.reworked',
   'node.retried',
   'node.gated',
   'review.approved',

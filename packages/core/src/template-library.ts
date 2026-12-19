@@ -20,6 +20,8 @@ export interface TemplateSummary {
 
 export interface TemplateLibraryOptions {
   dir: string;
+  runtimeIds?: () => string[];
+  /** Legacy logical profile ids, kept for old workflow copies. */
   profileIds?: () => string[];
 }
 
@@ -47,6 +49,11 @@ export class TemplateLibrary {
     return ids && ids.length > 0 ? ids : undefined;
   }
 
+  private runtimes(): string[] | undefined {
+    const ids = this.options.runtimeIds?.();
+    return ids && ids.length > 0 ? ids : undefined;
+  }
+
   async list(): Promise<TemplateSummary[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
@@ -59,7 +66,7 @@ export class TemplateLibrary {
       } catch {
         continue;
       }
-      const outcome = validateTemplate(data, { profileIds: this.profiles() });
+      const outcome = validateTemplate(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
       if (!outcome.template) continue;
       out.push({
         id: outcome.template.id,
@@ -82,7 +89,7 @@ export class TemplateLibrary {
     } catch (err) {
       throw badRequest(`template "${id}" is not valid YAML: ${(err as Error).message}`);
     }
-    const outcome = validateTemplate(data, { profileIds: this.profiles() });
+    const outcome = validateTemplate(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
     if (!outcome.template) {
       throw badRequest(`template "${id}" is invalid`, { errors: outcome.result.errors });
     }
@@ -90,11 +97,11 @@ export class TemplateLibrary {
   }
 
   validate(input: unknown): TemplateValidationResult {
-    return validateTemplate(input, { profileIds: this.profiles() }).result;
+    return validateTemplate(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() }).result;
   }
 
   private validateForWrite(input: unknown): WorkflowTemplate {
-    const outcome = validateTemplate(input, { profileIds: this.profiles() });
+    const outcome = validateTemplate(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
     if (!outcome.template || !outcome.result.valid) {
       throw badRequest('template validation failed', { errors: outcome.result.errors });
     }

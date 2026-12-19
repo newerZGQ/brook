@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -54,16 +54,4 @@ export function bundledCodexBinary(): string {
   throw new Error(
     `Unable to locate the Codex CLI binary for ${triple}. Ensure @openai/codex is installed with its optional platform package.`,
   );
-}
-
-export function resolveExecutable(name: string): string | undefined {
-  if (name.includes('/') || path.isAbsolute(name)) {
-    const candidate = path.resolve(name);
-    return existsSync(candidate) ? candidate : undefined;
-  }
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
-    const candidate = path.join(dir, name);
-    if (existsSync(candidate)) return path.resolve(candidate);
-  }
-  return undefined;
 }

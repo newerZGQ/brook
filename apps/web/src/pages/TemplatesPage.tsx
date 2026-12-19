@@ -97,7 +97,7 @@ export function TemplatesPage() {
         }
       />
       <InfoBanner>
-        Templates define fixed stages, pass methods, AI profiles, inputs/outputs, max rounds, retries, transfers, and
+        Templates define fixed stages, pass methods, AI agents/models, inputs/outputs, max rounds, retries, transfers, and
         rework targets. Workflow transitions are never chosen by a model at runtime. This library is local to the
         application, not inside any project.
       </InfoBanner>

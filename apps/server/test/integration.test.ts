@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type { AgentSettings, ReworkImpact } from '@brook/contracts';
 import { loadAppConfig, toYaml, type ProductService, type ProjectSnapshot } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
@@ -677,7 +678,13 @@ describe('Requirements Development end-to-end with the fake agent', () => {
         name: 'Invalid',
         revision: 1,
         nodes: [
-          { id: 'a', title: 'A', pass_method: 'ai_ready', inputs: [], outputs: [] },
+          {
+            id: 'a',
+            title: 'A',
+            pass_method: 'ai_ready',
+            inputs: [{ path: 'inputs/a.md', required: true, rework_carry: true }],
+            outputs: [],
+          },
           { id: 'b', title: 'B', pass_method: 'owner_submit', inputs: [], outputs: [] },
         ],
         edges: [{ from: 'a', to: 'b' }],
@@ -688,6 +695,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       .json()
       .errors.map((e: { code: string }) => e.code);
     expect(codes).toContain('ai_ready_without_ai');
+    expect(codes).toContain('rework_carry_on_input');
 
     const original = await app.inject({ method: 'GET', url: '/api/templates/requirements-development' });
     const template = original.json();
@@ -1115,6 +1123,366 @@ describe('agent owner questions', () => {
       await first?.shutdown().catch(() => undefined);
       await rm(appDataDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('generic rework', () => {
+  it('carries marked output documents upstream and lets any node rework any ancestor', async () => {
+    const { app, service } = await setup();
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'rework-demo',
+      name: 'Rework Demo',
+      revision: 1,
+      defaults: { max_rounds: 5, ai_retries: 0, ai_timeout_seconds: 30 },
+      nodes: [
+        {
+          id: 'intake',
+          title: 'Intake',
+          pass_method: 'owner_submit',
+          inputs: [{ path: 'inputs/notes.md', required: true }],
+          outputs: [{ path: 'artifacts/requirements.md', required: true }],
+        },
+        {
+          id: 'server',
+          title: 'Server Design',
+          pass_method: 'ai_ready',
+          inputs: [{ path: 'artifacts/requirements.md', required: true }],
+          outputs: [{ path: 'artifacts/design.md', required: true }],
+          ai: {
+            agent: 'engineering',
+            prompt: 'Draft the technical design from the requirements.',
+            retries: 0,
+            timeout_seconds: 30,
+          },
+        },
+        {
+          id: 'client',
+          title: 'Client Review',
+          pass_method: 'review',
+          inputs: [{ path: 'artifacts/design.md', required: true }],
+          outputs: [
+            { path: 'artifacts/review-report.md', required: true, rework_carry: true },
+          ],
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Write a review report. Flag the missing retry policy.',
+            retries: 0,
+            timeout_seconds: 30,
+          },
+        },
+      ],
+      edges: [
+        { from: 'intake', to: 'server' },
+        { from: 'server', to: 'client' },
+      ],
+      rework: { client: 'server' },
+    };
+    const templateRes = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(templateRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Rework Demo Project', templateId: 'rework-demo' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    await createFile(app, projectId, 'inputs/notes.md', '# Notes\nBuild the service.');
+    let res = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    await createFile(app, projectId, 'artifacts/requirements.md', '# Requirements\nInitial scope.');
+    let intake = await getNode(app, projectId, 'intake');
+    res = await action(app, projectId, 'intake', 'submit', intake.state.revision);
+    expect(res.statusCode).toBe(200);
+
+    await waitFor(service, projectId, (s) => s.nodes.server?.status === 'passed');
+    await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.nodes.client?.status === 'running' &&
+        s.nodes.client?.phase === 'awaiting_review' &&
+        s.nodes.client?.round === 1,
+    );
+
+    let client = await getNode(app, projectId, 'client');
+    res = await action(app, projectId, 'client', 'request-changes', client.state.revision, {
+      comment: 'Please add the retry policy.',
+    });
+    expect(res.statusCode).toBe(200);
+
+    const afterReviewChanges = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.nodes.server?.status === 'passed' &&
+        s.nodes.server?.round === 2 &&
+        s.nodes.client?.round === 2 &&
+        s.nodes.client?.phase === 'awaiting_review',
+    );
+    const designContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/design.md`,
+    });
+    expect(designContent.statusCode).toBe(200);
+    expect(designContent.json().content).toContain('Rework documents');
+    expect(designContent.json().content).toContain('artifacts/review-report.md');
+    expect(designContent.json().content).toContain('Flag the missing retry policy.');
+    expect(designContent.json().content).toContain('Please add the retry policy.');
+
+    const reviewRequest = afterReviewChanges.changeRequests.find(
+      (cr) => cr.sourceNode === 'client' && cr.targetNode === 'server',
+    );
+    expect(reviewRequest?.trigger).toBe('review_changes');
+    expect(reviewRequest?.documents).toHaveLength(1);
+    expect(reviewRequest?.documents[0]?.path).toBe('artifacts/review-report.md');
+    expect(reviewRequest?.documents[0]?.content).toContain('Flag the missing retry policy.');
+    expect(reviewRequest?.status).toBe('open');
+
+    client = await getNode(app, projectId, 'client');
+    res = await action(app, projectId, 'client', 'approve', client.state.revision, {});
+    expect(res.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.client?.status === 'passed');
+    let snapshot = service.getProjectSnapshot(projectId);
+    expect(
+      snapshot.changeRequests.find((cr) => cr.id === reviewRequest?.id)?.status,
+    ).toBe('resolved');
+
+    // Any node can initiate rework to any ancestor: the AI server node rewinds
+    // the human intake node and cascades through its descendants.
+    const serverDetail = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/nodes/server`,
+    });
+    expect(serverDetail.statusCode).toBe(200);
+    const serverRevision = (serverDetail.json() as { state: { revision: number } }).state.revision;
+    const impactRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/nodes/server/rework-impact`,
+    });
+    expect(impactRes.statusCode).toBe(200);
+    const impact = impactRes.json() as ReworkImpact;
+    expect(impact.candidates.map((candidate) => candidate.targetNodeId)).toContain('intake');
+    expect(impact.documents).toEqual([]);
+    const intakeCandidate = impact.candidates.find(
+      (candidate) => candidate.targetNodeId === 'intake',
+    );
+    expect(intakeCandidate).toBeTruthy();
+
+    res = await action(app, projectId, 'server', 'rework', serverRevision, {
+      targetNodeId: 'intake',
+      impactToken: intakeCandidate!.impactToken,
+      comment: 'Requirements need clarification before rebuilding the design.',
+    });
+    expect(res.statusCode).toBe(200);
+    await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.nodes.intake?.round === 2 &&
+        s.nodes.intake?.phase === 'human_work' &&
+        s.nodes.server?.round === 3 &&
+        s.nodes.server?.phase === 'changes_requested' &&
+        s.nodes.client?.round === 3 &&
+        s.nodes.client?.phase === 'changes_requested',
+    );
+
+    intake = await getNode(app, projectId, 'intake');
+    res = await action(app, projectId, 'intake', 'submit', intake.state.revision);
+    expect(res.statusCode).toBe(200);
+    await waitFor(
+      service,
+      projectId,
+      (s) => s.nodes.server?.status === 'passed' && s.nodes.server?.round === 3,
+    );
+    snapshot = service.getProjectSnapshot(projectId);
+    const manual = snapshot.changeRequests.find(
+      (cr) => cr.sourceNode === 'server' && cr.targetNode === 'intake',
+    );
+    expect(manual?.trigger).toBe('manual');
+    expect(manual?.status).toBe('resolved');
+  });
+});
+
+describe('direct node agent configuration', () => {
+  it('runs a node with a direct agent runtime and model without a profile', async () => {
+    const { app, service } = await setup();
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'direct-agent-smoke',
+      name: 'Direct Agent Smoke',
+      revision: 1,
+      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 30 },
+      nodes: [
+        {
+          id: 'draft',
+          title: 'Draft',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/draft.md', required: true }],
+          ai: {
+            agent: 'fake',
+            model: 'fake-direct-model',
+            prompt: 'Draft the output.',
+            retries: 0,
+            timeout_seconds: 30,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const templateRes = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(templateRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Direct Agent Project', templateId: 'direct-agent-smoke' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${created.project.id}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    await waitFor(service, created.project.id, (s) => s.nodes.draft?.status === 'passed');
+    const projectPath = await getProjectPath(service, created.project.id);
+    const attempts = await readdir(path.join(projectPath, 'progress', 'runtime', 'attempts'));
+    expect(attempts).toHaveLength(1);
+    const manifest = JSON.parse(
+      await readFile(
+        path.join(projectPath, 'progress', 'runtime', 'attempts', attempts[0]!, 'manifest.json'),
+        'utf8',
+      ),
+    ) as { runtime_id?: string; model_route?: { model?: string } };
+    expect(manifest.runtime_id).toBe('fake');
+    expect(manifest.model_route?.model).toBe('fake-direct-model');
+  });
+});
+
+describe('agent settings UI API', () => {
+  it('redacts credentials and applies runtime/profile changes immediately', async () => {
+    const { app, service, appDataDir } = await setup((config) => {
+      config.agentRuntimes.codex!.options = {
+        apiKey: 'codex-secret-1',
+        baseUrl: 'https://codex.example/v1',
+        env: { OPENAI_API_KEY: 'codex-env-secret' },
+        sandboxMode: 'workspace-write',
+      };
+      config.agentRuntimes.dsh!.options = {
+        ...config.agentRuntimes.dsh!.options,
+        env: {
+          DEEPSEEK_API_KEY: 'dsh-secret-1',
+          DEEPSEEK_BASE_URL: 'https://dsh.example',
+        },
+      };
+    });
+
+    const getRes = await app.inject({ method: 'GET', url: '/api/agent-settings' });
+    expect(getRes.statusCode).toBe(200);
+    expect(getRes.body).not.toContain('codex-secret-1');
+    expect(getRes.body).not.toContain('codex-env-secret');
+    expect(getRes.body).not.toContain('dsh-secret-1');
+    const settings = getRes.json() as AgentSettings;
+    const codex = settings.runtimes.find((runtime) => runtime.id === 'codex');
+    expect(codex?.apiKeyConfigured).toBe(true);
+    expect(codex?.apiKeySource).toBe('config');
+    expect((codex?.options as Record<string, unknown>).apiKey).toBeUndefined();
+    const dsh = settings.runtimes.find((runtime) => runtime.id === 'dsh');
+    expect(dsh?.apiKeyConfigured).toBe(true);
+    expect(dsh?.apiKeySource).toBe('config');
+    const dshEnv = (dsh?.options as Record<string, unknown>).env as Record<string, unknown>;
+    expect(dshEnv.DEEPSEEK_API_KEY).toBeUndefined();
+    expect(dshEnv.DEEPSEEK_BASE_URL).toBe('https://dsh.example');
+
+    const putRes = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [
+          { id: 'codex', apiKey: 'codex-secret-2', baseUrl: 'https://codex2.example/v1' },
+          { id: 'dsh', baseUrl: 'https://dsh2.example' },
+        ],
+        profiles: [
+          {
+            id: 'codex-default',
+            runtime: 'codex',
+            options: { model: 'gpt-5-codex', reasoningEffort: 'high' },
+          },
+          {
+            id: 'dsh-default',
+            runtime: 'dsh',
+            options: { provider: 'deepseek-official', model: 'deepseek-flash', maxTokens: 4096 },
+          },
+          { id: 'codex-writer', runtime: 'codex', options: { model: 'gpt-5-codex' } },
+        ],
+      },
+    });
+    expect(putRes.statusCode).toBe(200);
+    expect(putRes.body).not.toContain('codex-secret-2');
+    const updated = putRes.json() as AgentSettings;
+    expect(updated.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyConfigured).toBe(true);
+    expect(
+      (updated.runtimes.find((runtime) => runtime.id === 'codex')?.options as Record<string, unknown>)
+        .baseUrl,
+    ).toBe('https://codex2.example/v1');
+    expect(service.getConfig().agentProfiles['codex-writer']?.runtime).toBe('codex');
+
+    const configText = await readFile(path.join(appDataDir, 'config.yaml'), 'utf8');
+    expect(configText).toContain('codex-secret-2');
+    expect(configText).not.toContain('codex-secret-1');
+    expect(configText).toContain('dsh-secret-1');
+    expect(configText).toContain('https://dsh2.example');
+
+    const profilesRes = await app.inject({ method: 'GET', url: '/api/agent-profiles' });
+    expect(profilesRes.statusCode).toBe(200);
+    const profileList = profilesRes.json().profiles as Array<{
+      id: string;
+      modelRoute: Record<string, unknown>;
+    }>;
+    expect(profileList.find((profile) => profile.id === 'dsh-default')?.modelRoute).toMatchObject({
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      maxTokens: 4096,
+    });
+    expect(profileList.find((profile) => profile.id === 'codex-writer')?.modelRoute).toMatchObject({
+      model: 'gpt-5-codex',
+    });
+
+    // Omitting apiKey keeps the stored value; a later save must not erase it.
+    const secondPut = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [{ id: 'codex', baseUrl: 'https://codex3.example/v1' }],
+        profiles: [],
+      },
+    });
+    expect(secondPut.statusCode).toBe(200);
+    const secondConfig = await readFile(path.join(appDataDir, 'config.yaml'), 'utf8');
+    expect(secondConfig).toContain('codex-secret-2');
+    expect(secondConfig).toContain('https://codex3.example/v1');
+    const afterSecond = secondPut.json() as AgentSettings;
+    expect(afterSecond.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyConfigured).toBe(
+      true,
+    );
   });
 });
 

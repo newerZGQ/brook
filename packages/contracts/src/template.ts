@@ -8,11 +8,29 @@ export const ioSpecSchema = z.object({
   path: z.string().min(1),
   required: z.boolean().default(false),
   description: z.string().optional(),
+  /**
+   * Output-only marker. When true, the current file is snapshotted and sent to
+   * the target node when this node creates or triggers a rework request.
+   */
+  rework_carry: z.boolean().optional(),
 });
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
 export const aiSpecSchema = z.object({
+  /**
+   * Agent runtime id (for example `codex`, `dsh`, or `fake`). Legacy definitions
+   * may still contain an old logical agent-profile id; the service resolves
+   * that id through `agentProfiles` as a fallback.
+   */
   agent: z.string().min(1),
+  /** Optional model id passed to the selected agent runtime. */
+  model: z.string().min(1).optional(),
+  /** Optional provider id (used by runtimes such as DSH). */
+  provider: z.string().min(1).optional(),
+  /** Optional reasoning effort for runtimes that support it. */
+  reasoningEffort: z.string().min(1).optional(),
+  /** Optional token cap for runtimes that support it. */
+  maxTokens: z.number().int().positive().optional(),
   prompt: z.string().min(1),
   retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),

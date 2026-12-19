@@ -17,7 +17,6 @@ agentRuntimes:
   codex:
     adapter: "builtin:codex"
     options:
-      # codexPath: "/usr/local/bin/codex"        # optional override
       sandboxMode: "workspace-write"
       approvalPolicy: "never"
       networkAccessEnabled: false

@@ -1,6 +1,4 @@
 export interface CodexAgentRuntimeOptions {
-  /** Path to the Codex CLI. Defaults to the @openai/codex binary resolved by the SDK. */
-  codexPath?: string;
   /** Extra deployment-layer environment variables. */
   env?: Record<string, string>;
   /** Codex CLI config overrides (structured). */

@@ -20,6 +20,7 @@ import {
   workflowSchema,
   type AgentQuestion,
   type AgentQuestionCloseReason,
+  type AiSpec,
   type ChangeRequest,
   type Comment,
   type ContentDigest,
@@ -33,6 +34,10 @@ import {
   type ProjectStatus,
   type ReopenImpact,
   type ReopenedNodePlan,
+  type ReworkDocument,
+  type ReworkDocumentPreview,
+  type ReworkImpact,
+  type ReworkNodePlan,
   type SseEvent,
   type WorkflowDefinition,
 } from '@brook/contracts';
@@ -68,8 +73,10 @@ import {
   allPredsPassed,
   applyReopen,
   applyRequestChanges,
+  applyRework,
   beginNewRound,
   computeReopenImpact,
+  computeReworkImpact,
   failNode,
   nodeDef,
   passNode,
@@ -94,7 +101,7 @@ export interface ProjectActorOptions {
   dir: string;
   scheduler: AttemptEnqueuer;
   attempts: AttemptRegistry;
-  resolveProfile: (profileId: string) => ResolvedAgentProfile;
+  resolveAgent: (ai: AiSpec) => ResolvedAgentProfile;
   emitSse: (event: SseEvent) => void;
   workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
   now?: () => string;
@@ -908,6 +915,7 @@ export class ProjectActor {
         throw preconditionFailed('required outputs are missing or empty');
       }
       passNode(c.engine, node, 'owner_submit');
+      this.resolveOpenRequestsForSource(c, node.node_id);
     });
   }
 
@@ -935,14 +943,8 @@ export class ProjectActor {
       }
       this.applyDecision(c, node, def, 'approve', comment);
       c.emit('review.approved', node.node_id, { comment: comment?.trim() || null }, node.round);
-      for (const cr of c.draft.changeRequests.values()) {
-        if (cr.sourceNode === node.node_id && cr.status === 'open') {
-          cr.status = 'resolved';
-          cr.resolvedAt = c.now;
-          c.emit('change_request.resolved', node.node_id, { changeRequestId: cr.id }, node.round);
-        }
-      }
       passNode(c.engine, node, 'owner', { decision: 'approve' });
+      this.resolveOpenRequestsForSource(c, node.node_id);
     });
   }
 
@@ -951,7 +953,7 @@ export class ProjectActor {
     expectedRevision: number,
     comment: string,
   ): Promise<void> {
-    await this.runCommand((c) => {
+    await this.runCommand(async (c) => {
       const node = this.requireNode(c, nodeId);
       this.assertNodeRevision(node, expectedRevision);
       const def = nodeDef(c.engine, nodeId);
@@ -972,6 +974,8 @@ export class ProjectActor {
       if (!targetId) {
         throw preconditionFailed('review node has no rework target', { nodeId });
       }
+      const { documents } = await this.readReworkDocuments(node, def);
+      this.supersedeOpenRequestsForSource(c, nodeId);
       const cr: ChangeRequest = {
         id: randomId('cr'),
         sourceNode: nodeId,
@@ -979,6 +983,9 @@ export class ProjectActor {
         sourceRound: node.round,
         comment: text,
         createdAt: c.now,
+        trigger: 'review_changes',
+        documents,
+        sourceFailureReason: node.failure_reason,
         status: 'open',
         resolvedAt: null,
       };
@@ -986,7 +993,13 @@ export class ProjectActor {
       c.emit(
         'change_request.created',
         node.node_id,
-        { changeRequestId: cr.id, targetNode: targetId, comment: text },
+        {
+          changeRequestId: cr.id,
+          targetNode: targetId,
+          comment: text,
+          trigger: cr.trigger,
+          documents: documents.map((doc) => doc.path),
+        },
         node.round,
       );
       this.applyDecision(c, node, def, 'request_changes', text, cr.id);
@@ -1087,6 +1100,184 @@ export class ProjectActor {
     });
   }
 
+  async reworkImpact(nodeId: string): Promise<ReworkImpact> {
+    return this.enqueueSerial(async () => {
+      const state = this.requireLoaded();
+      if (state.corrupt) {
+        throw stateConflict(
+          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
+        );
+      }
+      const node = state.nodes.get(nodeId);
+      if (!node) throw notFound(`node not found: ${nodeId}`);
+      const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
+      if (!def) throw notFound(`node definition not found: ${nodeId}`);
+      const engine = this.makeEngine(state.nodes, () => undefined, this.now());
+      const { previews } = await this.readReworkDocuments(node, def);
+      const ancestorIds = (state.graph.ancestors.get(nodeId) ?? [])
+        .filter((id) => id !== nodeId)
+        .reverse();
+      const configuredDefault = state.workflow.rework[nodeId];
+      const defaultTargetNodeId =
+        configuredDefault && ancestorIds.includes(configuredDefault)
+          ? configuredDefault
+          : null;
+      const candidates = ancestorIds.map((targetNodeId) => {
+        const targetNode = state.nodes.get(targetNodeId);
+        const targetDef = state.workflow.nodes.find((candidate) => candidate.id === targetNodeId);
+        if (!targetNode || !targetDef) return null;
+        const affected = computeReworkImpact(engine, nodeId, targetNodeId);
+        return {
+          targetNodeId,
+          targetNodeTitle: targetDef.title,
+          targetStatus: targetNode.status,
+          targetRound: targetNode.round,
+          affected,
+          impactToken: this.reworkToken(
+            state.meta.id,
+            state.meta.revision,
+            nodeId,
+            targetNodeId,
+            affected,
+            previews,
+          ),
+        };
+      }).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null);
+      return {
+        originNodeId: nodeId,
+        originNodeTitle: def.title,
+        originStatus: node.status,
+        originRound: node.round,
+        defaultTargetNodeId,
+        documents: previews,
+        candidates,
+      };
+    });
+  }
+
+  async rework(
+    originNodeId: string,
+    targetNodeId: string,
+    expectedRevision: number,
+    impactToken: string,
+    comment?: string,
+  ): Promise<void> {
+    const outcome = await this.runCommand(async (c) => {
+      const origin = this.requireNode(c, originNodeId);
+      this.assertNodeRevision(origin, expectedRevision);
+      if (origin.status === 'not_run') {
+        throw stateConflict('Rework requires a node that has run', { status: origin.status });
+      }
+      if (originNodeId === targetNodeId) {
+        throw preconditionFailed('rework target must be an ancestor of the origin node', {
+          targetNodeId,
+        });
+      }
+      const target = this.requireNode(c, targetNodeId);
+      const ancestors = c.engine.graph.ancestors.get(originNodeId) ?? [];
+      if (!ancestors.includes(targetNodeId)) {
+        throw preconditionFailed('rework target must be an ancestor of the origin node', {
+          targetNodeId,
+        });
+      }
+      if (target.status === 'not_run') {
+        throw stateConflict('Rework target has not run', { status: target.status });
+      }
+      const def = nodeDef(c.engine, originNodeId);
+      const { documents, previews } = await this.readReworkDocuments(origin, def);
+      const affected = computeReworkImpact(c.engine, originNodeId, targetNodeId);
+      const token = this.reworkToken(
+        c.draft.meta.id,
+        c.draft.meta.revision,
+        originNodeId,
+        targetNodeId,
+        affected,
+        previews,
+      );
+      if (token !== impactToken) {
+        throw revisionConflict('rework impact changed; recompute the impact and confirm again', {
+          affected,
+          documents: previews,
+        });
+      }
+      const text = (comment ?? '').trim();
+      if (!text && documents.length === 0) {
+        throw preconditionFailed(
+          'a rework comment or at least one output marked rework_carry is required',
+        );
+      }
+
+      const attemptIds: string[] = [];
+      const closedQuestions: Array<{ id: string; reason: string | null }> = [];
+      for (const plan of affected) {
+        const node = c.draft.nodes.get(plan.nodeId);
+        if (!node?.ai.active_attempt_id) continue;
+        const attemptId = node.ai.active_attempt_id;
+        attemptIds.push(attemptId);
+        const closed = this.closeOpenQuestions(
+          c,
+          node.node_id,
+          'attempt_aborted',
+          (question) => question.attempt_id === attemptId,
+        );
+        for (const question of closed) {
+          closedQuestions.push({ id: question.id, reason: question.close_reason });
+        }
+        c.emit(
+          'node.ai.attempt_finished',
+          node.node_id,
+          {
+            attempt: node.ai.attempt,
+            status: 'failed',
+            code: 'aborted_by_rework',
+            attempt_id: attemptId,
+          },
+          node.round,
+        );
+      }
+
+      this.supersedeOpenRequestsForSource(c, originNodeId);
+      const cr: ChangeRequest = {
+        id: randomId('cr'),
+        sourceNode: originNodeId,
+        targetNode: targetNodeId,
+        sourceRound: origin.round,
+        comment: text,
+        createdAt: c.now,
+        trigger: 'manual',
+        documents,
+        sourceFailureReason: origin.failure_reason,
+        status: 'open',
+        resolvedAt: null,
+      };
+      c.draft.changeRequests.set(cr.id, cr);
+      c.emit(
+        'change_request.created',
+        originNodeId,
+        {
+          changeRequestId: cr.id,
+          targetNode: targetNodeId,
+          comment: text,
+          trigger: cr.trigger,
+          documents: documents.map((doc) => doc.path),
+        },
+        origin.round,
+      );
+      applyRework(c.engine, originNodeId, targetNodeId);
+      return { attemptIds, closedQuestions };
+    });
+    for (const attemptId of outcome.attemptIds) {
+      this.options.attempts.revoke(attemptId);
+      this.options.scheduler.abortAttempt?.(attemptId);
+    }
+    for (const question of outcome.closedQuestions) {
+      this.questionBroker.resolve(question.id, {
+        status: 'closed',
+        reason: question.reason,
+      });
+    }
+  }
+
   async addComment(nodeId: string, body: string): Promise<Comment> {
     return this.runCommand((c) => {
       const node = this.requireNode(c, nodeId);
@@ -1128,6 +1319,105 @@ export class ProjectActor {
       }
       return structuredClone(comment);
     });
+  }
+
+  private resolveOpenRequestsForSource(c: CommandContext, nodeId: string): void {
+    for (const cr of c.draft.changeRequests.values()) {
+      if (cr.sourceNode !== nodeId || cr.status !== 'open') continue;
+      cr.status = 'resolved';
+      cr.resolvedAt = c.now;
+      c.emit(
+        'change_request.resolved',
+        nodeId,
+        { changeRequestId: cr.id, reason: 'origin_passed' },
+        c.draft.nodes.get(nodeId)?.round,
+      );
+    }
+  }
+
+  private supersedeOpenRequestsForSource(c: CommandContext, nodeId: string): void {
+    for (const cr of c.draft.changeRequests.values()) {
+      if (cr.sourceNode !== nodeId || cr.status !== 'open') continue;
+      cr.status = 'superseded';
+      cr.resolvedAt = c.now;
+      c.emit(
+        'change_request.resolved',
+        nodeId,
+        { changeRequestId: cr.id, reason: 'superseded' },
+        c.draft.nodes.get(nodeId)?.round,
+      );
+    }
+  }
+
+  private async readReworkDocuments(
+    node: NodeState,
+    def: NodeDefinition,
+  ): Promise<{ documents: ReworkDocument[]; previews: ReworkDocumentPreview[] }> {
+    const documents: ReworkDocument[] = [];
+    const previews: ReworkDocumentPreview[] = [];
+    for (const output of def.outputs) {
+      if (!output.rework_carry) continue;
+      const base = {
+        path: output.path,
+        required: output.required,
+        ...(output.description ? { description: output.description } : {}),
+      };
+      let abs: string;
+      try {
+        abs = this.resolveWorkspace(output.path);
+      } catch {
+        previews.push({ ...base, exists: false });
+        continue;
+      }
+      const st = await fs.lstat(abs).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
+        previews.push({ ...base, exists: false });
+        continue;
+      }
+      const buffer = await fs.readFile(abs);
+      let content: string;
+      try {
+        content = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+        if (content.includes('\0')) throw new Error('NUL byte');
+      } catch {
+        throw preconditionFailed(`rework document is not valid UTF-8 text: ${output.path}`);
+      }
+      const digest = sha256(buffer);
+      documents.push({
+        ...base,
+        round: node.round,
+        sha256: digest,
+        bytes: buffer.length,
+        content,
+      });
+      previews.push({
+        ...base,
+        exists: true,
+        bytes: buffer.length,
+        sha256: digest,
+      });
+    }
+    return { documents, previews };
+  }
+
+  private reworkToken(
+    projectId: string,
+    projectRevision: number,
+    originNodeId: string,
+    targetNodeId: string,
+    affected: ReworkNodePlan[],
+    documents: ReworkDocumentPreview[],
+  ): string {
+    return sha256(
+      JSON.stringify({
+        projectId,
+        projectRevision,
+        originNodeId,
+        targetNodeId,
+        affected,
+        documents,
+      }),
+    );
   }
 
   private applyDecision(
@@ -1531,10 +1821,28 @@ export class ProjectActor {
   ): TaskPackage {
     const ai = def.ai;
     if (!ai) throw new Error(`node ${def.id} has no AI worker`);
-    const openCRs = [...c.draft.changeRequests.values()]
+    const openCRRecords = [...c.draft.changeRequests.values()]
       .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((cr) => ({ id: cr.id, sourceNode: cr.sourceNode, comment: cr.comment }));
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const openCRs = openCRRecords.map((cr) => ({
+      id: cr.id,
+      sourceNode: cr.sourceNode,
+      comment: cr.comment,
+    }));
+    const reworkDocuments = openCRRecords.flatMap((cr) =>
+      cr.documents.map((doc) => ({
+        requestId: cr.id,
+        sourceNode: cr.sourceNode,
+        sourceRound: cr.sourceRound,
+        path: doc.path,
+        ...(doc.description ? { description: doc.description } : {}),
+        required: doc.required,
+        round: doc.round,
+        sha256: doc.sha256,
+        bytes: doc.bytes,
+        content: doc.content,
+      })),
+    );
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
@@ -1570,6 +1878,7 @@ export class ProjectActor {
         ...(io.description ? { description: io.description } : {}),
       })),
       openChangeRequests: openCRs,
+      reworkDocuments,
       openComments,
       askUserLevel,
       questionLimit,
@@ -1604,7 +1913,7 @@ export class ProjectActor {
 
         let profile: ResolvedAgentProfile;
         try {
-          profile = this.options.resolveProfile(def.ai.agent);
+          profile = this.options.resolveAgent(def.ai);
         } catch (err) {
           node.ai.attempt = attemptNumber;
           c.emit(
@@ -1613,7 +1922,8 @@ export class ProjectActor {
             {
               attempt: attemptNumber,
               max_attempts: maxAttempts,
-              profile_id: def.ai.agent,
+              agent_id: def.ai.agent,
+              ...(def.ai.model ? { model: def.ai.model } : {}),
             },
             node.round,
           );
@@ -1866,6 +2176,7 @@ export class ProjectActor {
               }
               if (def.pass_method === 'ai_ready') {
                 passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
+                this.resolveOpenRequestsForSource(c, node.node_id);
               } else if (def.pass_method === 'review') {
                 setNodePhase(c.engine, node, 'awaiting_review', null);
               } else {

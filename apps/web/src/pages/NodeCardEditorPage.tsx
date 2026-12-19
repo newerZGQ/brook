@@ -8,7 +8,7 @@ import type {
   TemplateValidationResult,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodeCard, useProfiles } from '../hooks';
+import { useNodeCard, useRuntimes } from '../hooks';
 import {
   AskUserLevelField,
   ErrorBanner,
@@ -27,7 +27,7 @@ const passMethods: Array<{ value: NodeCardTemplate['pass_method']; label: string
 export function NodeCardEditorPage() {
   const { cardId = '' } = useParams();
   const cardQuery = useNodeCard(cardId);
-  const profiles = useProfiles();
+  const runtimes = useRuntimes();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState<NodeCardTemplate | null>(null);
@@ -50,7 +50,7 @@ export function NodeCardEditorPage() {
     setDirty(false);
   }, [cardQuery.data, draft]);
 
-  const profileList = profiles.data ?? [];
+  const runtimeList = runtimes.data ?? [];
 
   const markDirty = () => {
     setDirty(true);
@@ -67,12 +67,17 @@ export function NodeCardEditorPage() {
     updateDraft((prev) => ({ ...prev, [field]: list }));
   };
 
+  const defaultAgentId = (): string =>
+    runtimeList.find((runtime) => runtime.adapter === 'builtin:codex')?.id ??
+    runtimeList[0]?.id ??
+    'fake';
+
   const toggleAi = (enabled: boolean) => {
     if (enabled) {
       updateDraft((prev) => ({
         ...prev,
         ai: {
-          agent: profileList[0]?.id ?? 'default',
+          agent: defaultAgentId(),
           prompt: '',
           retries: 2,
           timeout_seconds: 1800,
@@ -86,6 +91,26 @@ export function NodeCardEditorPage() {
         return next;
       });
     }
+  };
+
+  const setAiOptionalString = (key: 'model' | 'provider' | 'reasoningEffort', value: string) => {
+    updateDraft((prev) => {
+      if (!prev.ai) return prev;
+      const ai = { ...prev.ai };
+      if (value.trim()) ai[key] = value;
+      else delete ai[key];
+      return { ...prev, ai };
+    });
+  };
+
+  const setAiMaxTokens = (value: string) => {
+    updateDraft((prev) => {
+      if (!prev.ai) return prev;
+      const ai = { ...prev.ai };
+      if (value.trim()) ai.maxTokens = Number(value);
+      else delete ai.maxTokens;
+      return { ...prev, ai };
+    });
   };
 
   const save = async () => {
@@ -142,7 +167,7 @@ export function NodeCardEditorPage() {
         subtitle={
           <>
             <code>{draft.id}</code> · Reusable node card. Assemble it into a workflow template from the template editor;
-            each instantiated node can override its agent profile.
+            each instantiated node can override its agent and model.
           </>
         }
         actions={
@@ -161,9 +186,8 @@ export function NodeCardEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        The default agent profile stored on a card is copied into new nodes; each node in a workflow can choose a
-        different agent profile. Agent profiles are bound to concrete runtimes and models in deployment
-        configuration.
+        The agent runtime and model stored on a card are copied into new nodes; each node in a workflow can
+        override them. API keys, provider endpoints, and other runtime credentials live in Settings.
       </InfoBanner>
 
       <div className="card">
@@ -276,6 +300,10 @@ export function NodeCardEditorPage() {
               + Output
             </button>
           </div>
+          <p className="muted small">
+            Mark an output as rework material to send its current snapshot to an upstream node when a node using
+            this card requests rework.
+          </p>
           {draft.outputs.length === 0 && <p className="muted small">No declared outputs.</p>}
           {draft.outputs.map((io, index) => (
             <div className="io-row" key={index}>
@@ -304,6 +332,21 @@ export function NodeCardEditorPage() {
                 />
                 Required
               </label>
+              <label className="checkbox" title="Send this output snapshot to an upstream target when a node requests rework">
+                <input
+                  type="checkbox"
+                  checked={!!io.rework_carry}
+                  onChange={(event) =>
+                    setIo(
+                      'outputs',
+                      draft.outputs.map((item, i) =>
+                        i === index ? { ...item, rework_carry: event.target.checked } : item,
+                      ),
+                    )
+                  }
+                />
+                Carry on rework
+              </label>
               <button
                 type="button"
                 className="icon-button"
@@ -326,7 +369,10 @@ export function NodeCardEditorPage() {
           </label>
           {draft.ai && (
             <>
-              <Field label="Default agent profile" hint="Logical profile id resolved through deployment config. Each workflow node can override it.">
+              <Field
+                label="Agent"
+                hint="Agent runtime id such as codex, dsh, or fake. API keys and endpoints are configured in Settings."
+              >
                 <select
                   value={draft.ai.agent}
                   onChange={(event) =>
@@ -336,16 +382,50 @@ export function NodeCardEditorPage() {
                     }))
                   }
                 >
-                  {!profileList.some((profile) => profile.id === draft.ai!.agent) && (
+                  {!runtimeList.some((runtime) => runtime.id === draft.ai!.agent) && (
                     <option value={draft.ai.agent}>{draft.ai.agent} (not configured)</option>
                   )}
-                  {profileList.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.id} · {profile.runtime}
+                  {runtimeList.map((runtime) => (
+                    <option key={runtime.id} value={runtime.id}>
+                      {runtime.id} · {runtime.adapter}
                     </option>
                   ))}
                 </select>
               </Field>
+              <Field label="Model" hint="Model id for this agent runtime. Leave blank to use the runtime default.">
+                <input
+                  value={draft.ai.model ?? ''}
+                  placeholder="e.g. gpt-5-codex or deepseek-flash"
+                  onChange={(event) => setAiOptionalString('model', event.target.value)}
+                />
+              </Field>
+              <details className="prompt-details">
+                <summary>Advanced model options</summary>
+                <Field label="Provider" hint="Optional provider id, mainly for DSH.">
+                  <input
+                    value={draft.ai.provider ?? ''}
+                    placeholder="e.g. deepseek-official"
+                    onChange={(event) => setAiOptionalString('provider', event.target.value)}
+                  />
+                </Field>
+                <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
+                  <input
+                    value={draft.ai.reasoningEffort ?? ''}
+                    placeholder="e.g. high"
+                    onChange={(event) =>
+                      setAiOptionalString('reasoningEffort', event.target.value)
+                    }
+                  />
+                </Field>
+                <Field label="Max tokens" hint="Optional token cap.">
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.ai.maxTokens ?? ''}
+                    onChange={(event) => setAiMaxTokens(event.target.value)}
+                  />
+                </Field>
+              </details>
               <Field label="Stage prompt" hint="Required for AI workers. Describes the task, output requirements, and quality bar.">
                 <textarea
                   rows={5}

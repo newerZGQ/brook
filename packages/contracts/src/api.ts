@@ -33,6 +33,11 @@ export const approveBodySchema = z.object({ comment: z.string().optional() }).de
 export const rejectBodySchema = z.object({ comment: z.string().optional() }).default({});
 export const requestChangesBodySchema = z.object({ comment: z.string().min(1) });
 export const reopenBodySchema = z.object({ impactToken: z.string().min(1) });
+export const reworkBodySchema = z.object({
+  targetNodeId: z.string().min(1),
+  impactToken: z.string().min(1),
+  comment: z.string().optional(),
+});
 export const commentBodySchema = z.object({ body: z.string().min(1) });
 export const answerQuestionBodySchema = z.object({
   answer: z.string().trim().min(1).max(ANSWER_TEXT_MAX),

@@ -1,24 +1,372 @@
-import { useProfiles, useRuntimes, useSystem } from '../hooks';
-import { ErrorBanner, InfoBanner, Loading, PageHeader, relativeTime } from '../components';
+import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import type {
+  AgentApiKeySource,
+  AgentSettings,
+  AgentSettingsUpdate,
+} from '@brook/contracts';
+import { api, errorMessage } from '../api';
+import { useAgentSettings, useRuntimes, useSystem } from '../hooks';
+import {
+  ErrorBanner,
+  Field,
+  InfoBanner,
+  Loading,
+  PageHeader,
+  relativeTime,
+} from '../components';
+
+interface RuntimeDraft {
+  id: string;
+  adapter: string;
+  options: Record<string, unknown>;
+  apiKeyConfigured: boolean;
+  apiKeySource: AgentApiKeySource | null;
+  apiKey: string;
+  clearApiKey: boolean;
+  baseUrl: string;
+  home: string;
+  profileHome: string;
+  workerProfile: string;
+}
+
+interface SettingsDraft {
+  runtimes: RuntimeDraft[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
+}
+
+function settingsDraft(settings: AgentSettings): SettingsDraft {
+  return {
+    runtimes: settings.runtimes.map((runtime) => {
+      const options = runtime.options;
+      const env = isRecord(options.env) ? options.env : {};
+      const baseUrl =
+        runtime.adapter === 'builtin:codex'
+          ? stringValue(options.baseUrl)
+          : runtime.adapter === 'builtin:dsh'
+            ? stringValue(env.DEEPSEEK_BASE_URL) || stringValue(env.DEEPSEEK_API_BASE)
+            : '';
+      return {
+        id: runtime.id,
+        adapter: runtime.adapter,
+        options,
+        apiKeyConfigured: runtime.apiKeyConfigured,
+        apiKeySource: runtime.apiKeySource,
+        apiKey: '',
+        clearApiKey: false,
+        baseUrl,
+        home: stringValue(options.home),
+        profileHome: stringValue(options.profileHome),
+        workerProfile: stringValue(options.workerProfile),
+      };
+    }),
+  };
+}
+
+function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
+  const runtimes: AgentSettingsUpdate['runtimes'] = [];
+  for (const runtime of draft.runtimes) {
+    const apiKey = runtime.clearApiKey
+      ? null
+      : runtime.apiKey.trim()
+        ? runtime.apiKey.trim()
+        : undefined;
+    const baseUrl = runtime.baseUrl.trim() ? runtime.baseUrl.trim() : null;
+    if (runtime.adapter === 'builtin:codex') {
+      runtimes.push({ id: runtime.id, apiKey, baseUrl });
+    } else if (runtime.adapter === 'builtin:dsh') {
+      runtimes.push({
+        id: runtime.id,
+        apiKey,
+        baseUrl,
+        home: runtime.home.trim() ? runtime.home.trim() : null,
+        profileHome: runtime.profileHome.trim() ? runtime.profileHome.trim() : null,
+        workerProfile: runtime.workerProfile.trim() ? runtime.workerProfile.trim() : null,
+      });
+    }
+  }
+  return { runtimes, profiles: [] };
+}
+
+function apiKeySourceLabel(source: AgentApiKeySource | null): string {
+  switch (source) {
+    case 'config':
+      return 'from config.yaml';
+    case 'environment':
+      return 'from process environment';
+    case 'credentials-file':
+      return 'from DSH credentials file';
+    default:
+      return 'not configured';
+  }
+}
 
 export function SettingsPage() {
   const runtimes = useRuntimes();
-  const profiles = useProfiles();
   const system = useSystem();
+  const settingsQuery = useAgentSettings();
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<SettingsDraft | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!draft && settingsQuery.data) setDraft(settingsDraft(settingsQuery.data));
+  }, [draft, settingsQuery.data]);
+
+  const save = useMutation({
+    mutationFn: (update: AgentSettingsUpdate) =>
+      api<AgentSettings>('/api/agent-settings', { method: 'PUT', body: update }),
+    onSuccess: (data) => {
+      setDraft(settingsDraft(data));
+      setLocalError(null);
+      setFeedback('Agent runtime configuration saved. New attempts use the updated values.');
+      void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['runtimes'] });
+    },
+    onError: (err) => {
+      setFeedback(null);
+      setLocalError(errorMessage(err));
+    },
+  });
+
+  const updateRuntime = (id: string, patch: Partial<RuntimeDraft>) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            runtimes: prev.runtimes.map((runtime) =>
+              runtime.id === id ? { ...runtime, ...patch } : runtime,
+            ),
+          }
+        : prev,
+    );
+    setFeedback(null);
+  };
+
+  const onSave = () => {
+    if (!draft) return;
+    setLocalError(null);
+    setFeedback(null);
+    save.mutate(buildUpdate(draft));
+  };
+
+  const reloadDraft = async () => {
+    const result = await settingsQuery.refetch();
+    if (result.data) {
+      setDraft(settingsDraft(result.data));
+      setLocalError(null);
+      setFeedback(null);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Deployment-layer agent runtimes and logical agent profiles. There is no user, team, role, or permission management in this version."
+        subtitle="Agent runtime credentials and deployment endpoints. Nodes and node cards choose their own agent runtime and model."
       />
       <InfoBanner>
-        Runtime installs, worker profiles, plugins, model adapters, and credentials live in the deployment layer
-        (<code>DSH_HOME</code> for DSH, <code>CODEX_HOME</code> for Codex). Project session traces and attempt
-        state live inside each project under <code>progress/runtime/</code>. The settings page never displays
-        credentials.
+        Agent runtime credentials and endpoints live in the deployment layer (<code>DSH_HOME</code> for DSH,
+        <code>CODEX_HOME</code> for Codex). Model and provider are configured directly on each node or reusable
+        node card in the Template Editor. Stored credentials are never returned by the API.
       </InfoBanner>
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
-      <ErrorBanner message={profiles.error ? String((profiles.error as Error).message) : null} />
+
+      <div className="card">
+        <div className="card-head">
+          <h2>Agent runtime configuration</h2>
+          <span className="muted small">Editable deployment configuration · applies to future attempts</span>
+        </div>
+        <p className="muted small">
+          API keys and runtime endpoints are written to{' '}
+          <code>{system.data?.configFile ?? 'app-data/config.yaml'}</code>. Existing environment variables and
+          DSH credential files are still considered by the adapters.
+        </p>
+        {settingsQuery.isLoading ? (
+          <Loading label="Loading agent configuration…" />
+        ) : settingsQuery.error ? (
+          <ErrorBanner message={errorMessage(settingsQuery.error)} />
+        ) : draft ? (
+          <>
+            <ErrorBanner message={localError} />
+            {feedback && <InfoBanner>{feedback}</InfoBanner>}
+
+            {draft.runtimes.map((runtime) => {
+              const editable =
+                runtime.adapter === 'builtin:codex' || runtime.adapter === 'builtin:dsh';
+              return (
+                <div className="runtime-card" key={runtime.id} style={{ marginBottom: 12 }}>
+                  <div className="card-head">
+                    <div>
+                      <div className="card-title">
+                        <code>{runtime.id}</code> · {runtime.adapter}
+                      </div>
+                      <div className="muted small">
+                        API key: {apiKeySourceLabel(runtime.apiKeySource)}
+                      </div>
+                    </div>
+                    <span className={`pill ${runtime.apiKeyConfigured ? 'good' : 'muted'}`}>
+                      {runtime.apiKeyConfigured ? 'API key configured' : 'No API key'}
+                    </span>
+                  </div>
+                  {runtime.adapter === 'builtin:codex' ? (
+                    <>
+                      <Field
+                        label="Codex API key"
+                        hint="Leave blank to keep the current key. Saving stores the value in config.yaml."
+                      >
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={runtime.apiKey}
+                          disabled={runtime.clearApiKey}
+                          placeholder={
+                            runtime.apiKeyConfigured
+                              ? 'Configured — leave blank to keep'
+                              : 'Not configured'
+                          }
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, { apiKey: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <label className="checkbox">
+                        <input
+                          type="checkbox"
+                          checked={runtime.clearApiKey}
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, {
+                              clearApiKey: event.target.checked,
+                              apiKey: event.target.checked ? '' : runtime.apiKey,
+                            })
+                          }
+                        />
+                        Clear stored API key (config value only)
+                      </label>
+                      <Field label="Base URL" hint="Optional OpenAI-compatible endpoint. Blank uses the SDK default.">
+                        <input
+                          value={runtime.baseUrl}
+                          placeholder="https://api.example.com/v1"
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, { baseUrl: event.target.value })
+                          }
+                        />
+                      </Field>
+                    </>
+                  ) : runtime.adapter === 'builtin:dsh' ? (
+                    <>
+                      <Field
+                        label="DeepSeek API key"
+                        hint="Leave blank to keep the current key. Saving writes DEEPSEEK_API_KEY into the runtime env."
+                      >
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={runtime.apiKey}
+                          disabled={runtime.clearApiKey}
+                          placeholder={
+                            runtime.apiKeyConfigured
+                              ? 'Configured — leave blank to keep'
+                              : 'Not configured'
+                          }
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, { apiKey: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <label className="checkbox">
+                        <input
+                          type="checkbox"
+                          checked={runtime.clearApiKey}
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, {
+                              clearApiKey: event.target.checked,
+                              apiKey: event.target.checked ? '' : runtime.apiKey,
+                            })
+                          }
+                        />
+                        Clear stored API key (config value only)
+                      </label>
+                      <Field label="Base URL" hint="Optional DSH provider base URL (DEEPSEEK_BASE_URL).">
+                        <input
+                          value={runtime.baseUrl}
+                          placeholder="https://api.deepseek.com"
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, { baseUrl: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <details className="prompt-details">
+                        <summary>Advanced DSH runtime paths</summary>
+                        <Field label="DSH home" hint="Optional deployment DSH_HOME. Blank uses DSH_HOME or ~/.dsh.">
+                          <input
+                            value={runtime.home}
+                            onChange={(event) =>
+                              updateRuntime(runtime.id, { home: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Profile home" hint="Writable home for the auto-provisioned worker profile.">
+                          <input
+                            value={runtime.profileHome}
+                            onChange={(event) =>
+                              updateRuntime(runtime.id, { profileHome: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Worker profile" hint="DSH worker profile name. Normally workflow-worker.">
+                          <input
+                            value={runtime.workerProfile}
+                            placeholder="workflow-worker"
+                            onChange={(event) =>
+                              updateRuntime(runtime.id, { workerProfile: event.target.value })
+                            }
+                          />
+                        </Field>
+                      </details>
+                    </>
+                  ) : (
+                    <p className="muted small">
+                      This adapter has no visual credential editor. Its options stay unchanged when you save.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+
+            <div className="button-row">
+              <button
+                type="button"
+                className="button primary"
+                disabled={save.isPending}
+                onClick={onSave}
+              >
+                {save.isPending ? 'Saving…' : 'Save configuration'}
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={save.isPending || settingsQuery.isFetching}
+                onClick={() => void reloadDraft()}
+              >
+                {settingsQuery.isFetching ? 'Loading…' : 'Discard changes / reload'}
+              </button>
+            </div>
+            <p className="muted small">
+              Nodes and node cards configure the agent runtime and model directly. This page only provides the
+              shared runtime credentials and endpoints for those agents.
+            </p>
+          </>
+        ) : null}
+      </div>
 
       <div className="card">
         <div className="card-head">
@@ -60,10 +408,9 @@ export function SettingsPage() {
           </dl>
         ) : null}
         <p className="muted small">
-          Model routes and runtime bindings are deployment configuration (edit <code>config.yaml</code>; the DSH
-          worker profile and credentials stay under <code>DSH_HOME</code>). This version does not edit provider
-          credentials in the browser and has no account or team settings. Opening the project directory in the OS
-          file manager is not part of this build; the path above is the projects root.
+          Agent runtime credentials and endpoints are editable above and persisted to <code>config.yaml</code>.
+          Server host/port and filesystem paths remain deployment-file settings. The settings page has no account
+          or team settings.
         </p>
       </div>
 
@@ -109,49 +456,6 @@ export function SettingsPage() {
             ))}
           </div>
         )}
-      </div>
-
-      <div className="card">
-        <div className="card-head">
-          <h2>Agent profiles</h2>
-          <span className="muted small">Logical ids referenced by template nodes (ai.agent)</span>
-        </div>
-        {profiles.isLoading ? (
-          <Loading label="Loading profiles…" />
-        ) : (
-          <table className="io-table">
-            <thead>
-              <tr>
-                <th>Profile id</th>
-                <th>Runtime</th>
-                <th>Model route</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(profiles.data ?? []).map((profile) => (
-                <tr key={profile.id}>
-                  <td>
-                    <code>{profile.id}</code>
-                  </td>
-                  <td>
-                    <code>{profile.runtime}</code>
-                  </td>
-                  <td className="small">
-                    {Object.keys(profile.modelRoute).length === 0
-                      ? 'runtime default'
-                      : Object.entries(profile.modelRoute)
-                          .map(([key, value]) => `${key}=${String(value)}`)
-                          .join(' · ')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <p className="muted small">
-          Template and workflow files reference only profile ids. Deployment configuration binds each profile to a
-          runtime and model; the binding is recorded in every attempt manifest so a changed binding stays auditable.
-        </p>
       </div>
 
       <div className="card">

@@ -55,6 +55,17 @@ function renderOutput(
     }
     lines.push('');
   }
+  if (task.reworkDocuments.length > 0) {
+    lines.push('## Rework documents');
+    lines.push('');
+    for (const doc of task.reworkDocuments) {
+      lines.push(`### ${doc.path} (from ${doc.sourceNode}, round ${doc.sourceRound})`);
+      if (doc.description) lines.push(doc.description);
+      lines.push('');
+      lines.push(doc.content);
+      lines.push('');
+    }
+  }
   if (task.openComments.length > 0) {
     lines.push('## Open comments');
     lines.push('');

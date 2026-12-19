@@ -14,7 +14,7 @@ import {
   type ResolvedAgentProfile,
   type RuntimeHealth,
 } from '@brook/agent-runtime';
-import { bundledCodexBinary, resolveExecutable } from './binary.js';
+import { bundledCodexBinary } from './binary.js';
 import type { CodexAgentRuntimeOptions } from './config.js';
 import { buildCodexEnv } from './env.js';
 import { withAskServer } from './mcp/config.js';
@@ -27,15 +27,14 @@ export class CodexAgentRuntime implements AgentRuntime {
   readonly protocolVersion = AGENT_PROTOCOL_VERSION;
   private readonly healthCache = new HealthCache();
 
-  constructor(private readonly options: CodexAgentRuntimeOptions = {}) {}
+  constructor(
+    private readonly options: CodexAgentRuntimeOptions = {},
+    /** Defaults to the Codex CLI bundled with @openai/codex; tests may inject a stub. */
+    private readonly binaryResolver: () => string = bundledCodexBinary,
+  ) {}
 
   private resolveCodexPath(): string {
-    if (this.options.codexPath) {
-      const resolved = resolveExecutable(this.options.codexPath);
-      if (!resolved) throw new Error(`Codex executable not found: ${this.options.codexPath}`);
-      return resolved;
-    }
-    return bundledCodexBinary();
+    return this.binaryResolver();
   }
 
   describe(): AgentRuntimeDescriptor {
@@ -140,9 +139,9 @@ export class CodexAgentRuntime implements AgentRuntime {
       );
     }
 
-    let codexPath: string | undefined;
+    let codexBinary: string | undefined;
     try {
-      codexPath = this.resolveCodexPath();
+      codexBinary = this.resolveCodexPath();
     } catch (error) {
       return {
         status: 'failed',
@@ -179,7 +178,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       : this.options.config;
 
     const codex = new Codex({
-      codexPathOverride: codexPath,
+      codexPathOverride: codexBinary,
       env: buildCodexEnv(this.options, bridgeEnv) as Record<string, string>,
       ...(this.options.baseUrl ? { baseUrl: this.options.baseUrl } : {}),
       ...(this.options.apiKey ? { apiKey: this.options.apiKey } : {}),

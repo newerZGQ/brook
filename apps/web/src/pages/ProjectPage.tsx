@@ -118,6 +118,8 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
       return `Node invalidated${node}`;
     case 'node.reopened':
       return `Node reopened${node}`;
+    case 'node.reworked':
+      return `Node reworked${node}`;
     case 'node.retried':
       return `Node retried${node}`;
     case 'node.gated':
@@ -129,9 +131,9 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
     case 'review.rejected':
       return `Rejected${node}`;
     case 'change_request.created':
-      return `Change request created${node}`;
+      return `Rework requested${node}`;
     case 'change_request.resolved':
-      return `Change request resolved${node}`;
+      return `Rework resolved${node}${event.data?.reason ? ` (${String(event.data.reason)})` : ''}`;
     case 'comment.added':
       return `Comment added${node}`;
     case 'comment.resolved':
@@ -197,7 +199,16 @@ export function ProjectPage() {
       markerEnd: { type: MarkerType.ArrowClosed },
       style: { stroke: '#64748b', strokeWidth: 1.5 },
     }));
+    const openReworkPairs = new Map<string, { source: string; target: string }>();
+    for (const cr of project.data.changeRequests ?? []) {
+      if (cr.status !== 'open') continue;
+      openReworkPairs.set(`${cr.sourceNode}->${cr.targetNode}`, {
+        source: cr.sourceNode,
+        target: cr.targetNode,
+      });
+    }
     for (const [reviewId, targetId] of Object.entries(project.data.workflow.rework)) {
+      if (openReworkPairs.has(`${reviewId}->${targetId}`)) continue;
       edges.push({
         id: `rework:${reviewId}->${targetId}`,
         source: reviewId,
@@ -206,6 +217,19 @@ export function ProjectPage() {
         type: 'smoothstep',
         markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
         style: { stroke: '#d97706', strokeWidth: 1.5, strokeDasharray: '6 4' },
+        labelStyle: { fill: '#b45309', fontSize: 11 },
+        labelBgStyle: { fill: '#fff7ed' },
+      });
+    }
+    for (const pair of openReworkPairs.values()) {
+      edges.push({
+        id: `rework:${pair.source}->${pair.target}`,
+        source: pair.source,
+        target: pair.target,
+        label: 'rework open',
+        type: 'smoothstep',
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
+        style: { stroke: '#d97706', strokeWidth: 2, strokeDasharray: '6 4' },
         labelStyle: { fill: '#b45309', fontSize: 11 },
         labelBgStyle: { fill: '#fff7ed' },
       });
@@ -342,7 +366,9 @@ export function ProjectPage() {
                       <div className="node-list-title">{def.title}</div>
                       <div className="muted small">
                         <code>{def.id}</code> · <PassMethodLabel method={def.pass_method} />
-                        {def.ai ? ` · AI profile ${def.ai.agent}` : ' · no AI worker'}
+                        {def.ai
+                          ? ` · AI ${def.ai.agent}${def.ai.model ? ` / ${def.ai.model}` : ''}`
+                          : ' · no AI worker'}
                         {workflow.rework[def.id] ? ` · rework → ${workflow.rework[def.id]}` : ''}
                       </div>
                       {preview && (

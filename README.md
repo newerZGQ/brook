@@ -25,9 +25,11 @@ pnpm start
 ```
 
 Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
-`./app-data/projects.json`. The generated config binds `product-writer` and `engineering`
-to the built-in fake agent so the whole flow works without a model provider, and also
-provides `dsh-default` / `codex-default` profiles for the built-in SDK adapters.
+`./app-data/projects.json`. The built-in template selects the `fake` agent runtime and
+model directly, so the whole flow works without a model provider. The generated config also
+provides `dsh` and `codex` runtime entries; each node or node card selects its agent runtime
+and model directly. Legacy `agentProfiles` entries remain only as a fallback for older
+project workflow copies.
 
 Useful environment variables:
 
@@ -59,11 +61,24 @@ bash deploy/local/run.sh restart     # stop, rebuild, start again
 bash deploy/local/run.sh stop        # stop (data is preserved)
 bash deploy/local/run.sh test        # run pnpm verify (build + all tests)
 
+# robust restart that discovers the current listener by port
+bash deploy/local/restart.sh         # build first, then stop, start, verify health
+bash deploy/local/restart.sh --no-build
+
 # or through pnpm scripts
 pnpm local start
 pnpm local:stop
 pnpm local:test
+pnpm local:restart
 ```
+
+`deploy/local/restart.sh` is intended for a shell that can see the real server
+process (for example the DSH agent's danger-full-access shell). It finds the listener on
+the configured port instead of trusting a possibly namespace-local PID file, builds
+before stopping the old process, clears stale state files, then starts and health-checks
+the replacement. When the server is started inside a PID-namespace sandbox,
+`run.sh stop/restart` from another namespace cannot signal it; use this script with host
+process visibility or run it from the host shell.
 
 Local runs default to `127.0.0.1:18788` and `./app-data`; override with
 `--port`, `--host`, or `--app-data DIR` (or `BROOK_PORT`, `BROOK_HOST`,
@@ -94,15 +109,35 @@ Review → Technical Design → Technical Review → Final Approval.
 
 The Template Library supports **node card templates**: reusable cards stored under
 `<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, AI
-prompt, default agent profile, retries, timeout, `ask_user_level`, and max rounds. In the template editor,
+prompt, agent runtime, model, retries, timeout, `ask_user_level`, and max rounds. In the template editor,
 click cards from the **Node cards** palette to add configured nodes, then connect them on
 the canvas to assemble a workflow. Directly editing a node can override any card field,
-including the **Agent profile** used by that node (the profile is bound to a concrete
-runtime/model in deployment configuration). Instantiated nodes record the source card id,
-name, and revision; later card edits do not change existing workflows or projects.
+including the **Agent** runtime and **Model** used by that node. Runtime credentials and
+endpoints are configured in Settings. Instantiated nodes record the source card id, name,
+and revision; later card edits do not change existing workflows or projects.
 
 The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
 edited, validated, duplicated, and listed from the **Node cards** page or the API below.
+
+## Rework documents and generic rework
+
+Any node can be a rework origin, and any ancestor node can be its target. In addition to
+the review-node **Request changes** shortcut, every non-entry node shows **Rework from
+upstream…**; the UI lists all ancestors with an impact preview and confirms through an
+impact token tied to the current project revision.
+
+An output can be marked with `rework_carry: true` in a template or node card. When that
+node creates a rework request, each marked output that exists is snapshotted into the
+request (`progress/change-requests/<id>.json`). The target's next AI attempt receives those
+snapshots as read-only `reworkDocuments` in its prompt; they are not declared inputs and do
+not add graph dependencies. The output content is still defined solely by the node's own
+prompt or owner edits. A rework request resolves when its source node passes again, and a
+newer request from the same source supersedes older open requests.
+
+Generic rework resets the target and every already-run descendant (passed, failed, or
+running) into new rounds, gates the descendants, aborts active attempts for those nodes,
+and leaves parallel branches outside the target's downstream set untouched. Not-yet-run
+descendants start normally after their predecessors pass again.
 
 ## Agent questions (v0.5 extension)
 
@@ -133,7 +168,8 @@ is forwarded through environment variables, not written into project files.
 ## Agent adapter architecture
 
 The product core only knows the adapter SPI in `@brook/agent-runtime` and the generic
-`agentRuntimes` / `agentProfiles` configuration:
+`agentRuntimes` configuration; legacy `agentProfiles` entries are still accepted as
+compatibility aliases for old project workflow copies:
 
 ```text
 core (workflow, scheduler, storage)
@@ -191,10 +227,10 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
 - uses no interactive answerer, subagents, Web search, MCP servers, or skills; the only
   owner-question channel is `workflow_ask_user`.
 
-The default config includes `dsh-default` and `codex-default` logical profiles so all
-built-in SDKs are selectable immediately; add or override profiles in
-`<app-data>/config.yaml` as needed. `provider` and `model` are optional for DSH:
-omitted values use the DSH SDK defaults. Minimal example:
+The default config includes `dsh` and `codex` runtime entries so built-in SDKs are
+selectable immediately; runtime credentials and endpoints are edited in the Settings page or
+`<app-data>/config.yaml`. Nodes and node cards select the agent runtime and model directly.
+`provider` and `model` are optional: omitted values use the SDK defaults. Minimal example:
 
 ```yaml
 agentRuntimes:
@@ -209,15 +245,16 @@ agentRuntimes:
       # Optional: explicit DSH Node CLI entry. When omitted, the SDK resolves its
       # same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
-agentProfiles:
-  dsh-default:
-    runtime: dsh
-    options: {}
-  product-writer:
-    runtime: dsh
-    options:
-      provider: "deepseek-official"
-      model: "deepseek-flash"
+```
+
+A node or node card configures the agent/model directly, for example:
+
+```yaml
+ai:
+  agent: dsh
+  provider: "deepseek-official"
+  model: "deepseek-flash"
+  prompt: "..."
 ```
 
 The DSH adapter launches one DSH runtime process per attempt through the SDK with the
@@ -235,10 +272,10 @@ stdin EOF, SIGTERM, and SIGKILL ladders) and the core has already revoked the to
 The legacy `executable` option is still accepted when it points at the DSH Node CLI
 entry; `dshBin` is the direct, preferred option.
 
-When `provider` / `model` are omitted, the DSH SDK applies its own default route
+When node/card `provider` / `model` are omitted, the DSH SDK applies its own default route
 (`deepseek-official` / `deepseek-v4-flash` in DSH 0.3.x). Explicit ids must come from the
-installed DSH DeepSeek adapter catalog; adjust the profile binding if your deployment
-exposes a different model route.
+installed DSH DeepSeek adapter catalog; adjust the node or node card configuration if your
+deployment exposes a different model route.
 
 ## Codex SDK worker setup
 
@@ -256,24 +293,28 @@ agentRuntimes:
   codex:
     adapter: "builtin:codex"
     options:
-      # Optional explicit Codex CLI path; by default the SDK resolves the
-      # @openai/codex binary from its optional platform package.
-      # codexPath: "/usr/local/bin/codex"
       sandboxMode: "workspace-write"
-agentProfiles:
-  codex-writer:
-    runtime: codex
-    options:
-      model: "gpt-5-codex"
-      reasoningEffort: "high"
+```
+
+A node or node card configures Codex directly:
+
+```yaml
+ai:
+  agent: codex
+  model: "gpt-5-codex"
+  reasoningEffort: "high"
+  prompt: "..."
 ```
 
 Credentials stay in the deployment layer: the adapter passes a filtered environment
 (including `CODEX_HOME`, `CODEX_API_KEY`/`OPENAI_API_KEY`, and `OPENAI_BASE_URL` when
-set) and never copies credentials into project files. Use `deploy/config.codex.example.yaml`
-as a starting point. A template node selects an agent by logical profile id, so one
-workflow can mix DSH-backed and Codex-backed nodes (for example a Codex node for
-implementation and a DSH node for specification drafts).
+set) and never copies credentials into project files. The Settings page can also store a
+Codex API key/base URL in `config.yaml`; stored secrets are never returned by the API. Use
+`deploy/config.codex.example.yaml` as a starting point. Each node or node card selects its
+agent runtime directly, so one workflow can mix DSH-backed and Codex-backed nodes (for
+example a Codex node for implementation and a DSH node for specification drafts). Existing
+projects whose workflow copies still contain legacy profile ids continue to resolve through
+`agentProfiles` when no runtime with that id exists.
 
 ## Architecture
 
@@ -309,6 +350,10 @@ Core rules implemented:
   `round_pending` and starts its own next round when content arrives.
 - `Reopen` cascades through all passed downstream nodes and confirms an impact token tied
   to the project revision (stale confirmation returns 409).
+- Generic rework can start from any node to any ancestor, resets passed, failed, and
+  running descendants, and carries snapshots of outputs marked `rework_carry` into the
+  target attempt's prompt. It uses the same impact-token confirmation and leaves parallel
+  branches untouched.
 - `Reject` fails the node with reason `rejected` and does not advance downstream nodes.
 - `Retry` is an explicit owner override that starts a new round and bypasses `max_rounds`;
   automatic round starts enforce the configured cap.
@@ -367,12 +412,14 @@ Main endpoints (all JSON except SSE):
 - Templates: `GET/POST /api/templates`, `GET/PUT /api/templates/:id`,
   `POST /api/templates/:id/duplicate`, `POST /api/templates/validate`
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
+- Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
+  secrets are write-only and updated values apply to future attempts without restart
 - Projects: `GET/POST /api/projects`, `GET /api/projects/:id`,
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`
 - Nodes: `GET /api/projects/:id/nodes/:nodeId`, plus `submit`, `approve`,
-  `request-changes`, `reject`, `retry`, `reopen-impact`, `reopen`, `stop-agent`,
-  `comments`, and
+  `request-changes`, `reject`, `retry`, `reopen-impact`, `reopen`, `rework-impact`,
+  `rework`, `stop-agent`, `comments`, and
   `POST /api/projects/:id/nodes/:nodeId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
@@ -394,21 +441,22 @@ pnpm verify     # build + tests
 
 Implemented test layers:
 
-- `packages/core/test/state-machine.test.ts` — 9 workflow state-machine tests: start,
+- `packages/core/test/state-machine.test.ts` — 11 workflow state-machine tests: start,
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
-  cascade, max rounds, Retry override, not_run gating.
-- `packages/core/test/node-cards.test.ts` — 4 node card tests: validation (including the
-  question level), built-in cards, revisioned updates, and duplication.
-- `packages/agent-adapter-kit/test/kit.test.ts` — 2 shared adapter-kit tests for prompt
-  sections, environment filtering, and health caching.
-- `apps/server/test/integration.test.ts` — 15 service/API integration tests with the fake
+  cascade, generic rework reset, max rounds, Retry override, not_run gating.
+- `packages/core/test/node-cards.test.ts` — 5 node card tests: validation (including the
+  question level and rework_carry), built-in cards, revisioned updates, and duplication.
+- `packages/agent-adapter-kit/test/kit.test.ts` — 3 shared adapter-kit tests for prompt
+  sections (including rework documents), environment filtering, and health caching.
+- `apps/server/test/integration.test.ts` — 18 service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
   AI drafting edit lock, direct input upload, same-origin host-mapping access, template
-  validation/optimistic concurrency, node-card CRUD plus assembly into a workflow, and
-  agent questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop
-  agent, retry context, service-restart recovery), plus the adapter catalog and default
-  SDK profile/runtime health.
+  validation/optimistic concurrency, node-card CRUD plus assembly into a workflow, agent
+  questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop agent,
+  retry context, service-restart recovery), generic rework carrying marked documents to
+  any ancestor, agent settings redaction/update/hot-reload, plus the adapter catalog and
+  default SDK profile/runtime health.
 - `packages/adapters/dsh/test/adapter.test.ts` — 6 DSH SDK adapter tests with a stub DSH
   Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
@@ -449,5 +497,5 @@ no multi-user permissions, no realtime collaboration, no artifact versions/diff/
 no Run layer, no Office/PDF generation, and no external notifications. Node card and
 workflow template libraries are local to the application data directory. It binds to
 `127.0.0.1` by default and must not be exposed to untrusted networks. The long-term
-multi-user direction remains future work; the project/node/profile ids and the Agent
-Runtime SPI are kept ready for it.
+multi-user direction remains future work; the project/node ids and the Agent Runtime SPI
+are kept ready for it.

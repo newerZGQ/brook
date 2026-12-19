@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type {
+  AiSpec,
   AppConfig,
   Comment,
   CreateProjectInput,
@@ -10,6 +11,7 @@ import type {
   ProjectMeta,
   ProjectStatus,
   ReopenImpact,
+  ReworkImpact,
   SseEvent,
   NodeCardSummary,
   NodeCardTemplate,
@@ -19,6 +21,7 @@ import type {
 } from '@brook/contracts';
 import { WorkerToolError } from '@brook/agent-runtime';
 import type {
+  AgentRuntime,
   AgentRuntimeRegistry,
   ResolvedAgentProfile,
 } from '@brook/agent-runtime';
@@ -39,6 +42,7 @@ import {
 import { TemplateLibrary } from './template-library.js';
 import { NodeCardLibrary } from './node-card-library.js';
 import { analyzeGraph, validateTemplate } from './template.js';
+import { saveAgentSettings } from './config.js';
 import { workflowFromTemplate } from './template.js';
 import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
 import { AttemptRegistry } from './attempt-registry.js';
@@ -53,6 +57,11 @@ export interface ProductServiceOptions {
   emitSse: (event: SseEvent) => void;
   /** Base URL of the Worker Tool API, reachable by out-of-process adapters. */
   toolApiBase: string;
+  /** Build a fresh runtime instance after agent settings change. */
+  createRuntime?: (
+    adapter: string,
+    options: Record<string, unknown>,
+  ) => Promise<AgentRuntime | undefined>;
   log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
@@ -156,10 +165,12 @@ export class ProductService {
     this.registryFile = path.join(options.appDataDir, 'projects.json');
     this.templates = new TemplateLibrary({
       dir: options.config.paths.templates ?? path.join(options.appDataDir, 'templates'),
+      runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
     this.nodeCards = new NodeCardLibrary({
       dir: options.config.paths.nodeCards ?? path.join(options.appDataDir, 'node-cards'),
+      runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
     this.scheduler = new AttemptScheduler({
@@ -213,22 +224,47 @@ export class ProductService {
     await atomicWrite(this.registryFile, toJson(this.registry));
   }
 
-  private resolveProfile(profileId: string): ResolvedAgentProfile {
-    const profile = this.options.config.agentProfiles[profileId];
+  private resolveAgent(ai: AiSpec): ResolvedAgentProfile {
+    // New definitions select an agent runtime directly and carry model options
+    // on the node/card itself. A runtime id wins over a same-named legacy profile.
+    const directRuntime = this.options.runtimes.get(ai.agent);
+    if (directRuntime) {
+      const options: Record<string, unknown> = {};
+      if (ai.model) options.model = ai.model;
+      if (ai.provider) options.provider = ai.provider;
+      if (ai.reasoningEffort) options.reasoningEffort = ai.reasoningEffort;
+      if (ai.maxTokens !== undefined) options.maxTokens = ai.maxTokens;
+      return {
+        id: ai.model ? `${ai.agent}:${ai.model}` : ai.agent,
+        runtimeId: ai.agent,
+        options,
+        adapterVersion: directRuntime.adapterVersion,
+      };
+    }
+    // Backward compatibility for project workflow copies and old templates that
+    // still reference a logical agent profile id.
+    const profile = this.options.config.agentProfiles[ai.agent];
     if (!profile) {
-      throw runtimeUnavailable(`agent profile not found: ${profileId}`, { profileId });
+      throw runtimeUnavailable(`agent runtime or legacy profile not found: ${ai.agent}`, {
+        agentId: ai.agent,
+      });
     }
     const runtime = this.options.runtimes.get(profile.runtime);
     if (!runtime) {
       throw runtimeUnavailable(`agent runtime is not registered: ${profile.runtime}`, {
-        profileId,
+        agentId: ai.agent,
         runtimeId: profile.runtime,
       });
     }
+    const options: Record<string, unknown> = { ...profile.options };
+    if (ai.model) options.model = ai.model;
+    if (ai.provider) options.provider = ai.provider;
+    if (ai.reasoningEffort) options.reasoningEffort = ai.reasoningEffort;
+    if (ai.maxTokens !== undefined) options.maxTokens = ai.maxTokens;
     return {
-      id: profileId,
+      id: `${profile.runtime}${ai.model ? `:${ai.model}` : ''}`,
       runtimeId: profile.runtime,
-      options: profile.options,
+      options,
       adapterVersion: runtime.adapterVersion,
     };
   }
@@ -240,7 +276,7 @@ export class ProductService {
       dir,
       scheduler: this.scheduler,
       attempts: this.attempts,
-      resolveProfile: (profileId) => this.resolveProfile(profileId),
+      resolveAgent: (ai) => this.resolveAgent(ai),
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -286,7 +322,10 @@ export class ProductService {
   }
 
   validateTemplate(input: unknown): TemplateValidationResult {
-    return validateTemplate(input, { profileIds: Object.keys(this.options.config.agentProfiles) }).result;
+    return validateTemplate(input, {
+      runtimeIds: Object.keys(this.options.config.agentRuntimes),
+      profileIds: Object.keys(this.options.config.agentProfiles),
+    }).result;
   }
 
   async createTemplate(input: unknown): Promise<WorkflowTemplate> {
@@ -358,6 +397,7 @@ export class ProductService {
     if (!name) throw new AppError('bad_request', 'project name must not be empty', undefined, 400);
     const template = await this.templates.get(input.templateId);
     const validation = validateTemplate(template, {
+      runtimeIds: Object.keys(this.options.config.agentRuntimes),
       profileIds: Object.keys(this.options.config.agentProfiles),
     });
     if (!validation.result.valid) {
@@ -565,20 +605,20 @@ export class ProductService {
     return out;
   }
 
-  async checkProfileHealth(profileId: string): Promise<void> {
-    const profile = this.resolveProfile(profileId);
-    const runtime = this.options.runtimes.get(profile.runtimeId);
+  async checkAgentHealth(ai: AiSpec): Promise<void> {
+    const agent = this.resolveAgent(ai);
+    const runtime = this.options.runtimes.get(agent.runtimeId);
     if (!runtime) {
-      throw runtimeUnavailable(`agent runtime is not registered: ${profile.runtimeId}`);
+      throw runtimeUnavailable(`agent runtime is not registered: ${agent.runtimeId}`);
     }
-    const health = await runtime.health(profile).catch((err) => ({
+    const health = await runtime.health(agent).catch((err) => ({
       ok: false,
       details: String((err as Error).message ?? err),
     }));
     if (!health.ok) {
-      throw runtimeUnavailable(`agent profile "${profileId}" is not healthy`, {
-        profileId,
-        runtimeId: profile.runtimeId,
+      throw runtimeUnavailable(`agent "${agent.runtimeId}" is not healthy`, {
+        agentId: ai.agent,
+        runtimeId: agent.runtimeId,
         details: health.details,
       });
     }
@@ -588,13 +628,14 @@ export class ProductService {
     snapshot: ProjectSnapshot,
     nodeIds: string[],
   ): Promise<void> {
-    const profileIds = new Set<string>();
+    const agents = new Map<string, AiSpec>();
     for (const nodeId of nodeIds) {
       const def = snapshot.workflow.nodes.find((n) => n.id === nodeId);
-      if (def?.ai) profileIds.add(def.ai.agent);
+      if (!def?.ai) continue;
+      agents.set(JSON.stringify(def.ai), def.ai);
     }
-    for (const profileId of profileIds) {
-      await this.checkProfileHealth(profileId);
+    for (const ai of agents.values()) {
+      await this.checkAgentHealth(ai);
     }
   }
 
@@ -709,6 +750,35 @@ export class ProductService {
     return this.getActorOrThrow(projectId).reopenImpact(nodeId);
   }
 
+  async reworkImpact(projectId: string, nodeId: string): Promise<ReworkImpact> {
+    return this.getActorOrThrow(projectId).reworkImpact(nodeId);
+  }
+
+  async reworkNode(
+    projectId: string,
+    originNodeId: string,
+    expectedRevision: number,
+    targetNodeId: string,
+    impactToken: string,
+    comment?: string,
+  ): Promise<ProjectSnapshot> {
+    const snapshot = this.getProjectSnapshot(projectId);
+    if (!snapshot.corrupt) {
+      const graph = this.workflowGraph(snapshot);
+      if (graph) {
+        const ids = new Set<string>();
+        for (const id of graph.downstream.get(targetNodeId) ?? [targetNodeId]) {
+          const node = snapshot.nodes[id];
+          if (node && node.status !== 'not_run') ids.add(id);
+        }
+        await this.preflightProfilesForNodes(snapshot, [...ids]);
+      }
+    }
+    const actor = this.getActorOrThrow(projectId);
+    await actor.rework(originNodeId, targetNodeId, expectedRevision, impactToken, comment);
+    return actor.getSnapshot();
+  }
+
   async reopenNode(
     projectId: string,
     nodeId: string,
@@ -780,6 +850,40 @@ export class ProductService {
 
   getAttemptRegistry(): AttemptRegistry {
     return this.attempts;
+  }
+
+  /**
+   * Save agent runtime/profile configuration and swap runtime instances for
+   * future attempts. Already-running attempts keep the runtime object they
+   * started with.
+   */
+  async applyAgentSettings(
+    agentRuntimes: AppConfig['agentRuntimes'],
+    agentProfiles: AppConfig['agentProfiles'],
+  ): Promise<void> {
+    const replacements: Array<[string, AgentRuntime]> = [];
+    if (this.options.createRuntime) {
+      for (const [id, cfg] of Object.entries(agentRuntimes)) {
+        const runtime = await this.options.createRuntime(cfg.adapter, cfg.options);
+        if (!runtime) {
+          this.options.log?.('unsupported agent adapter during settings reload', {
+            runtime: id,
+            adapter: cfg.adapter,
+          });
+          continue;
+        }
+        replacements.push([id, runtime]);
+      }
+    }
+    await saveAgentSettings(this.appDataDir, agentRuntimes, agentProfiles);
+    this.options.config.agentRuntimes = agentRuntimes;
+    this.options.config.agentProfiles = agentProfiles;
+    for (const [id, runtime] of replacements) {
+      this.options.runtimes.set(id, runtime);
+    }
+    for (const id of this.options.runtimes.ids()) {
+      if (!(id in agentRuntimes)) this.options.runtimes.remove(id);
+    }
   }
 
   getConfig(): AppConfig {

@@ -49,6 +49,17 @@ export class AgentRuntimeRegistry {
     this.runtimes.set(id, runtime);
   }
 
+  /** Replace an existing runtime or add a new one (used by hot config reload). */
+  set(id: string, runtime: AgentRuntime): void {
+    this.runtimes.set(id, runtime);
+  }
+
+  remove(id: string): AgentRuntime | undefined {
+    const runtime = this.runtimes.get(id);
+    this.runtimes.delete(id);
+    return runtime;
+  }
+
   get(id: string): AgentRuntime | undefined {
     return this.runtimes.get(id);
   }

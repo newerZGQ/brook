@@ -78,7 +78,7 @@ export function NodeCardsPage() {
     <div>
       <PageHeader
         title="Node Card Library"
-        subtitle="Reusable node cards for assembling workflow templates. Add a card to a workflow to create a node; each node can then choose which agent profile it uses."
+        subtitle="Reusable node cards for assembling workflow templates. Add a card to a workflow to create a node; each node can then choose which agent runtime and model it uses."
         actions={
           <button
             type="button"
@@ -95,7 +95,7 @@ export function NodeCardsPage() {
         }
       />
       <InfoBanner>
-        A node card stores a node&apos;s pass method, declared inputs/outputs, AI prompt, default agent profile,
+        A node card stores a node&apos;s pass method, declared inputs/outputs, AI prompt, default agent and model,
         limits, and retries. Cards are local to the application. Editing a card does not change workflows that
         already instantiated it.
       </InfoBanner>
@@ -118,9 +118,9 @@ export function NodeCardsPage() {
                   <div className="muted small">
                     <code>{card.id}</code> · revision {card.revision} · {passMethodLabels[card.pass_method] ?? card.pass_method}
                     {card.hasAi
-                      ? ` · agent ${card.defaultAgent ?? '—'} · questions ${
-                          askUserLevelLabels[card.ai?.ask_user_level ?? 'off']
-                        }`
+                      ? ` · agent ${card.ai?.agent ?? card.defaultAgent ?? '—'}${
+                          card.ai?.model ? ` / ${card.ai.model}` : ''
+                        } · questions ${askUserLevelLabels[card.ai?.ask_user_level ?? 'off']}`
                       : ' · no AI worker'}
                   </div>
                 </div>
@@ -186,7 +186,7 @@ export function NodeCardsPage() {
           </Field>
           <p className="muted small">
             The new card starts as an owner-submit node. Configure the pass method, inputs/outputs, AI worker, and
-            default agent profile in the editor.
+            default agent/model in the editor.
           </p>
         </Modal>
       )}

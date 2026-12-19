@@ -30,7 +30,7 @@ describe('node card templates', () => {
     );
     const aiCard = cards.find((card) => card.id === 'ai-draft');
     expect(aiCard?.hasAi).toBe(true);
-    expect(aiCard?.defaultAgent).toBe('default');
+    expect(aiCard?.defaultAgent).toBe('fake');
     expect(aiCard?.ai?.ask_user_level).toBe('medium');
     expect(aiCard?.outputs.length).toBeGreaterThan(0);
   });
@@ -90,7 +90,35 @@ describe('node card templates', () => {
       { profileIds: ['default'] },
     );
     expect(unknownAgent.result.valid).toBe(true);
-    expect(unknownAgent.result.warnings.map((issue) => issue.code)).toContain('unknown_agent_profile');
+    expect(unknownAgent.result.warnings.map((issue) => issue.code)).toContain('unknown_agent');
+  });
+
+  it('allows rework_carry only on outputs', () => {
+    const base = {
+      schema: 'node-card/v1',
+      id: 'rework-card',
+      name: 'Rework Card',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [
+        { path: 'artifacts/draft.md', required: true },
+        { path: 'artifacts/review.md', required: true, rework_carry: true },
+      ],
+      ai: { agent: 'default', prompt: 'Draft and review.' },
+    } as const;
+    const valid = validateNodeCard(base, { profileIds: ['default'] });
+    expect(valid.result.valid).toBe(true);
+    expect(valid.card?.outputs[1]?.rework_carry).toBe(true);
+
+    const invalid = validateNodeCard(
+      {
+        ...base,
+        inputs: [{ path: 'artifacts/input.md', required: true, rework_carry: true }],
+      },
+      { profileIds: ['default'] },
+    );
+    expect(invalid.result.valid).toBe(false);
+    expect(invalid.result.errors.map((issue) => issue.code)).toContain('rework_carry_on_input');
   });
 
   it('creates, updates with revision checks, and duplicates cards', async () => {

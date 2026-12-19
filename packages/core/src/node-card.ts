@@ -8,6 +8,8 @@ import {
 import { checkIoPath } from './template.js';
 
 export interface ValidateNodeCardOptions {
+  runtimeIds?: string[];
+  /** Legacy logical agent profile ids. */
   profileIds?: string[];
 }
 
@@ -63,6 +65,14 @@ export function validateNodeCard(
         severity: 'error',
       });
     }
+    if (io.rework_carry) {
+      errors.push({
+        code: 'rework_carry_on_input',
+        message: `card "${card.id}" input "${io.path}" cannot be marked rework_carry; only outputs can be carried on rework`,
+        path: `inputs.${i}.rework_carry`,
+        severity: 'error',
+      });
+    }
   }
 
   if (card.ai) {
@@ -90,10 +100,14 @@ export function validateNodeCard(
         severity: 'error',
       });
     }
-    if (options.profileIds && !options.profileIds.includes(card.ai.agent)) {
+    const knownAgents = new Set([
+      ...(options.runtimeIds ?? []),
+      ...(options.profileIds ?? []),
+    ]);
+    if (knownAgents.size > 0 && !knownAgents.has(card.ai.agent)) {
       warnings.push({
-        code: 'unknown_agent_profile',
-        message: `card "${card.id}" references unknown agent profile "${card.ai.agent}"`,
+        code: 'unknown_agent',
+        message: `card "${card.id}" references unknown agent runtime "${card.ai.agent}"`,
         path: 'ai.agent',
         severity: 'warning',
       });

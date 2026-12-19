@@ -31,14 +31,19 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     });
   const config = options.config ?? (await loadAppConfig(options.appDataDir));
   const runtimes = new AgentRuntimeRegistry();
+  const createRuntime = async (adapterId: string, runtimeOptions: Record<string, unknown>) => {
+    const adapter = await agentAdapterCatalog.load(adapterId);
+    if (!adapter) return undefined;
+    return adapter.createRuntime(runtimeOptions);
+  };
   for (const [id, cfg] of Object.entries(config.agentRuntimes)) {
     try {
-      const adapter = await agentAdapterCatalog.load(cfg.adapter);
-      if (!adapter) {
+      const runtime = await createRuntime(cfg.adapter, cfg.options);
+      if (!runtime) {
         log('unsupported agent adapter, skipping runtime', { runtime: id, adapter: cfg.adapter });
         continue;
       }
-      runtimes.register(id, adapter.createRuntime(cfg.options));
+      runtimes.register(id, runtime);
     } catch (err) {
       log('failed to register agent runtime', {
         runtime: id,
@@ -54,6 +59,7 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     runtimes,
     emitSse: (event) => hub.broadcast(event),
     toolApiBase: options.toolApiBase,
+    createRuntime,
     log,
   });
   await service.initialize({ deferScheduling: options.deferScheduling });

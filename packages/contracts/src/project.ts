@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { failureReasonSchema, nodeStatusSchema } from './node.js';
 import { templateRefSchema } from './template.js';
 
 export const ownerSchema = z.object({
@@ -35,6 +36,61 @@ export const commentSchema = z.object({
 });
 export type Comment = z.infer<typeof commentSchema>;
 
+export const reworkDocumentSchema = z.object({
+  path: z.string().min(1),
+  description: z.string().optional(),
+  required: z.boolean().default(false),
+  round: z.number().int().nonnegative(),
+  sha256: z.string(),
+  bytes: z.number().int().nonnegative(),
+  /** Immutable snapshot of the marked output document at request creation. */
+  content: z.string(),
+});
+export type ReworkDocument = z.infer<typeof reworkDocumentSchema>;
+
+export const reworkDocumentPreviewSchema = z.object({
+  path: z.string().min(1),
+  description: z.string().optional(),
+  required: z.boolean().default(false),
+  exists: z.boolean(),
+  bytes: z.number().int().nonnegative().optional(),
+  sha256: z.string().optional(),
+});
+export type ReworkDocumentPreview = z.infer<typeof reworkDocumentPreviewSchema>;
+
+export const reworkNodePlanSchema = z.object({
+  nodeId: z.string().min(1),
+  nodeTitle: z.string().min(1),
+  currentStatus: nodeStatusSchema,
+  currentRound: z.number().int().nonnegative(),
+  nextRound: z.number().int().positive(),
+  willExceedMaxRounds: z.boolean(),
+  isOrigin: z.boolean(),
+  isTarget: z.boolean(),
+});
+export type ReworkNodePlan = z.infer<typeof reworkNodePlanSchema>;
+
+export const reworkCandidateSchema = z.object({
+  targetNodeId: z.string().min(1),
+  targetNodeTitle: z.string().min(1),
+  targetStatus: nodeStatusSchema,
+  targetRound: z.number().int().nonnegative(),
+  affected: z.array(reworkNodePlanSchema),
+  impactToken: z.string(),
+});
+export type ReworkCandidate = z.infer<typeof reworkCandidateSchema>;
+
+export const reworkImpactSchema = z.object({
+  originNodeId: z.string().min(1),
+  originNodeTitle: z.string().min(1),
+  originStatus: nodeStatusSchema,
+  originRound: z.number().int().nonnegative(),
+  defaultTargetNodeId: z.string().nullable(),
+  documents: z.array(reworkDocumentPreviewSchema),
+  candidates: z.array(reworkCandidateSchema),
+});
+export type ReworkImpact = z.infer<typeof reworkImpactSchema>;
+
 export const changeRequestSchema = z.object({
   id: z.string(),
   sourceNode: z.string(),
@@ -42,7 +98,10 @@ export const changeRequestSchema = z.object({
   sourceRound: z.number().int().nonnegative(),
   comment: z.string(),
   createdAt: z.string(),
-  status: z.enum(['open', 'resolved']),
+  trigger: z.enum(['review_changes', 'manual', 'content_failure']).default('review_changes'),
+  documents: z.array(reworkDocumentSchema).default([]),
+  sourceFailureReason: failureReasonSchema.nullable().default(null),
+  status: z.enum(['open', 'resolved', 'superseded']),
   resolvedAt: z.string().nullable().default(null),
 });
 export type ChangeRequest = z.infer<typeof changeRequestSchema>;

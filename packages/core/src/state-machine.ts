@@ -5,6 +5,7 @@ import type {
   NodePhase,
   NodeState,
   ReopenedNodePlan,
+  ReworkNodePlan,
   WaitingReason,
   WorkflowDefinition,
 } from '@brook/contracts';
@@ -38,6 +39,7 @@ export type RoundReason =
   | 'upstream'
   | 'review_rework'
   | 'reopen'
+  | 'rework'
   | 'invalidation'
   | 'retry';
 
@@ -298,6 +300,79 @@ export function applyRequestChanges(
     review.round,
   );
   return invalidateFrom(ctx, targetNodeId, reviewNodeId, 'review_rework');
+}
+
+
+/**
+ * Plan the nodes that a rework from `originId` back to `targetId` would reset.
+ * Only nodes that already have run state are included; not_run descendants
+ * start normally when their predecessors pass again.
+ */
+export function computeReworkImpact(
+  ctx: EngineContext,
+  originId: string,
+  targetId: string,
+): ReworkNodePlan[] {
+  if (!ctx.nodes.has(originId)) throw new Error(`origin node not found: ${originId}`);
+  if (!ctx.nodes.has(targetId)) throw new Error(`target node not found: ${targetId}`);
+  const reachable = ctx.graph.downstream.get(targetId) ?? [targetId];
+  const plans: ReworkNodePlan[] = [];
+  for (const id of reachable) {
+    const node = ctx.nodes.get(id);
+    if (!node || node.status === 'not_run') continue;
+    const def = nodeDef(ctx, id);
+    const nextRound = node.round + 1;
+    plans.push({
+      nodeId: id,
+      nodeTitle: def.title,
+      currentStatus: node.status,
+      currentRound: node.round,
+      nextRound,
+      willExceedMaxRounds: nextRound > maxRoundsOf(ctx, def),
+      isOrigin: id === originId,
+      isTarget: id === targetId,
+    });
+  }
+  return plans;
+}
+
+/**
+ * Apply a generic rework: target starts a new round immediately, while every
+ * already-run descendant is reset and gated until its predecessors pass again.
+ * Node-type restrictions intentionally do not apply here; any node may be the
+ * origin or the target as long as the target is an ancestor of the origin.
+ */
+export function applyRework(
+  ctx: EngineContext,
+  originId: string,
+  targetId: string,
+): string[] {
+  const plans = computeReworkImpact(ctx, originId, targetId);
+  const affected: string[] = [];
+  for (const plan of plans) {
+    const node = ctx.nodes.get(plan.nodeId);
+    if (!node || node.status === 'not_run') continue;
+    if (!beginNewRound(ctx, node, { reason: 'rework' })) {
+      continue;
+    }
+    affected.push(plan.nodeId);
+    if (plan.nodeId === targetId) {
+      activateNode(ctx, node);
+    } else {
+      setNodePhase(ctx, node, 'changes_requested', 'upstream_rework');
+    }
+    ctx.emit(
+      'node.reworked',
+      node.node_id,
+      {
+        originNodeId: originId,
+        targetNodeId: targetId,
+        role: plan.nodeId === targetId ? 'target' : 'downstream',
+      },
+      node.round,
+    );
+  }
+  return affected;
 }
 
 export function computeReopenImpact(

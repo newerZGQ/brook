@@ -55,6 +55,7 @@ export interface IoAvailability {
   required: boolean;
   kind: 'file' | 'directory';
   description?: string;
+  reworkCarry?: boolean;
   exists: boolean;
   nonEmpty: boolean;
 }
@@ -72,6 +73,7 @@ export interface AttemptSummary {
   failureMessage?: string;
   sessionRef?: string;
   summary?: string;
+  modelRoute?: Record<string, unknown>;
 }
 
 export interface NodeDetail {
@@ -91,6 +93,8 @@ export interface NodeDetail {
   ai: {
     configured: boolean;
     profileId: string | null;
+    agentId: string | null;
+    model: string | null;
     maxAttempts: number;
     askUserLevel: AskUserLevel;
     questionLimit: number;

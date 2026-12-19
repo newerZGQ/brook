@@ -64,10 +64,12 @@ acceptance criterion is covered, and the remaining verification limits.
 
 ## Notable implementation choices
 
-- **Agent profile binding** lives in `<app-data>/config.yaml`; projects/templates store only
-  logical profile ids. Attempt manifests record runtime id, profile id, adapter version,
-  and a whitelisted model route (no credentials). Existing projects pick up a changed
-  deployment binding on their next attempt.
+- **Agent selection** is stored on each node or node card: an agent runtime id plus model
+  (and optional provider/reasoning/maxTokens). Runtime credentials and endpoints live in
+  `<app-data>/config.yaml` and are editable in Settings. Legacy logical profile ids are
+  still resolved through `agentProfiles` for older project workflow copies. Attempt
+  manifests record runtime id, adapter version, and a whitelisted model route (no
+  credentials).
 - **Per-project AI serialization**: the scheduler runs at most one attempt per project,
   independent of the global `ai.concurrency` cap.
 - **Worker Tool API** accepts both canonical operation names and the `workflow_*` alias
@@ -76,9 +78,12 @@ acceptance criterion is covered, and the remaining verification limits.
 - **Request changes / Reopen gating** follows the tech design D8 invalidation algorithm:
   passed reachable nodes are invalidated, gated, and resume in topological dependency
   order. Review nodes waiting on new content use `round_pending`.
-- **Settings** is read-only introspection of deployment configuration, runtimes, profiles,
-  health, and paths. Editing model/profile bindings is done in `<app-data>/config.yaml`
-  (deployment layer) rather than in the browser; provider credentials are never exposed.
+- **Settings** shows deployment configuration, runtimes, profiles, health, and paths, and
+  provides a settings-page editor for Codex/DSH runtime credentials, base URLs, DSH home
+  paths, and logical profile provider/model options. Updates are persisted to
+  `<app-data>/config.yaml` and apply to future attempts without restart; still-running
+  attempts keep the runtime object they started with. Stored secrets are write-only and
+  never returned by the API. Other runtime options remain deployment-file settings.
 - **File upload** is JSON/base64 through the files API (within the 32 MB body limit).
   Binary inputs and downloads are supported, but multipart streaming upload was not
   implemented.

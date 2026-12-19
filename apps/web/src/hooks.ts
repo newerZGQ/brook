@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  AgentSettings,
   NodeCardTemplate,
   ProjectEvent,
   ReopenImpact,
@@ -121,6 +122,13 @@ export function useProfiles() {
   return useQuery({
     queryKey: ['profiles'],
     queryFn: async () => (await api<{ profiles: ProfileInfo[] }>('/api/agent-profiles')).profiles,
+  });
+}
+
+export function useAgentSettings() {
+  return useQuery({
+    queryKey: ['agent-settings'],
+    queryFn: () => api<AgentSettings>('/api/agent-settings'),
   });
 }
 

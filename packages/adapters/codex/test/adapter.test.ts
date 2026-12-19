@@ -74,15 +74,17 @@ async function setup(extraEnv: Record<string, string> = {}) {
   const workspaceDir = path.join(dir, 'workspace');
   await mkdir(workspaceDir, { recursive: true });
   const captureFile = path.join(dir, 'capture.json');
-  const runtime = new CodexAgentRuntime({
-    codexPath,
-    env: {
-      TEST_OUTPUT_PATH: 'artifacts/draft.md',
-      TEST_OUTPUT_CONTENT: '# Draft\nCodex SDK output.\n',
-      TEST_CAPTURE_FILE: captureFile,
-      ...extraEnv,
+  const runtime = new CodexAgentRuntime(
+    {
+      env: {
+        TEST_OUTPUT_PATH: 'artifacts/draft.md',
+        TEST_OUTPUT_CONTENT: '# Draft\nCodex SDK output.\n',
+        TEST_CAPTURE_FILE: captureFile,
+        ...extraEnv,
+      },
     },
-  });
+    () => codexPath,
+  );
   const request: AttemptRequest = {
     attemptId: 'att_codex_1',
     projectId: 'prj_test',
@@ -105,6 +107,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
       prompt: 'Draft the PRD from the notes.',
       inputs: [{ path: 'inputs/notes.md', required: true }],
       outputs: [{ path: 'artifacts/draft.md', required: true }],
+      reworkDocuments: [],
       openChangeRequests: [],
       openComments: [],
       askUserLevel: 'off',

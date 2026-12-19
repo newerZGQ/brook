@@ -12,6 +12,8 @@ import {
 import path from 'node:path';
 
 export interface ValidateTemplateOptions {
+  runtimeIds?: string[];
+  /** Legacy logical agent profile ids. */
   profileIds?: string[];
 }
 
@@ -50,6 +52,12 @@ export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinitio
       ? {
           ai: {
             agent: node.ai.agent,
+            ...(node.ai.model ? { model: node.ai.model } : {}),
+            ...(node.ai.provider ? { provider: node.ai.provider } : {}),
+            ...(node.ai.reasoningEffort
+              ? { reasoningEffort: node.ai.reasoningEffort }
+              : {}),
+            ...(node.ai.maxTokens ? { maxTokens: node.ai.maxTokens } : {}),
             prompt: node.ai.prompt,
             retries: node.ai.retries ?? defaults.ai_retries,
             timeout_seconds: node.ai.timeout_seconds ?? defaults.ai_timeout_seconds,
@@ -315,6 +323,14 @@ export function validateTemplate(
         });
         continue;
       }
+      if (io.rework_carry) {
+        errors.push({
+          code: 'rework_carry_on_input',
+          message: `node "${node.id}" input "${io.path}" cannot be marked rework_carry; only outputs can be carried on rework`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
       if (io.path.startsWith('artifacts/')) {
         const ancestors = graph?.ancestors.get(node.id) ?? [];
         const isDir = io.path.endsWith('/');
@@ -344,13 +360,22 @@ export function validateTemplate(
         errors.push({ code: 'ai_prompt_missing', message: `node "${node.id}" AI prompt must not be empty`, nodeId: node.id, severity: 'error' });
       }
       if (!node.ai.agent.trim()) {
-        errors.push({ code: 'ai_agent_missing', message: `node "${node.id}" AI agent profile must not be empty`, nodeId: node.id, severity: 'error' });
+        errors.push({ code: 'ai_agent_missing', message: `node "${node.id}" AI agent runtime must not be empty`, nodeId: node.id, severity: 'error' });
       }
       if (node.outputs.length === 0) {
         errors.push({ code: 'ai_without_output', message: `node "${node.id}" has an AI worker but declares no outputs`, nodeId: node.id, severity: 'error' });
       }
-      if (options.profileIds && !options.profileIds.includes(node.ai.agent)) {
-        warnings.push({ code: 'unknown_agent_profile', message: `node "${node.id}" references unknown agent profile "${node.ai.agent}"`, nodeId: node.id, severity: 'warning' });
+      const knownAgents = new Set([
+        ...(options.runtimeIds ?? []),
+        ...(options.profileIds ?? []),
+      ]);
+      if (knownAgents.size > 0 && !knownAgents.has(node.ai.agent)) {
+        warnings.push({
+          code: 'unknown_agent',
+          message: `node "${node.id}" references unknown agent runtime "${node.ai.agent}"`,
+          nodeId: node.id,
+          severity: 'warning',
+        });
       }
     }
     if (node.pass_method === 'ai_ready') {

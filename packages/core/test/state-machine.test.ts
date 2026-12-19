@@ -5,6 +5,7 @@ import { validateTemplate, workflowFromTemplate, analyzeGraph } from '../src/tem
 import {
   applyReopen,
   applyRequestChanges,
+  applyRework,
   beginNewRound,
   onNodePassed,
   passNode,
@@ -251,5 +252,58 @@ describe('workflow state machine', () => {
     pass(ctx, 'requirement-intake', 'owner_submit');
     onNodePassed(ctx, 'requirement-intake');
     expect(nodes.get('technical-design')!.status).toBe('not_run');
+  });
+
+  it('generic rework resets passed, failed, and running descendants', () => {
+    const { ctx, nodes, events } = setup();
+    runToFinalApproval(ctx);
+    pass(ctx, 'final-approval');
+
+    const design = nodes.get('technical-design')!;
+    design.status = 'failed';
+    design.failure_reason = 'ai_retries_exhausted';
+    design.phase = null;
+
+    const affected = applyRework(ctx, 'final-approval', 'prd-draft');
+    expect(affected).toEqual([
+      'prd-draft',
+      'prd-review',
+      'technical-design',
+      'technical-review',
+      'final-approval',
+    ]);
+
+    expect(nodes.get('prd-draft')!.round).toBe(2);
+    expect(nodes.get('prd-draft')!.phase).toBe('ai_drafting');
+    for (const id of ['prd-review', 'technical-design', 'technical-review', 'final-approval']) {
+      const node = nodes.get(id)!;
+      expect(node.status).toBe('running');
+      expect(node.round).toBe(2);
+      expect(node.phase).toBe('changes_requested');
+      expect(node.waiting_reason).toBe('upstream_rework');
+      expect(node.failure_reason).toBeNull();
+    }
+    expect(nodes.get('requirement-intake')!.status).toBe('passed');
+    expect(events.filter((event) => event.type === 'node.reworked')).toHaveLength(5);
+  });
+
+  it('generic rework leaves not_run descendants untouched', () => {
+    const { ctx, nodes } = setup();
+    startProjectNodes(ctx);
+    pass(ctx, 'requirement-intake', 'owner_submit');
+    const draft = nodes.get('prd-draft')!;
+    draft.status = 'failed';
+    draft.failure_reason = 'ai_retries_exhausted';
+    draft.phase = null;
+
+    applyRework(ctx, 'prd-draft', 'requirement-intake');
+
+    expect(nodes.get('requirement-intake')!.round).toBe(2);
+    expect(nodes.get('requirement-intake')!.phase).toBe('human_work');
+    expect(nodes.get('prd-draft')!.round).toBe(2);
+    expect(nodes.get('prd-draft')!.phase).toBe('changes_requested');
+    expect(nodes.get('prd-draft')!.failure_reason).toBeNull();
+    expect(nodes.get('prd-review')!.status).toBe('not_run');
+    expect(nodes.get('prd-review')!.round).toBe(0);
   });
 });

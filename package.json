@@ -21,7 +21,8 @@
     "start": "pnpm --filter @brook/server start",
     "local": "bash deploy/local/run.sh",
     "local:stop": "bash deploy/local/run.sh stop",
-    "local:test": "bash deploy/local/run.sh test"
+    "local:test": "bash deploy/local/run.sh test",
+    "local:restart": "bash deploy/local/restart.sh"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

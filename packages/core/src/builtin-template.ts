@@ -4,7 +4,7 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
   schema: 'workflow-template/v1',
   id: 'requirements-development',
   name: 'Requirements Development',
-  revision: 1,
+  revision: 2,
   description: 'Requirements intake to final approval.',
   defaults: workflowDefaultsSchema.parse({
     max_rounds: 3,
@@ -32,7 +32,8 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
       ],
       outputs: [{ path: 'artifacts/prd.md', required: true }],
         ai: {
-          agent: 'product-writer',
+          agent: 'fake',
+          model: 'fake-product-writer',
           prompt:
             'Draft the PRD from the Requirement Brief and declared context. Write the complete PRD to artifacts/prd.md.',
           retries: 2,
@@ -54,7 +55,8 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
       inputs: [{ path: 'artifacts/prd.md', required: true }],
       outputs: [{ path: 'artifacts/technical-design.md', required: true }],
         ai: {
-          agent: 'engineering',
+          agent: 'fake',
+          model: 'fake-engineering',
           prompt:
             'Draft the Technical Design from the PRD. Write it to artifacts/technical-design.md.',
           retries: 2,

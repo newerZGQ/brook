@@ -10,6 +10,7 @@ import {
 } from '@brook/agent-runtime';
 import {
   actionBodySchema,
+  agentSettingsUpdateSchema,
   answerQuestionBodySchema,
   approveBodySchema,
   commentBodySchema,
@@ -18,6 +19,7 @@ import {
   rejectBodySchema,
   reopenBodySchema,
   requestChangesBodySchema,
+  reworkBodySchema,
   updateCommentBodySchema,
   writeFileBodySchema,
   type SseEvent,
@@ -25,6 +27,7 @@ import {
 import { AppError, safeResolve, type ProductService, type ProjectSnapshot } from '@brook/core';
 import { SseHub } from './sse.js';
 import { buildNodeDetail } from './node-detail.js';
+import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
 
 export interface BuildAppOptions {
   service: ProductService;
@@ -222,6 +225,11 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.get('/api/agent-runtimes', async () => ({ runtimes: await service.runtimeInfos() }));
   app.get('/api/agent-profiles', async () => ({ profiles: service.profileInfos() }));
+  app.get('/api/agent-settings', async () => buildAgentSettings(service));
+  app.put('/api/agent-settings', async (req) => {
+    const body = agentSettingsUpdateSchema.parse(req.body ?? {});
+    return updateAgentSettings(service, body);
+  });
 
   // ---------------------------------------------------------------------------
   // Projects
@@ -334,6 +342,27 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const revision = parseIfMatch(req);
     const body = reopenBodySchema.parse(req.body ?? {});
     return projectResponse(await service.reopenNode(id, nodeId, revision, body.impactToken));
+  });
+
+  app.get('/api/projects/:id/nodes/:nodeId/rework-impact', async (req) => {
+    const { id, nodeId } = req.params as { id: string; nodeId: string };
+    return service.reworkImpact(id, nodeId);
+  });
+
+  app.post('/api/projects/:id/nodes/:nodeId/rework', async (req) => {
+    const { id, nodeId } = req.params as { id: string; nodeId: string };
+    const revision = parseIfMatch(req);
+    const body = reworkBodySchema.parse(req.body ?? {});
+    return projectResponse(
+      await service.reworkNode(
+        id,
+        nodeId,
+        revision,
+        body.targetNodeId,
+        body.impactToken,
+        body.comment,
+      ),
+    );
   });
 
   app.post('/api/projects/:id/nodes/:nodeId/comments', async (req) => {
