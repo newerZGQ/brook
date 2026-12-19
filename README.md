@@ -8,6 +8,8 @@ question feature:
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/PRD-Agent-User-Questions-v0.5.md`
+- `docs/PRINCIPLES.md` (core principles: files are the source of truth and all project
+  content is visible to the user)
 
 The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
 OpenAI Codex are internal worker runtimes behind a versioned Agent Runtime SPI, not the
