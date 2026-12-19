@@ -3,7 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { askUserLevelLabels, type AgentQuestion, type ReopenImpact, type ReworkImpact } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodeDetail } from '../hooks';
+import { agentRuntimeIdLabel } from '../agent-labels';
+import { useNodeDetail, useProject } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -13,7 +14,6 @@ import {
   Modal,
   NodeStatusBadge,
   PageHeader,
-  PassMethodExplanation,
   PassMethodLabel,
 } from '../components';
 import type { IoAvailability, NodeDetail, ProjectResponse } from '../types';
@@ -40,6 +40,23 @@ const failureLabels: Record<string, string> = {
   ai_retries_exhausted: 'AI retries exhausted',
   aborted_by_owner: 'Stopped by owner',
 };
+
+const attemptStatusLabels: Record<string, string> = {
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  aborted: 'Stopped',
+};
+
+const changeRequestStatusLabels: Record<string, string> = {
+  open: 'Open',
+  resolved: 'Resolved',
+  superseded: 'Superseded',
+};
+
+function humanizeToken(value: string): string {
+  const text = value.replaceAll('_', ' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 const questionStatusLabels: Record<AgentQuestion['status'], string> = {
   open: 'Waiting for answer',
@@ -148,11 +165,8 @@ function statusBanner(detail: NodeDetail) {
     const workerName = ai.workerKind === 'script' ? 'Script' : ai.workerKind === 'ai' ? 'AI' : 'Worker';
     return (
       <InfoBanner>
-        {workerName} is running this node for round {state.round}
-        {ai.configured ? ` (attempt ${state.ai.attempt} of ${ai.maxAttempts})` : ''}.{' '}
-        {!state.ai.active_attempt_id && 'The attempt is queued. '}
-        In-app editing of the declared outputs is disabled while the worker runs. Direct edits to workspace files
-        are still possible, but the successful attempt will overwrite them.
+        {workerName} is running this step for round {state.round}
+        {!state.ai.active_attempt_id ? ' (queued)' : ''}. Editing declared outputs is locked while it runs.
       </InfoBanner>
     );
   }
@@ -182,29 +196,22 @@ function statusBanner(detail: NodeDetail) {
     );
   }
   if (state.status === 'running' && state.phase === 'awaiting_review') {
-    return <InfoBanner>Content is ready for the owner to review. Approve, Request changes, or Reject below.</InfoBanner>;
+    return <InfoBanner>Ready for your review.</InfoBanner>;
   }
   if (state.status === 'failed') {
     return (
       <div className="banner error">
         Failed in round {state.round}: {failureLabels[state.failure_reason ?? ''] ?? state.failure_reason ?? 'unknown reason'}.
-        A manual Retry starts a new round and explicitly bypasses the max_rounds limit.
       </div>
     );
   }
   if (state.status === 'passed') {
-    return (
-      <InfoBanner>
-        This node passed in round {state.round}. Reopen is an explicit owner action: it starts a new round here and
-        cascades to passed downstream nodes. Editing files without Reopen does not change node state.
-      </InfoBanner>
-    );
+    return <InfoBanner>This node passed in round {state.round}.</InfoBanner>;
   }
   if (state.status === 'not_run') {
     return (
       <InfoBanner>
-        This node has not run yet (round 0). It starts automatically after the project starts and all predecessors of
-        this node have passed.
+        This node will start automatically once the project starts and upstream nodes pass.
       </InfoBanner>
     );
   }
@@ -218,6 +225,7 @@ export function NodePage() {
   const { projectId = '', nodeId = '' } = useParams();
   const queryClient = useQueryClient();
   const detail = useNodeDetail(projectId, nodeId);
+  const project = useProject(projectId);
   const [comment, setComment] = useState('');
   const [newComment, setNewComment] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -315,6 +323,10 @@ export function NodePage() {
   if (!detail.data) return null;
   const node = detail.data;
   const { state, definition, ai, availableActions } = node;
+  const nodeTitles = new Map(
+    (project.data?.workflow.nodes ?? []).map((entry) => [entry.id, entry.title]),
+  );
+  const nodeTitle = (id: string) => nodeTitles.get(id) ?? id;
   const can = (name: string) => availableActions.includes(name);
   const openQuestion = node.questions.find((question) => question.status === 'open') ?? null;
   const answerText =
@@ -424,38 +436,27 @@ export function NodePage() {
             {definition.title} <NodeStatusBadge node={state} />
           </span>
         }
-        subtitle={
-          <>
-            <code>{definition.id}</code> · <PassMethodLabel method={definition.pass_method} /> ·{' '}
-            <PassMethodExplanation method={definition.pass_method} />
-          </>
-        }
+        subtitle={<PassMethodLabel method={definition.pass_method} />}
         actions={
-          <>
-            <Link className="button" to={`/projects/${projectId}`}>
-              Project
-            </Link>
-            <Link className="button" to={`/projects/${projectId}/files`}>
-              Files
-            </Link>
-          </>
+          <Link className="button" to={`/projects/${projectId}/files`}>
+            Files
+          </Link>
         }
       />
       <ErrorBanner message={error} />
-      {statusBanner(node)}
+      {!(openQuestion && state.phase === 'awaiting_answer') && statusBanner(node)}
       {openQuestion && state.phase === 'awaiting_answer' && (
         <div className="card question-card" id="agent-question">
           <div className="card-head">
             <h2>Waiting for your answer</h2>
             <span className="muted small">
-              Round {openQuestion.round} · Attempt #{openQuestion.attempt} · Asked{' '}
-              {formatDateTime(openQuestion.asked_at)}
+              Round {openQuestion.round} · Asked {formatDateTime(openQuestion.asked_at)}
             </span>
           </div>
           <p className="question-text">{openQuestion.question}</p>
           <Field
             label="Your answer"
-            hint="Your answer is sent to the waiting AI attempt. Answering a question does not approve or pass the node."
+            hint="Sent to the waiting attempt; answering does not pass the node."
           >
             <textarea
               rows={3}
@@ -492,7 +493,6 @@ export function NodePage() {
           <div className="card">
             <div className="card-head">
               <h2>Owner actions</h2>
-              <span className="muted small">Node revision {state.revision}</span>
             </div>
             {definition.pass_method === 'review' && state.phase === 'awaiting_review' && (
               <div className="action-panel">
@@ -541,17 +541,15 @@ export function NodePage() {
                 )}
                 {node.reworkTarget && (
                   <p className="muted small">
-                    Request changes creates a change request and returns work to <code>{node.reworkTarget}</code>.
+                    Request changes creates a change request and returns work to{' '}
+                    <strong>{nodeTitle(node.reworkTarget)}</strong>.
                   </p>
                 )}
               </div>
             )}
             {definition.pass_method === 'owner_submit' && (
               <div className="action-panel">
-                <p className="muted small">
-                  Submit passes the node when the required inputs exist and the required outputs are present and
-                  non-empty.
-                </p>
+                <p className="muted small">Submit passes the node when required inputs and outputs are ready.</p>
                 <div className="button-row">
                   <button
                     type="button"
@@ -568,8 +566,8 @@ export function NodePage() {
             {state.status === 'failed' && (
               <div className="action-panel">
                 <p className="muted small">
-                  Retry starts round {state.round + 1} and clears the failure reason. Manual retry overrides the
-                  automatic max_rounds limit.
+                  Retry starts round {state.round + 1} and clears the failure reason. It overrides the max rounds
+                  limit.
                 </p>
                 <div className="button-row">
                   <button
@@ -586,8 +584,7 @@ export function NodePage() {
             {state.status === 'passed' && (
               <div className="action-panel">
                 <p className="muted small">
-                  Reopen starts a new round for this node and all passed downstream nodes. You will see the affected
-                  nodes before confirming.
+                  Reopen starts a new round and cascades to passed downstream nodes.
                 </p>
                 <div className="button-row">
                   <button
@@ -604,8 +601,8 @@ export function NodePage() {
             {can('rework') && (
               <div className="action-panel">
                 <p className="muted small">
-                  Rework can restart any ancestor and cascade through the affected downstream nodes. Outputs marked
-                  <code>rework carry</code> are snapshotted and sent to the chosen upstream node as read-only feedback.
+                  Rework restarts an upstream node and its affected downstream nodes. Outputs marked{' '}
+                  <code>rework carry</code> are sent as read-only feedback.
                 </p>
                 <div className="button-row">
                   <button
@@ -623,37 +620,37 @@ export function NodePage() {
               state.status !== 'failed' &&
               state.status !== 'passed' && (
                 <p className="muted small">
-                  No pass/fail action is available while this node is {state.status === 'running' ? `running · ${state.phase}` : state.status}.
+                  No action is available for this node right now.
                 </p>
               )}
           </div>
 
           <div className="card">
-            <IoTable title="Declared inputs" hint="Read-only snapshot for each worker attempt" items={node.inputs} projectId={projectId} />
+            <IoTable title="Declared inputs" hint="Snapshot at attempt start" items={node.inputs} projectId={projectId} />
             <div className="divider" />
-            <IoTable title="Declared outputs" hint="Current workspace artifacts" items={node.outputs} projectId={projectId} />
+            <IoTable title="Declared outputs" hint="Current workspace" items={node.outputs} projectId={projectId} />
           </div>
 
           <div className="card">
             <div className="card-head">
               <h2>Worker</h2>
               {definition.ai ? (
-                <span className="muted small">AI · automatic · no manual Generate button</span>
+                <span className="muted small">AI worker</span>
               ) : definition.script ? (
-                <span className="muted small">TypeScript script · automatic</span>
+                <span className="muted small">Script worker</span>
               ) : (
-                <span className="muted small">Not configured</span>
+                <span className="muted small">Manual</span>
               )}
             </div>
             {definition.ai ? (
               <div className="attempt-grid">
                 <div>
                   <span className="stat-label">Agent</span>
-                  <div>{definition.ai.agent}</div>
+                  <div>{agentRuntimeIdLabel(definition.ai.agent)}</div>
                 </div>
                 <div>
                   <span className="stat-label">Model</span>
-                  <div>{definition.ai.model ?? 'runtime default'}</div>
+                  <div>{definition.ai.model ?? 'Default'}</div>
                 </div>
                 <div>
                   <span className="stat-label">Retries</span>
@@ -662,25 +659,6 @@ export function NodePage() {
                 <div>
                   <span className="stat-label">Timeout</span>
                   <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
-                </div>
-                <div>
-                  <span className="stat-label">Agent questions</span>
-                  <div>
-                    {askUserLevelLabels[ai.askUserLevel]} · {ai.questionsUsedThisRound}/
-                    {ai.questionLimit} used this round
-                  </div>
-                </div>
-                <div>
-                  <span className="stat-label">Attempts this round</span>
-                  <div>{state.ai.attempt}</div>
-                </div>
-                <div>
-                  <span className="stat-label">Active attempt</span>
-                  <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
-                </div>
-                <div>
-                  <span className="stat-label">Completed round</span>
-                  <div>{state.ai.completed_round || '—'}</div>
                 </div>
               </div>
             ) : definition.script ? (
@@ -697,29 +675,17 @@ export function NodePage() {
                   <span className="stat-label">Timeout</span>
                   <div>{definition.script.timeout_seconds ?? '—'}s per attempt</div>
                 </div>
-                <div>
-                  <span className="stat-label">Attempts this round</span>
-                  <div>{state.ai.attempt}</div>
-                </div>
-                <div>
-                  <span className="stat-label">Active attempt</span>
-                  <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
-                </div>
-                <div>
-                  <span className="stat-label">Completed round</span>
-                  <div>{state.ai.completed_round || '—'}</div>
-                </div>
               </div>
             ) : null}
             {definition.ai && (
               <details className="prompt-details">
-                <summary>Stage prompt</summary>
+                <summary>Prompt</summary>
                 <pre>{definition.ai.prompt}</pre>
               </details>
             )}
             {definition.script && (
               <details className="prompt-details">
-                <summary>Stage script</summary>
+                <summary>Script</summary>
                 <pre>{definition.script.source}</pre>
               </details>
             )}
@@ -741,18 +707,19 @@ export function NodePage() {
                   <tbody>
                     {node.attempts.map((attempt) => (
                       <tr key={attempt.attemptId}>
-                        <td>
-                          #{attempt.attempt ?? '—'}{' '}
-                          <span className="muted small">
-                            <code>{attempt.attemptId.slice(0, 14)}</code>
-                          </span>
-                        </td>
+                        <td>#{attempt.attempt ?? '—'}</td>
                         <td>{attempt.round ?? '—'}</td>
-                        <td>{attempt.status ?? '—'}</td>
+                        <td>
+                          {attempt.status
+                            ? attemptStatusLabels[attempt.status] ?? humanizeToken(attempt.status)
+                            : '—'}
+                        </td>
                         <td className="small">
                           {attempt.runtimeId === '__brook_script__'
-                            ? 'script'
-                            : attempt.runtimeId ?? '—'}
+                            ? 'Script'
+                            : attempt.runtimeId
+                              ? agentRuntimeIdLabel(attempt.runtimeId)
+                              : '—'}
                           {attempt.modelRoute?.model
                             ? ` / ${String(attempt.modelRoute.model)}`
                             : ''}
@@ -760,11 +727,10 @@ export function NodePage() {
                         <td className="small">{formatDateTime(attempt.startedAt)}</td>
                         <td className="small">
                           {attempt.failureCode
-                            ? `${attempt.failureCode}${attempt.failureMessage ? `: ${attempt.failureMessage}` : ''}`
+                            ? `${humanizeToken(attempt.failureCode)}${
+                                attempt.failureMessage ? `: ${attempt.failureMessage}` : ''
+                              }`
                             : attempt.summary ?? '—'}
-                          {attempt.sessionRef && (
-                            <div className="muted mono-small">{attempt.sessionRef}</div>
-                          )}
                         </td>
                       </tr>
                     ))}
@@ -773,8 +739,7 @@ export function NodePage() {
               )
             ) : (
               <p className="muted small">
-                This node does not use an AI or script worker. Complete it by editing files and using its pass
-                method (<PassMethodLabel method={definition.pass_method} />).
+                No worker configured. Complete this step manually.
               </p>
             )}
           </div>
@@ -783,9 +748,7 @@ export function NodePage() {
           <div className="card">
             <div className="card-head">
               <h2>Agent questions</h2>
-              <span className="muted small">
-                {node.questions.length} total · {askUserLevelLabels[ai.askUserLevel]}
-              </span>
+              <span className="muted small">{askUserLevelLabels[ai.askUserLevel]}</span>
             </div>
             {node.questions.length === 0 ? (
               <p className="muted small">No agent questions yet.</p>
@@ -795,8 +758,7 @@ export function NodePage() {
                   <li key={question.id}>
                     <div className="list-row-head">
                       <span className="muted small">
-                        Round {question.round} · Attempt #{question.attempt} · Asked{' '}
-                        {formatDateTime(question.asked_at)}
+                        Round {question.round} · Asked {formatDateTime(question.asked_at)}
                       </span>
                       <span
                         className={`pill ${
@@ -852,7 +814,8 @@ export function NodePage() {
                   <li key={cr.id}>
                     <div className="list-row-head">
                       <span>
-                        <code>{cr.sourceNode}</code> → <code>{cr.targetNode}</code>{' '}
+                        <strong>{nodeTitle(cr.sourceNode)}</strong> →{' '}
+                        <strong>{nodeTitle(cr.targetNode)}</strong>{' '}
                         <span className="pill muted">
                           {reworkTriggerLabels[cr.trigger] ?? cr.trigger}
                         </span>
@@ -862,7 +825,7 @@ export function NodePage() {
                           cr.status === 'open' ? 'warn' : cr.status === 'resolved' ? 'good' : 'muted'
                         }`}
                       >
-                        {cr.status}
+                        {changeRequestStatusLabels[cr.status] ?? humanizeToken(cr.status)}
                       </span>
                     </div>
                     {cr.comment && <p>{cr.comment}</p>}
@@ -872,7 +835,7 @@ export function NodePage() {
                         {cr.documents.map((doc) => (
                           <div key={`${cr.id}:${doc.path}`}>
                             <div className="mono-small">
-                              {doc.path} · round {doc.round} · {doc.bytes} bytes
+                              {doc.path} · round {doc.round}
                             </div>
                             {doc.description && <div className="muted small">{doc.description}</div>}
                             <pre>{doc.content}</pre>
@@ -895,7 +858,11 @@ export function NodePage() {
           <div className="card">
             <div className="card-head">
               <h2>Comments</h2>
-              <span className="muted small">{node.comments.length} total · no @mentions or notifications</span>
+              {node.comments.length > 0 && (
+                <span className="muted small">
+                  {node.comments.length} comment{node.comments.length === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
             {node.comments.length === 0 ? (
               <p className="muted small">No comments yet.</p>
@@ -908,7 +875,9 @@ export function NodePage() {
                         {item.author} · {formatDateTime(item.createdAt)}
                       </span>
                       <span className="comment-actions">
-                        <span className={`pill ${item.status === 'open' ? 'warn' : 'good'}`}>{item.status}</span>
+                        <span className={`pill ${item.status === 'open' ? 'warn' : 'good'}`}>
+                          {item.status === 'open' ? 'Open' : 'Resolved'}
+                        </span>
                         <button
                           type="button"
                           className="link-button"
@@ -930,7 +899,7 @@ export function NodePage() {
               </ul>
             )}
             <div className="action-panel comment-form">
-              <Field label="Add comment" hint="Comments are feedback only; they never change node state. Open comments are included in AI rework input.">
+              <Field label="Add comment" hint="Feedback only; open comments are included in AI rework input.">
                 <textarea
                   rows={2}
                   value={newComment}
@@ -958,30 +927,28 @@ export function NodePage() {
               <h2>State</h2>
             </div>
             <dl className="kv">
-              <dt>Status</dt>
-              <dd>
-                <NodeStatusBadge node={state} />
-              </dd>
               <dt>Round</dt>
               <dd>{state.round}</dd>
-              <dt>Phase</dt>
-              <dd>{state.phase ?? '—'}</dd>
-              <dt>Waiting reason</dt>
-              <dd>{state.waiting_reason ? waitingLabels[state.waiting_reason] ?? state.waiting_reason : '—'}</dd>
-              <dt>Round pending</dt>
-              <dd>{state.round_pending ? 'Yes — review waits for new content' : 'No'}</dd>
-              <dt>Failure reason</dt>
-              <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
-              <dt>Max rounds</dt>
-              <dd>{definition.max_rounds ?? node.state.round}</dd>
-              <dt>Rework target</dt>
-              <dd>{node.reworkTarget ?? '—'}</dd>
               <dt>Updated</dt>
               <dd>{formatDateTime(state.updated_at)}</dd>
             </dl>
-            <p className="muted small">
-              Status, round, and phase are persisted in <code>progress/nodes/{nodeId}/node.yaml</code>.
-            </p>
+            <details className="prompt-details">
+              <summary>State details</summary>
+              <dl className="kv">
+                <dt>Phase</dt>
+                <dd>{state.phase ?? '—'}</dd>
+                <dt>Waiting reason</dt>
+                <dd>{state.waiting_reason ? waitingLabels[state.waiting_reason] ?? state.waiting_reason : '—'}</dd>
+                <dt>Round pending</dt>
+                <dd>{state.round_pending ? 'Yes' : 'No'}</dd>
+                <dt>Failure reason</dt>
+                <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
+                <dt>Max rounds</dt>
+                <dd>{definition.max_rounds ?? node.state.round}</dd>
+                <dt>Rework target</dt>
+                <dd>{node.reworkTarget ? nodeTitle(node.reworkTarget) : '—'}</dd>
+              </dl>
+            </details>
           </div>
 
           <div className="card">
@@ -992,7 +959,8 @@ export function NodePage() {
               <div className="last-decision">
                 <div className="muted small">Last decision</div>
                 <div className="decision-line">
-                  <strong>{state.last_decision.decision.replace('_', ' ')}</strong> · round {state.last_decision.round}
+                  <strong>{humanizeToken(state.last_decision.decision)}</strong> · round{' '}
+                  {state.last_decision.round}
                 </div>
                 <div className="muted small">
                   {formatDateTime(state.last_decision.at)} by {state.last_decision.by}
@@ -1013,21 +981,6 @@ export function NodePage() {
               )}
               {node.recordFile.exists ? '' : ' (not generated yet)'}
             </p>
-            <p className="muted small">
-              Records are overwritten on the next decision and are not version history.
-            </p>
-          </div>
-
-          <div className="card">
-            <div className="card-head">
-              <h2>Scope reminders</h2>
-            </div>
-            <ul className="scope-list">
-              <li>No manual Generate/Regenerate: entering Running starts its AI or script worker automatically.</li>
-              <li>No artifact versions, diffs, or rollback.</li>
-              <li>No reviewers, roles, or multi-user approvals — the single owner decides.</li>
-              <li>Editing files never passes, fails, or reopens a node by itself.</li>
-            </ul>
           </div>
         </aside>
       </div>
@@ -1058,8 +1011,8 @@ export function NodePage() {
         >
           <p>
             Rework is requested by <strong>{reworkImpact.originNodeTitle}</strong> (round{' '}
-            {reworkImpact.originRound}, {reworkImpact.originStatus}). Choose any ancestor node to restart. Its
-            downstream nodes, including the requesting node, are reset and gated behind the new upstream result.
+            {reworkImpact.originRound}, {reworkImpact.originStatus}). Choose any ancestor to restart; affected
+            downstream nodes wait for the new upstream result.
           </p>
 
           <h3>Rework documents</h3>
@@ -1103,7 +1056,7 @@ export function NodePage() {
 
           <Field
             label="Restart from"
-            hint="Any ancestor of the requesting node can be the target. The default comes from the template rework mapping when present."
+            hint="Any ancestor of the requesting node can be the target."
           >
             <select
               value={reworkTargetId}
@@ -1112,7 +1065,7 @@ export function NodePage() {
             >
               {reworkImpact.candidates.map((candidate) => (
                 <option key={candidate.targetNodeId} value={candidate.targetNodeId}>
-                  {candidate.targetNodeTitle} ({candidate.targetNodeId}) — {candidate.targetStatus} · round{' '}
+                  {candidate.targetNodeTitle} — {candidate.targetStatus} · round{' '}
                   {candidate.targetRound}
                   {candidate.targetNodeId === reworkImpact.defaultTargetNodeId ? ' · default' : ''}
                 </option>
@@ -1139,7 +1092,7 @@ export function NodePage() {
                   {selectedReworkCandidate.affected.map((plan) => (
                     <tr key={plan.nodeId}>
                       <td>
-                        {plan.nodeTitle} <code>{plan.nodeId}</code>
+                        {plan.nodeTitle}
                         {plan.isTarget && <span className="pill muted"> target</span>}
                         {plan.isOrigin && <span className="pill muted"> origin</span>}
                       </td>
@@ -1153,7 +1106,7 @@ export function NodePage() {
                       <td>
                         {plan.willExceedMaxRounds ? (
                           <span className="io-status warn">
-                            Exceeds max_rounds — node will fail and need manual Retry
+                            Exceeds max rounds — node will fail and need manual Retry
                           </span>
                         ) : (
                           '—'
@@ -1182,8 +1135,7 @@ export function NodePage() {
             />
           </Field>
           <p className="muted small">
-            The impact token is tied to the current project revision and the marked output snapshots. If anything
-            changes before you confirm, the request returns 409 and you must review the impact again.
+            If anything changes before you confirm, you&apos;ll be asked to review the impact again.
           </p>
         </Modal>
       )}
@@ -1224,14 +1176,14 @@ export function NodePage() {
               {reopenImpact.affected.map((plan) => (
                 <tr key={plan.nodeId}>
                   <td>
-                    {plan.nodeTitle} <code>{plan.nodeId}</code>
+                    {plan.nodeTitle}
                   </td>
                   <td>
                     {plan.currentRound} → {plan.nextRound}
                   </td>
                   <td>
                     {plan.willExceedMaxRounds ? (
-                      <span className="io-status warn">Exceeds max_rounds — node will fail and need manual Retry</span>
+                      <span className="io-status warn">Exceeds max rounds — node will fail and need manual Retry</span>
                     ) : (
                       '—'
                     )}
@@ -1241,8 +1193,7 @@ export function NodePage() {
             </tbody>
           </table>
           <p className="muted small">
-            The impact token is tied to the current project revision. If anything changes before you confirm, the
-            request returns 409 and you must review the impact again.
+            If anything changes before you confirm, you&apos;ll be asked to review the impact again.
           </p>
         </Modal>
       )}

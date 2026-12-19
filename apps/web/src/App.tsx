@@ -43,7 +43,6 @@ export default function App() {
             Settings
           </NavLink>
         </nav>
-        <div className="topbar-note">Single-owner local workspace · no accounts</div>
       </header>
       <main className="content">
         <Routes>
@@ -69,10 +68,7 @@ export default function App() {
         </Routes>
       </main>
       <footer className="app-footer">
-        <span>
-          v0.4 · Single owner · No login, participants, artifact versions, runs, or realtime collaboration
-        </span>
-        <span>Content is saved directly; there is no version history or rollback.</span>
+        <span>Brook v0.4 · Local single-owner workspace</span>
       </footer>
     </div>
   );

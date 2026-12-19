@@ -1700,10 +1700,12 @@ describe('agent settings UI API', () => {
     const codex = settings.runtimes.find((runtime) => runtime.id === 'codex');
     expect(codex?.apiKeyConfigured).toBe(true);
     expect(codex?.apiKeySource).toBe('config');
+    expect(codex?.apiKeyStored).toBe(true);
     expect((codex?.options as Record<string, unknown>).apiKey).toBeUndefined();
     const dsh = settings.runtimes.find((runtime) => runtime.id === 'dsh');
     expect(dsh?.apiKeyConfigured).toBe(true);
     expect(dsh?.apiKeySource).toBe('config');
+    expect(dsh?.apiKeyStored).toBe(true);
     const dshEnv = (dsh?.options as Record<string, unknown>).env as Record<string, unknown>;
     expect(dshEnv.DEEPSEEK_API_KEY).toBeUndefined();
     expect(dshEnv.DEEPSEEK_BASE_URL).toBe('https://dsh.example');
@@ -1779,6 +1781,41 @@ describe('agent settings UI API', () => {
     expect(afterSecond.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyConfigured).toBe(
       true,
     );
+    expect(afterSecond.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyStored).toBe(true);
+  });
+
+  it('clears only the keys stored by the settings fields when apiKey is null', async () => {
+    const { app, service, appDataDir } = await setup((config) => {
+      config.agentRuntimes.codex!.options = { apiKey: 'codex-secret-clear' };
+      config.agentRuntimes.dsh!.options = {
+        ...config.agentRuntimes.dsh!.options,
+        env: { DEEPSEEK_API_KEY: 'dsh-secret-clear' },
+      };
+    });
+
+    const before = (await app.inject({ method: 'GET', url: '/api/agent-settings' })).json() as AgentSettings;
+    expect(before.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyStored).toBe(true);
+    expect(before.runtimes.find((runtime) => runtime.id === 'dsh')?.apiKeyStored).toBe(true);
+
+    const cleared = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [
+          { id: 'codex', apiKey: null },
+          { id: 'dsh', apiKey: null },
+        ],
+        profiles: [],
+      },
+    });
+    expect(cleared.statusCode).toBe(200);
+    const after = cleared.json() as AgentSettings;
+    expect(after.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyStored).toBe(false);
+    expect(after.runtimes.find((runtime) => runtime.id === 'dsh')?.apiKeyStored).toBe(false);
+    const configText = await readFile(path.join(appDataDir, 'config.yaml'), 'utf8');
+    expect(configText).not.toContain('codex-secret-clear');
+    expect(configText).not.toContain('dsh-secret-clear');
+    expect(service.getConfig().agentRuntimes.codex!.options.apiKey).toBeUndefined();
   });
 });
 

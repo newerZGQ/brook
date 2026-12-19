@@ -373,7 +373,10 @@ ai:
 Credentials stay in the deployment layer: the adapter passes a filtered environment
 (including `CODEX_HOME`, `CODEX_API_KEY`/`OPENAI_API_KEY`, and `OPENAI_BASE_URL` when
 set) and never copies credentials into project files. The Settings page can also store a
-Codex API key/base URL in `config.yaml`; stored secrets are never returned by the API. Use
+Codex API key/base URL in `config.yaml`; stored secrets are never returned by the API. A
+stored API key is shown as `********`: entering a new value replaces it, and clearing the
+field and saving removes the stored key. Environment variables and DSH credential files are
+not modified by that removal. Use
 `deploy/config.codex.example.yaml` as a starting point. Each node or node card selects its
 agent runtime directly, so one workflow can mix DSH-backed and Codex-backed nodes (for
 example a Codex node for implementation and a DSH node for specification drafts). Existing

@@ -112,15 +112,8 @@ export function NodeCardEditorPage() {
         title={
           <span className="title-with-badge">
             {draft.name}
-            <span className="pill muted">
-              {dirty ? 'Unsaved changes' : `Revision ${cardQuery.data?.revision ?? draft.revision}`}
-            </span>
+            {dirty && <span className="pill muted">Unsaved changes</span>}
           </span>
-        }
-        subtitle={
-          <>
-            <code>{draft.id}</code> · Reusable node card; instantiate it from the template editor.
-          </>
         }
         actions={
           <button
@@ -138,9 +131,7 @@ export function NodeCardEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        The worker configuration stored on a card (AI agent/model or TypeScript script) is copied into new
-        nodes; each node in a workflow can override it. API keys, runtime endpoints, and environment variables
-        live in Settings.
+        Worker settings copy into new nodes; each node can override them.
       </InfoBanner>
 
       <div className="card">
@@ -252,10 +243,7 @@ export function NodeCardEditorPage() {
               + Output
             </button>
           </div>
-          <p className="muted small">
-            Mark an output as rework material to send its current snapshot to an upstream node when a node using
-            this card requests rework.
-          </p>
+          <p className="muted small">Mark outputs to send their snapshot upstream on rework.</p>
           {draft.outputs.length === 0 && <p className="muted small">No declared outputs.</p>}
           {draft.outputs.map((io, index) => (
             <div className="io-row" key={index}>

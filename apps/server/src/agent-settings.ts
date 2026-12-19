@@ -82,6 +82,16 @@ function apiKeyStatus(
   return { configured: false, source: null };
 }
 
+/** Whether the settings field's own key value is stored in config.yaml. */
+function storedApiKey(adapter: string, options: Record<string, unknown>): boolean {
+  if (adapter === 'builtin:codex') return nonEmptyString(options.apiKey);
+  if (adapter === 'builtin:dsh') {
+    const env = isRecord(options.env) ? options.env : {};
+    return nonEmptyString(env.DEEPSEEK_API_KEY);
+  }
+  return false;
+}
+
 function normalizedOptional(value: string | null | undefined): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -126,6 +136,7 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
         options: redactSecrets(options) as Record<string, unknown>,
         apiKeyConfigured: status.configured,
         apiKeySource: status.source,
+        apiKeyStored: storedApiKey(runtime.adapter, options),
       };
     }),
     profiles: Object.entries(config.agentProfiles).map(([id, profile]) => ({

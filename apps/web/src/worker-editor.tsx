@@ -1,5 +1,6 @@
 import type { AiSpec, ScriptSpec } from '@brook/contracts';
 import type { RuntimeInfo } from './types';
+import { agentAdapterLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
 
 export type WorkerMode = 'none' | 'ai' | 'script';
@@ -98,10 +99,7 @@ export function WorkerEditor({
       <div className="card-head">
         <h3>Worker</h3>
       </div>
-      <Field
-        label="Worker type"
-        hint="None waits for owner action. AI worker drafts with an agent runtime. Script runs TypeScript automatically."
-      >
+      <Field label="Worker type" hint="Manual, AI, or script execution.">
         <select
           value={mode}
           onChange={(event) => changeMode(event.target.value as WorkerMode)}
@@ -116,25 +114,25 @@ export function WorkerEditor({
         <>
           <Field
             label="Agent"
-            hint="Agent runtime id such as codex, dsh, or fake. API keys and endpoints are configured in Settings."
+            hint="Choose which agent runs this step."
           >
             <select
               value={ai.agent}
               onChange={(event) => updateAi({ agent: event.target.value })}
             >
               {!runtimeList.some((runtime) => runtime.id === ai.agent) && (
-                <option value={ai.agent}>{ai.agent} (not configured)</option>
+                <option value={ai.agent}>Unavailable agent</option>
               )}
               {runtimeList.map((runtime) => (
                 <option key={runtime.id} value={runtime.id}>
-                  {runtime.id} · {runtime.adapter}
+                  {runtime.displayName ?? agentAdapterLabel(runtime.adapter)}
                 </option>
               ))}
             </select>
           </Field>
           <Field
             label="Model"
-            hint="Model id for this agent runtime. Leave blank to use the runtime default."
+            hint="Leave blank for the runtime default."
           >
             <input
               value={ai.model ?? ''}
@@ -179,7 +177,7 @@ export function WorkerEditor({
           </details>
           <Field
             label="Stage prompt"
-            hint={'Required for AI workers. Reference Settings environment variables with ${KEY}.'}
+            hint={'Required. Use ${KEY} for Settings environment variables.'}
           >
             <textarea
               rows={5}
@@ -218,14 +216,14 @@ export function WorkerEditor({
         <>
           <Field
             label="Stage script (TypeScript)"
-            hint="Runs automatically when the node enters Running. Configured variables are available as process.env.NAME."
+            hint="Runs when the node enters Running. Variables are available in process.env."
           >
             <textarea
               className="mono-textarea"
               rows={14}
               spellCheck={false}
               value={script.source}
-              placeholder={SCRIPT_EXAMPLE}
+              placeholder="// Runs when the node enters Running"
               onChange={(event) => updateScript({ source: event.target.value })}
             />
           </Field>

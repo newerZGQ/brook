@@ -117,7 +117,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   describe(): AgentRuntimeDescriptor {
     return {
       id: this.id,
-      displayName: 'Fake agent (development)',
+      displayName: 'Simulated agent',
       capabilities: {
         ioBindings: ['tool-bridge'],
         sessionTrace: 'none',

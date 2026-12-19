@@ -56,7 +56,7 @@ export function ProjectsPage() {
     <div>
       <PageHeader
         title="Projects"
-        subtitle="Each project is one fixed workflow instance with a single local owner. No Run layer, no artifact versions."
+        subtitle="Each project runs one workflow."
         actions={
           <button type="button" className="button primary" onClick={openCreate}>
             New project
@@ -75,10 +75,7 @@ export function ProjectsPage() {
             </button>
           }
         >
-          <p>
-            A project copies a workflow template into its own <code>progress/workflow.yaml</code>. Changes to
-            the template later do not affect existing projects.
-          </p>
+          <p>Create a project from a workflow template to get started.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
@@ -122,7 +119,7 @@ export function ProjectsPage() {
           </Field>
           <Field
             label="Workflow template"
-            hint="The template definition is copied into the project and becomes read-only."
+            hint="Copied into the project with its initial inputs. The project is not started automatically."
           >
             <select
               value={effectiveTemplateId}
@@ -130,17 +127,12 @@ export function ProjectsPage() {
             >
               {templateList.map((template) => (
                 <option key={template.id} value={template.id}>
-                  {template.name} (rev {template.revision})
+                  {template.name}
                 </option>
               ))}
             </select>
           </Field>
           {templates.error && <ErrorBanner message={errorMessage(templates.error)} />}
-          <p className="muted small">
-            Creating a project copies the template's initial input documents into the new project's
-            workspace at their declared paths. It does not start the project; click Start on the project
-            page when you are ready.
-          </p>
         </Modal>
       )}
     </div>
@@ -156,7 +148,7 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
             {project.name}
           </Link>
           <div className="muted small">
-            Template: {project.template.name} · rev {project.template.revision} · Owner {project.owner.display_name}
+            Template: {project.template.name}
           </div>
         </div>
         <ProjectStatusBadge status={project.status} />

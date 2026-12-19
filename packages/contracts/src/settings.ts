@@ -12,8 +12,11 @@ export const agentSettingsRuntimeSchema = z.object({
   adapter: z.string().min(1),
   /** Runtime options with secret values removed. */
   options: z.record(z.unknown()),
+  /** Effective authentication, from any source. */
   apiKeyConfigured: z.boolean(),
   apiKeySource: agentApiKeySourceSchema.nullable(),
+  /** Whether the key edited by this runtime's settings field is stored in config.yaml. */
+  apiKeyStored: z.boolean(),
 });
 export type AgentSettingsRuntime = z.infer<typeof agentSettingsRuntimeSchema>;
 

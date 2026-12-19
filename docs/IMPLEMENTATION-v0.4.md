@@ -83,7 +83,9 @@ acceptance criterion is covered, and the remaining verification limits.
   paths, and logical profile provider/model options. Updates are persisted to
   `<app-data>/config.yaml` and apply to future attempts without restart; still-running
   attempts keep the runtime object they started with. Stored secrets are write-only and
-  never returned by the API. Other runtime options remain deployment-file settings.
+  never returned by the API; a stored API key is shown as `********`, replacing the value
+  updates it, and clearing the field removes the stored key. Other runtime options remain
+  deployment-file settings.
 - **File upload** is JSON/base64 through the files API (within the 32 MB body limit).
   Binary inputs and downloads are supported, but multipart streaming upload was not
   implemented.

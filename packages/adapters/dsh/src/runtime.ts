@@ -50,7 +50,7 @@ export class DshAgentRuntime implements AgentRuntime {
   describe(): AgentRuntimeDescriptor {
     return {
       id: this.id,
-      displayName: 'DeepSeek Harness worker (DSH SDK adapter)',
+      displayName: 'DeepSeek Harness',
       capabilities: {
         ioBindings: ['tool-bridge'],
         sessionTrace: 'project-jsonl',

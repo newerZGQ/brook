@@ -40,7 +40,7 @@ export class CodexAgentRuntime implements AgentRuntime {
   describe(): AgentRuntimeDescriptor {
     return {
       id: this.id,
-      displayName: 'OpenAI Codex worker (Codex SDK adapter)',
+      displayName: 'Codex',
       capabilities: {
         ioBindings: ['sandbox-fs'],
         sessionTrace: 'project-ref',

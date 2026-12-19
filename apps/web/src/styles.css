@@ -165,11 +165,6 @@ p:last-child {
   background: rgba(255, 255, 255, 0.14);
 }
 
-.topbar-note {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
 .content {
   flex: 1;
   width: 100%;
@@ -629,6 +624,10 @@ textarea:focus {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.settings-actions {
+  margin: 4px 0 8px;
 }
 
 .modal-overlay {
@@ -1340,10 +1339,6 @@ textarea:focus {
     flex-wrap: wrap;
     gap: 10px;
     padding: 10px 16px;
-  }
-
-  .topbar-note {
-    display: none;
   }
 
   .content {

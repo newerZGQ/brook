@@ -47,7 +47,9 @@ function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
           Q: {data.questionPreview}
         </div>
       )}
-      <div className="flow-node-pass">{data.passMethod}</div>
+      <div className="flow-node-pass">
+        <PassMethodLabel method={data.passMethod} />
+      </div>
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
@@ -85,8 +87,12 @@ function layoutWorkflow(project: ProjectResponse): Record<string, { x: number; y
   return positions;
 }
 
-function eventLabel(event: { type: string; nodeId?: string; data?: Record<string, unknown> }): string {
-  const node = event.nodeId ? ` · ${event.nodeId}` : '';
+function eventLabel(
+  event: { type: string; nodeId?: string; data?: Record<string, unknown> },
+  nodeTitles: Map<string, string>,
+): string {
+  const nodeName = event.nodeId ? nodeTitles.get(event.nodeId) ?? event.nodeId : undefined;
+  const node = nodeName ? ` · ${nodeName}` : '';
   switch (event.type) {
     case 'project.created':
       return 'Project created';
@@ -95,13 +101,13 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
     case 'node.started':
       return `Node started${node}`;
     case 'node.phase_changed':
-      return `Phase changed${node}${event.data?.to ? ` → ${String(event.data.to)}` : ''}`;
+      return `Phase changed${node}`;
     case 'node.ai.attempt_started':
-      return `Worker attempt started${node}${event.data?.attempt ? ` (#${String(event.data.attempt)})` : ''}`;
+      return `Worker run started${node}`;
     case 'node.ai.attempt_finished':
-      return `Worker attempt ${String(event.data?.status ?? 'finished')}${node}`;
+      return `Worker run finished${node}`;
     case 'node.ai.attempt_aborted_by_owner':
-      return `Worker attempt stopped by owner${node}`;
+      return `Worker run stopped by owner${node}`;
     case 'node.ai.question_asked':
       return `Agent question asked${node}`;
     case 'node.ai.question_answered':
@@ -113,7 +119,7 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
     case 'node.passed':
       return `Node passed${node}`;
     case 'node.failed':
-      return `Node failed${node}${event.data?.reason ? ` (${String(event.data.reason)})` : ''}`;
+      return `Node failed${node}`;
     case 'node.invalidated':
       return `Node invalidated${node}`;
     case 'node.reopened':
@@ -133,7 +139,7 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
     case 'change_request.created':
       return `Rework requested${node}`;
     case 'change_request.resolved':
-      return `Rework resolved${node}${event.data?.reason ? ` (${String(event.data.reason)})` : ''}`;
+      return `Rework resolved${node}`;
     case 'comment.added':
       return `Comment added${node}`;
     case 'comment.resolved':
@@ -241,6 +247,7 @@ export function ProjectPage() {
   if (project.error) return <ErrorBanner message={errorMessage(project.error)} />;
   if (!project.data) return null;
   const { project: meta, nodes, workflow, status, corrupt } = project.data;
+  const nodeTitles = new Map(workflow.nodes.map((node) => [node.id, node.title]));
   const canStart =
     !meta.started_at && !corrupt && Object.values(nodes).every((n) => n.status === 'not_run');
 
@@ -251,12 +258,7 @@ export function ProjectPage() {
       <PageHeader
         breadcrumb={<Link to="/projects">← Projects</Link>}
         title={meta.name}
-        subtitle={
-          <>
-            Owner {meta.owner.display_name} · Template {meta.template.name} rev {meta.template.revision} ·
-            Workflow definition copied at {formatDateTime(meta.copied_at)} and read-only
-          </>
-        }
+        subtitle={<>Template: {meta.template.name}</>}
         actions={
           <>
             <Link className="button" to={`/projects/${projectId}/files`}>
@@ -281,15 +283,13 @@ export function ProjectPage() {
       <ErrorBanner message={start.error ? errorMessage(start.error) : null} />
       {corrupt && (
         <div className="banner error">
-          Workflow digest mismatch — <code>progress/workflow.yaml</code> was modified after the project was
-          created. The project is read-only and state changes are refused. Restore the original file or create a
+          This project&apos;s workflow file was changed after creation, so it is locked. Restore it or create a
           new project from the template.
         </div>
       )}
       {!meta.started_at && !corrupt && (
         <InfoBanner>
-          This project has not started. Starting activates the entry node (round 1); nodes with an AI or script
-          worker begin working automatically. There is no manual Generate button.
+          Start the project to begin at the first step. AI work starts automatically.
         </InfoBanner>
       )}
       <div className="project-stats">
@@ -308,10 +308,6 @@ export function ProjectPage() {
             {Object.values(nodes).filter((n) => n.status === 'failed').length} failed
           </span>
         </div>
-        <div className="stat-card">
-          <span className="stat-label">Workflow revision</span>
-          <span>{meta.revision}</span>
-        </div>
       </div>
 
       <div className="project-grid">
@@ -319,7 +315,7 @@ export function ProjectPage() {
           <div className="card graph-card">
             <div className="card-head">
               <h2>Workflow</h2>
-              <span className="muted small">Read-only · solid edges are normal transitions, dashed edges are rework</span>
+              <span className="muted small">Solid: normal transitions · Dashed: rework</span>
             </div>
             <div className="flow-canvas">
               <ReactFlow
@@ -344,7 +340,6 @@ export function ProjectPage() {
           <div className="card">
             <div className="card-head">
               <h2>Nodes</h2>
-              <span className="muted small">{workflow.nodes.length} stages</span>
             </div>
             <div className="node-list">
               {workflow.nodes.map((def) => {
@@ -365,13 +360,7 @@ export function ProjectPage() {
                     <div className="node-list-main">
                       <div className="node-list-title">{def.title}</div>
                       <div className="muted small">
-                        <code>{def.id}</code> · <PassMethodLabel method={def.pass_method} />
-                        {def.ai
-                          ? ` · AI ${def.ai.agent}${def.ai.model ? ` / ${def.ai.model}` : ''}`
-                          : def.script
-                            ? ' · TypeScript script'
-                            : ' · no worker'}
-                        {workflow.rework[def.id] ? ` · rework → ${workflow.rework[def.id]}` : ''}
+                        <PassMethodLabel method={def.pass_method} />
                       </div>
                       {preview && (
                         <div className="question-preview">
@@ -401,7 +390,6 @@ export function ProjectPage() {
         <aside className="card activity-card">
           <div className="card-head">
             <h2>Activity</h2>
-            <span className="muted small">Append-only events</span>
           </div>
           {sortedEvents.length === 0 ? (
             <p className="muted small">No events yet.</p>
@@ -409,10 +397,13 @@ export function ProjectPage() {
             <ol className="activity-list">
               {sortedEvents.map((event) => (
                 <li key={event.seq}>
-                  <div>{eventLabel(event as { type: string; nodeId?: string; data?: Record<string, unknown> })}</div>
-                  <div className="muted small">
-                    #{event.seq} · {relativeTime(event.at)}
+                  <div>
+                    {eventLabel(
+                      event as { type: string; nodeId?: string; data?: Record<string, unknown> },
+                      nodeTitles,
+                    )}
                   </div>
+                  <div className="muted small">{relativeTime(event.at)}</div>
                 </li>
               ))}
             </ol>

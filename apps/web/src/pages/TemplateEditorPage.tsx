@@ -23,6 +23,7 @@ import type {
   WorkflowTemplate,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
+import { agentAdapterLabel } from '../agent-labels';
 import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
 import { WorkerEditor } from '../worker-editor';
@@ -84,6 +85,10 @@ const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }
   { value: 'ai_ready', label: 'Worker ready' },
   { value: 'review', label: 'Review' },
 ];
+
+function passMethodLabel(method: NodeDefinition['pass_method']): string {
+  return passMethods.find((entry) => entry.value === method)?.label ?? method;
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -194,6 +199,11 @@ export function TemplateEditorPage() {
     : null;
   const runtimeList = runtimes.data ?? [];
   const cardList = nodeCardsQuery.data ?? [];
+  const runtimeName = (id: string | null | undefined): string => {
+    if (!id) return 'Agent';
+    const runtime = runtimeList.find((entry) => entry.id === id);
+    return runtime ? runtime.displayName ?? agentAdapterLabel(runtime.adapter) : id;
+  };
 
   const markDirty = () => {
     setDirty(true);
@@ -343,7 +353,7 @@ export function TemplateEditorPage() {
       return;
     }
     if (!/^[a-z0-9][a-z0-9-]*$/.test(newId)) {
-      setFormError('Node id must match ^[a-z0-9][a-z0-9-]*$');
+      setFormError('Use lowercase letters, numbers, and hyphens, starting with a letter or number.');
       setIdInput(selectedId);
       return;
     }
@@ -558,15 +568,15 @@ export function TemplateEditorPage() {
       position: positions[node.id] ?? { x: 0, y: 0 },
       data: {
         title: node.title,
-        passMethod: node.pass_method,
-        worker: node.ai ? node.ai.agent : node.script ? 'TypeScript script' : null,
+        passMethod: passMethodLabel(node.pass_method),
+        worker: node.ai ? runtimeName(node.ai.agent) : node.script ? 'Script' : null,
         selected: node.id === selectedId,
       },
       selected: node.id === selectedId,
       draggable: true,
       connectable: true,
     }));
-  }, [draft, positions, selectedId]);
+  }, [draft, positions, selectedId, runtimes.data]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
@@ -647,13 +657,8 @@ export function TemplateEditorPage() {
         title={
           <span className="title-with-badge">
             {draft.name}
-            <span className="pill muted">{dirty ? 'Unsaved changes' : `Revision ${templateQuery.data?.revision ?? draft.revision}`}</span>
+            {dirty && <span className="pill muted">Unsaved changes</span>}
           </span>
-        }
-        subtitle={
-          <>
-            <code>{draft.id}</code> · Drag nodes to arrange; connect handles to add transitions.
-          </>
         }
         actions={
           <button
@@ -671,8 +676,7 @@ export function TemplateEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        Transitions, pass methods, and rework targets are fixed in the definition. Template edits only affect new
-        projects.
+        Changes only apply to new projects.
       </InfoBanner>
 
       <div className="card template-config-card">
@@ -770,8 +774,7 @@ export function TemplateEditorPage() {
             </span>
           </div>
           <p className="muted small">
-            Copied into every new project&apos;s <code>workspace/</code> at these paths. At least one document is
-            required.
+            Copied into every new project.
           </p>
           {draft.initial_inputs.length === 0 && (
             <p className="banner error">Add at least one initial input document.</p>
@@ -782,9 +785,7 @@ export function TemplateEditorPage() {
                 <code>{doc.path}</code>
                 <span className="muted small">
                   {doc.description ? `${doc.description} · ` : ''}
-                  {doc.encoding === 'base64'
-                    ? 'uploaded file'
-                    : `${doc.content.length} characters`}
+                  {doc.encoding === 'base64' ? 'Uploaded file' : 'Text'}
                 </span>
               </div>
               <button
@@ -908,10 +909,7 @@ export function TemplateEditorPage() {
               </Link>
             </div>
             {cardList.length === 0 ? (
-              <p className="muted small">
-                No node cards yet. Create reusable node cards in the{' '}
-                <Link to="/node-cards">Node Card Library</Link>, then click a card here to add a configured node.
-              </p>
+              <p className="muted small">No node cards yet. Create one in the Node Card Library.</p>
             ) : (
               <div className="node-card-palette-list">
                 {cardList.map((card) => (
@@ -924,9 +922,9 @@ export function TemplateEditorPage() {
                   >
                     <span className="node-card-button-title">{card.name}</span>
                     <span className="muted small">
-                      {card.pass_method}
+                      {passMethodLabel(card.pass_method)}
                       {card.hasAi
-                        ? ` · ${card.ai?.agent ?? card.defaultAgent ?? 'agent'}${
+                        ? ` · ${runtimeName(card.ai?.agent ?? card.defaultAgent)}${
                             card.ai?.model ? ` / ${card.ai.model}` : ''
                           }`
                         : card.script
@@ -958,7 +956,7 @@ export function TemplateEditorPage() {
                   }}
                 >
                   <span className="node-chip-title">{node.title}</span>
-                  <span className="muted small">{node.pass_method}</span>
+                  <span className="muted small">{passMethodLabel(node.pass_method)}</span>
                 </button>
               ))}
             </div>
@@ -983,16 +981,11 @@ export function TemplateEditorPage() {
               </div>
               <p>
                 <span className="muted small">From</span>{' '}
-                <strong>{selectedEdgeSource?.title ?? selectedEdge.from}</strong>{' '}
-                <code>{selectedEdge.from}</code>
+                <strong>{selectedEdgeSource?.title ?? selectedEdge.from}</strong>
               </p>
               <p>
                 <span className="muted small">To</span>{' '}
-                <strong>{selectedEdgeTarget?.title ?? selectedEdge.to}</strong>{' '}
-                <code>{selectedEdge.to}</code>
-              </p>
-              <p className="muted small">
-                Delete this transition, or click a node to continue editing.
+                <strong>{selectedEdgeTarget?.title ?? selectedEdge.to}</strong>
               </p>
             </div>
           ) : selectedNode ? (
@@ -1009,20 +1002,23 @@ export function TemplateEditorPage() {
                   Delete node
                 </button>
               </div>
-              <Field label="Node id" hint="Lowercase letters, digits, hyphens. Renaming updates edges and rework targets.">
-                <input
-                  value={idInput}
-                  onChange={(event) => setIdInput(event.target.value)}
-                  onBlur={commitRename}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitRename();
-                    }
-                    if (event.key === 'Escape') setIdInput(selectedId ?? '');
-                  }}
-                />
-              </Field>
+              <details className="prompt-details">
+                <summary>Advanced</summary>
+                <Field label="Node id" hint="Renaming updates edges and rework targets.">
+                  <input
+                    value={idInput}
+                    onChange={(event) => setIdInput(event.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitRename();
+                      }
+                      if (event.key === 'Escape') setIdInput(selectedId ?? '');
+                    }}
+                  />
+                </Field>
+              </details>
               <Field label="Title">
                 <input
                   value={selectedNode.title}
@@ -1031,8 +1027,7 @@ export function TemplateEditorPage() {
               </Field>
               {selectedNode.card && (
                 <p className="muted small">
-                  Instantiated from node card <code>{selectedNode.card.id}</code> (revision{' '}
-                  {selectedNode.card.revision}). Changes to the card do not modify existing nodes.
+                  From node card “{selectedNode.card.name}”. Changes to the card do not modify existing nodes.
                 </p>
               )}
               <Field label="Pass method" hint="How this node becomes passed.">
@@ -1063,7 +1058,7 @@ export function TemplateEditorPage() {
                 />
               </Field>
               {selectedNode.pass_method === 'review' && (
-                <Field label="Rework target" hint="Required for review nodes. Must be an ancestor of this node through normal edges.">
+                <Field label="Rework target" hint="Required for review nodes; must be an ancestor.">
                   <select
                     value={draft.rework[selectedNode.id] ?? ''}
                     onChange={(event) => setRework(selectedNode.id, event.target.value)}
@@ -1073,7 +1068,7 @@ export function TemplateEditorPage() {
                       .filter((node) => node.id !== selectedNode.id)
                       .map((node) => (
                         <option key={node.id} value={node.id}>
-                          {node.title} ({node.id})
+                          {node.title}
                         </option>
                       ))}
                   </select>
@@ -1286,8 +1281,7 @@ export function TemplateEditorPage() {
             </Field>
           ) : (
             <p className="muted small">
-              This document was uploaded as a binary file. Its content is stored with the template and copied
-              unchanged into new projects. Remove it and upload a replacement to change the content.
+              Uploaded binary file. Remove and upload a replacement to change it.
             </p>
           )}
         </Modal>

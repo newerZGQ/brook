@@ -8,7 +8,6 @@ import {
   EmptyState,
   ErrorBanner,
   Field,
-  InfoBanner,
   Loading,
   Modal,
   PageHeader,
@@ -103,7 +102,7 @@ export function TemplatesPage() {
     <div>
       <PageHeader
         title="Template Library"
-        subtitle="Application-level workflow templates. Creating a project copies a template into that project; later template edits do not change existing projects."
+        subtitle="Templates for new projects; changes do not affect projects already created."
         actions={
           <button
             type="button"
@@ -119,12 +118,6 @@ export function TemplatesPage() {
           </button>
         }
       />
-      <InfoBanner>
-        Templates define fixed stages, pass methods, AI agents/models, inputs/outputs, max rounds, retries, transfers, and
-        rework targets. Each template also carries one or more initial input documents, which are copied into every
-        new project's workspace. Workflow transitions are never chosen by a model at runtime. This library is local to
-        the application, not inside any project.
-      </InfoBanner>
       <ErrorBanner message={templates.error ? errorMessage(templates.error) : null} />
       {templates.isLoading ? (
         <Loading label="Loading templates…" />
@@ -142,13 +135,11 @@ export function TemplatesPage() {
                     {template.name}
                   </Link>
                   <div className="muted small">
-                    <code>{template.id}</code> · revision {template.revision} · {template.nodeCount} nodes ·{' '}
+                    {template.nodeCount} node{template.nodeCount === 1 ? '' : 's'} ·{' '}
                     {template.initialInputCount} initial input{template.initialInputCount === 1 ? '' : 's'}
                   </div>
                 </div>
-                <span className={`pill ${template.validation.valid ? 'good' : 'bad'}`}>
-                  {template.validation.valid ? 'Valid' : 'Invalid'}
-                </span>
+                {!template.validation.valid && <span className="pill bad">Invalid</span>}
               </div>
               {template.description && <p className="muted small">{template.description}</p>}
               {!template.validation.valid && (
@@ -210,16 +201,13 @@ export function TemplatesPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Template id" hint="Lowercase letters, digits, and hyphens. Used for the template filename and projects.">
+          <Field label="Template id" hint="Lowercase letters, digits, and hyphens.">
             <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="my-workflow" autoFocus />
           </Field>
           <Field label="Name">
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
           </Field>
-          <p className="muted small">
-            The new template starts with one owner-submit node and one editable initial input document. Add
-            more input documents, nodes, edges, pass methods, workers, and rework targets in the editor.
-          </p>
+          <p className="muted small">Starts with one owner-submit node and one initial input.</p>
         </Modal>
       )}
 
@@ -247,7 +235,7 @@ export function TemplatesPage() {
           <Field label="New template id">
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
-          <p className="muted small">Duplication copies the full fixed workflow definition and resets the revision to 1.</p>
+          <p className="muted small">Creates an independent copy.</p>
         </Modal>
       )}
 
@@ -273,8 +261,7 @@ export function TemplatesPage() {
         >
           <ErrorBanner message={error} />
           <p>
-            Delete template <code>{showDelete.id}</code>? Existing projects keep their copied workflow;
-            new projects can no longer use this template.
+            Existing projects keep their workflow; new projects can no longer use this template.
           </p>
           <p className="muted small">This cannot be undone.</p>
         </Modal>

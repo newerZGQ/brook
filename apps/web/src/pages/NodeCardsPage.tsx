@@ -2,14 +2,12 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { NodeCardTemplate } from '@brook/contracts';
-import { askUserLevelLabels } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeCards } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
   Field,
-  InfoBanner,
   Loading,
   Modal,
   PageHeader,
@@ -93,7 +91,7 @@ export function NodeCardsPage() {
     <div>
       <PageHeader
         title="Node Card Library"
-        subtitle="Reusable node cards for assembling workflow templates. Add a card to a workflow to create a node; each node can then choose which agent runtime and model it uses."
+        subtitle="Reusable node cards for workflow templates."
         actions={
           <button
             type="button"
@@ -109,11 +107,6 @@ export function NodeCardsPage() {
           </button>
         }
       />
-      <InfoBanner>
-        A node card stores a node&apos;s pass method, declared inputs/outputs, AI prompt, default agent and model,
-        limits, and retries. Cards are local to the application. Editing a card does not change workflows that
-        already instantiated it.
-      </InfoBanner>
       <ErrorBanner message={cards.error ? errorMessage(cards.error) : null} />
       {cards.isLoading ? (
         <Loading label="Loading node cards…" />
@@ -131,19 +124,15 @@ export function NodeCardsPage() {
                     {card.name}
                   </Link>
                   <div className="muted small">
-                    <code>{card.id}</code> · revision {card.revision} · {passMethodLabels[card.pass_method] ?? card.pass_method}
+                    {passMethodLabels[card.pass_method] ?? card.pass_method}
                     {card.hasAi
-                      ? ` · agent ${card.ai?.agent ?? card.defaultAgent ?? '—'}${
-                          card.ai?.model ? ` / ${card.ai.model}` : ''
-                        } · questions ${askUserLevelLabels[card.ai?.ask_user_level ?? 'off']}`
+                      ? ` · AI worker${card.ai?.model ? ` / ${card.ai.model}` : ''}`
                       : card.script
-                        ? ' · TypeScript script'
-                        : ' · no worker'}
+                        ? ' · Script worker'
+                        : ' · Manual'}
                   </div>
                 </div>
-                <span className={`pill ${card.validation.valid ? 'good' : 'bad'}`}>
-                  {card.validation.valid ? 'Valid' : 'Invalid'}
-                </span>
+                {!card.validation.valid && <span className="pill bad">Invalid</span>}
               </div>
               {card.description && <p className="muted small">{card.description}</p>}
               {!card.validation.valid && (
@@ -205,16 +194,13 @@ export function NodeCardsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Card id" hint="Lowercase letters, digits, and hyphens. Used for the card filename and as the default node id prefix.">
+          <Field label="Card id" hint="Lowercase letters, digits, and hyphens.">
             <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="ai-draft" autoFocus />
           </Field>
           <Field label="Name">
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" />
           </Field>
-          <p className="muted small">
-            The new card starts as an owner-submit node. Configure the pass method, inputs/outputs, worker, and
-            default agent/model in the editor.
-          </p>
+          <p className="muted small">Starts as an owner-submit node.</p>
         </Modal>
       )}
 
@@ -242,7 +228,7 @@ export function NodeCardsPage() {
           <Field label="New card id">
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
-          <p className="muted small">Duplication copies the full card definition and resets the revision to 1.</p>
+          <p className="muted small">Creates an independent copy.</p>
         </Modal>
       )}
 
@@ -267,10 +253,7 @@ export function NodeCardsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <p>
-            Delete node card <code>{showDelete.id}</code>? Nodes already instantiated from it keep their
-            configuration.
-          </p>
+          <p>Nodes already instantiated from this card keep their configuration.</p>
           <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}

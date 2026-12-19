@@ -155,9 +155,7 @@ export function AskUserLevelField({
   return (
     <Field
       label="Agent questions"
-      hint={`${askUserLevelHints[current]} Max per node round: ${askUserLevelLimit(
-        current,
-      )}. Old definitions without a level are treated as Off.`}
+      hint={askUserLevelHints[current]}
     >
       <select
         value={current}
@@ -217,20 +215,5 @@ export function PassMethodLabel({ method }: { method: WorkflowDefinition['nodes'
       return <>Worker ready</>;
     case 'review':
       return <>Review</>;
-  }
-}
-
-export function PassMethodExplanation({
-  method,
-}: {
-  method: WorkflowDefinition['nodes'][number]['pass_method'];
-}) {
-  switch (method) {
-    case 'owner_submit':
-      return <>The owner edits the declared outputs and submits them explicitly.</>;
-    case 'ai_ready':
-      return <>The node passes automatically when its AI or script worker has produced all required outputs.</>;
-    case 'review':
-      return <>The owner reviews the current content and must Approve it explicitly.</>;
   }
 }

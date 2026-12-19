@@ -6,6 +6,7 @@ import type {
   AgentSettingsUpdate,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
+import { agentAdapterLabel } from '../agent-labels';
 import { useAgentSettings, useRuntimes, useSystem } from '../hooks';
 import {
   ErrorBanner,
@@ -22,8 +23,8 @@ interface RuntimeDraft {
   options: Record<string, unknown>;
   apiKeyConfigured: boolean;
   apiKeySource: AgentApiKeySource | null;
+  apiKeyStored: boolean;
   apiKey: string;
-  clearApiKey: boolean;
   baseUrl: string;
   home: string;
   profileHome: string;
@@ -44,6 +45,8 @@ function stringValue(value: unknown): string {
 }
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const STORED_API_KEY_MASK = '********';
+const MASK_ONLY = /^\*+$/;
 
 function serializeEnvValue(value: string): string {
   if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(value)) return value;
@@ -114,8 +117,8 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
         options,
         apiKeyConfigured: runtime.apiKeyConfigured,
         apiKeySource: runtime.apiKeySource,
-        apiKey: '',
-        clearApiKey: false,
+        apiKeyStored: runtime.apiKeyStored,
+        apiKey: runtime.apiKeyStored ? STORED_API_KEY_MASK : '',
         baseUrl,
         home: stringValue(options.home),
         profileHome: stringValue(options.profileHome),
@@ -128,11 +131,19 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
 function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
   const runtimes: AgentSettingsUpdate['runtimes'] = [];
   for (const runtime of draft.runtimes) {
-    const apiKey = runtime.clearApiKey
-      ? null
-      : runtime.apiKey.trim()
-        ? runtime.apiKey.trim()
-        : undefined;
+    const rawApiKey = runtime.apiKey.trim();
+    let apiKey: string | null | undefined;
+    if (rawApiKey === STORED_API_KEY_MASK) {
+      apiKey = undefined;
+    } else if (rawApiKey === '') {
+      apiKey = null;
+    } else if (MASK_ONLY.test(rawApiKey)) {
+      throw new Error(
+        `API key for ${runtime.id} is incomplete. Enter a full key, or clear the field and save to remove the stored key.`,
+      );
+    } else {
+      apiKey = rawApiKey;
+    }
     const baseUrl = runtime.baseUrl.trim() ? runtime.baseUrl.trim() : null;
     if (runtime.adapter === 'builtin:codex') {
       runtimes.push({ id: runtime.id, apiKey, baseUrl });
@@ -153,14 +164,79 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
 function apiKeySourceLabel(source: AgentApiKeySource | null): string {
   switch (source) {
     case 'config':
-      return 'from config.yaml';
+      return 'config.yaml';
     case 'environment':
-      return 'from process environment';
+      return 'the environment';
     case 'credentials-file':
-      return 'from DSH credentials file';
+      return 'the DSH credentials file';
     default:
       return 'not configured';
   }
+}
+
+function apiKeyBadge(runtime: RuntimeDraft): { label: string; tone: 'good' | 'muted' } {
+  if (runtime.apiKeyStored) return { label: 'Key saved', tone: 'good' };
+  if (!runtime.apiKeyConfigured) return { label: 'No key', tone: 'muted' };
+  switch (runtime.apiKeySource) {
+    case 'environment':
+      return { label: 'Using environment key', tone: 'good' };
+    case 'credentials-file':
+      return { label: 'Using DSH credentials file', tone: 'good' };
+    default:
+      return { label: 'Key configured', tone: 'good' };
+  }
+}
+
+function runtimeIdSubtitle(runtime: RuntimeDraft): string | undefined {
+  const defaultIds: Record<string, string> = {
+    'builtin:codex': 'codex',
+    'builtin:dsh': 'dsh',
+    'builtin:fake': 'fake',
+  };
+  return runtime.id === defaultIds[runtime.adapter] ? undefined : runtime.id;
+}
+
+function ApiKeyField({
+  runtime,
+  label,
+  saveTarget,
+  onChange,
+}: {
+  runtime: RuntimeDraft;
+  label: string;
+  saveTarget: string;
+  onChange: (value: string) => void;
+}) {
+  const showingMask = runtime.apiKey === STORED_API_KEY_MASK;
+  const placeholder = runtime.apiKeyStored
+    ? runtime.apiKey === ''
+      ? 'Save to clear the stored key'
+      : ''
+    : runtime.apiKeyConfigured
+      ? 'Enter a key to override'
+      : 'Not configured';
+  const hint = runtime.apiKeyStored
+    ? `The saved key is shown as asterisks. Enter a new key to replace it, or clear the field and save to remove it. ${saveTarget}`
+    : runtime.apiKeyConfigured
+      ? `A key is already available in ${apiKeySourceLabel(runtime.apiKeySource)}. Enter a key to store an override; leave blank to keep using it.`
+      : `Enter an API key. ${saveTarget}`;
+  return (
+    <Field label={label} hint={hint}>
+      <input
+        type={showingMask ? 'text' : 'password'}
+        autoComplete="new-password"
+        spellCheck={false}
+        value={runtime.apiKey}
+        placeholder={placeholder}
+        onFocus={(event) => {
+          if (event.currentTarget.value === STORED_API_KEY_MASK) {
+            event.currentTarget.select();
+          }
+        }}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </Field>
+  );
 }
 
 export function SettingsPage() {
@@ -234,194 +310,123 @@ export function SettingsPage() {
     }
   };
 
+  const providerRuntimes = (draft?.runtimes ?? []).filter(
+    (runtime) => runtime.adapter === 'builtin:codex' || runtime.adapter === 'builtin:dsh',
+  );
+
   return (
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Agent runtime credentials and deployment endpoints. Nodes and node cards choose their own agent runtime and model."
+        subtitle="Provider credentials, endpoints, and environment variables."
       />
-      <InfoBanner>
-        Agent runtime credentials and endpoints live in the deployment layer (<code>DSH_HOME</code> for DSH,
-        <code>CODEX_HOME</code> for Codex). Model and provider are configured directly on each node or reusable
-        node card in the Template Editor. Stored credentials are never returned by the API. Script workers and
-        AI prompt placeholders read the environment variables configured below.
-      </InfoBanner>
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
-      <div className="card">
-        <div className="card-head">
-          <h2>Agent runtime configuration</h2>
-          <span className="muted small">Editable deployment configuration · applies to future attempts</span>
+      {settingsQuery.isLoading ? (
+        <div className="card">
+          <Loading label="Loading settings…" />
         </div>
-        <p className="muted small">
-          API keys and runtime endpoints are written to{' '}
-          <code>{system.data?.configFile ?? 'app-data/config.yaml'}</code>. Existing environment variables and
-          DSH credential files are still considered by the adapters.
-        </p>
-        {settingsQuery.isLoading ? (
-          <Loading label="Loading agent configuration…" />
-        ) : settingsQuery.error ? (
+      ) : settingsQuery.error ? (
+        <div className="card">
           <ErrorBanner message={errorMessage(settingsQuery.error)} />
-        ) : draft ? (
-          <>
+        </div>
+      ) : draft ? (
+        <>
             <ErrorBanner message={localError} />
             {feedback && <InfoBanner>{feedback}</InfoBanner>}
 
-            {draft.runtimes.map((runtime) => {
-              const editable =
-                runtime.adapter === 'builtin:codex' || runtime.adapter === 'builtin:dsh';
+            {providerRuntimes.length === 0 && (
+              <div className="card">
+                <p className="muted small">No configurable providers are registered.</p>
+              </div>
+            )}
+
+            {providerRuntimes.map((runtime) => {
+              const badge = apiKeyBadge(runtime);
+              const subtitle = runtimeIdSubtitle(runtime);
+              const isCodex = runtime.adapter === 'builtin:codex';
               return (
-                <div className="runtime-card" key={runtime.id} style={{ marginBottom: 12 }}>
+                <div className="card" key={runtime.id}>
                   <div className="card-head">
                     <div>
-                      <div className="card-title">
-                        <code>{runtime.id}</code> · {runtime.adapter}
-                      </div>
-                      <div className="muted small">
-                        API key: {apiKeySourceLabel(runtime.apiKeySource)}
-                      </div>
+                      <h2>{agentAdapterLabel(runtime.adapter)}</h2>
+                      {subtitle && <div className="muted small">{subtitle}</div>}
                     </div>
-                    <span className={`pill ${runtime.apiKeyConfigured ? 'good' : 'muted'}`}>
-                      {runtime.apiKeyConfigured ? 'API key configured' : 'No API key'}
-                    </span>
+                    <span className={`pill ${badge.tone}`}>{badge.label}</span>
                   </div>
-                  {runtime.adapter === 'builtin:codex' ? (
-                    <>
-                      <Field
-                        label="Codex API key"
-                        hint="Leave blank to keep the current key. Saving stores the value in config.yaml."
-                      >
+                  <ApiKeyField
+                    runtime={runtime}
+                    label="API key"
+                    saveTarget={
+                      isCodex
+                        ? 'Saving stores the key in config.yaml.'
+                        : 'Saving stores the key as DEEPSEEK_API_KEY in the runtime environment.'
+                    }
+                    onChange={(value) => updateRuntime(runtime.id, { apiKey: value })}
+                  />
+                  <Field
+                    label="Base URL"
+                    hint={
+                      isCodex
+                        ? 'Optional OpenAI-compatible endpoint. Blank uses the default.'
+                        : 'Optional DSH provider endpoint. Blank uses the default.'
+                    }
+                  >
+                    <input
+                      value={runtime.baseUrl}
+                      placeholder={
+                        isCodex ? 'https://api.example.com/v1' : 'https://api.deepseek.com'
+                      }
+                      onChange={(event) =>
+                        updateRuntime(runtime.id, { baseUrl: event.target.value })
+                      }
+                    />
+                  </Field>
+                  {runtime.adapter === 'builtin:dsh' && (
+                    <details className="prompt-details">
+                      <summary>Advanced settings</summary>
+                      <Field label="DSH home" hint="Optional deployment DSH_HOME. Blank uses DSH_HOME or ~/.dsh.">
                         <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={runtime.apiKey}
-                          disabled={runtime.clearApiKey}
-                          placeholder={
-                            runtime.apiKeyConfigured
-                              ? 'Configured — leave blank to keep'
-                              : 'Not configured'
-                          }
+                          value={runtime.home}
                           onChange={(event) =>
-                            updateRuntime(runtime.id, { apiKey: event.target.value })
+                            updateRuntime(runtime.id, { home: event.target.value })
                           }
                         />
                       </Field>
-                      <label className="checkbox">
+                      <Field label="Profile home" hint="Writable home for the auto-provisioned worker profile.">
                         <input
-                          type="checkbox"
-                          checked={runtime.clearApiKey}
+                          value={runtime.profileHome}
                           onChange={(event) =>
-                            updateRuntime(runtime.id, {
-                              clearApiKey: event.target.checked,
-                              apiKey: event.target.checked ? '' : runtime.apiKey,
-                            })
-                          }
-                        />
-                        Clear stored API key (config value only)
-                      </label>
-                      <Field label="Base URL" hint="Optional OpenAI-compatible endpoint. Blank uses the SDK default.">
-                        <input
-                          value={runtime.baseUrl}
-                          placeholder="https://api.example.com/v1"
-                          onChange={(event) =>
-                            updateRuntime(runtime.id, { baseUrl: event.target.value })
+                            updateRuntime(runtime.id, { profileHome: event.target.value })
                           }
                         />
                       </Field>
-                    </>
-                  ) : runtime.adapter === 'builtin:dsh' ? (
-                    <>
-                      <Field
-                        label="DeepSeek API key"
-                        hint="Leave blank to keep the current key. Saving writes DEEPSEEK_API_KEY into the runtime env."
-                      >
+                      <Field label="Worker profile" hint="DSH worker profile name. Normally workflow-worker.">
                         <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={runtime.apiKey}
-                          disabled={runtime.clearApiKey}
-                          placeholder={
-                            runtime.apiKeyConfigured
-                              ? 'Configured — leave blank to keep'
-                              : 'Not configured'
-                          }
+                          value={runtime.workerProfile}
+                          placeholder="workflow-worker"
                           onChange={(event) =>
-                            updateRuntime(runtime.id, { apiKey: event.target.value })
+                            updateRuntime(runtime.id, { workerProfile: event.target.value })
                           }
                         />
                       </Field>
-                      <label className="checkbox">
-                        <input
-                          type="checkbox"
-                          checked={runtime.clearApiKey}
-                          onChange={(event) =>
-                            updateRuntime(runtime.id, {
-                              clearApiKey: event.target.checked,
-                              apiKey: event.target.checked ? '' : runtime.apiKey,
-                            })
-                          }
-                        />
-                        Clear stored API key (config value only)
-                      </label>
-                      <Field label="Base URL" hint="Optional DSH provider base URL (DEEPSEEK_BASE_URL).">
-                        <input
-                          value={runtime.baseUrl}
-                          placeholder="https://api.deepseek.com"
-                          onChange={(event) =>
-                            updateRuntime(runtime.id, { baseUrl: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <details className="prompt-details">
-                        <summary>Advanced DSH runtime paths</summary>
-                        <Field label="DSH home" hint="Optional deployment DSH_HOME. Blank uses DSH_HOME or ~/.dsh.">
-                          <input
-                            value={runtime.home}
-                            onChange={(event) =>
-                              updateRuntime(runtime.id, { home: event.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="Profile home" hint="Writable home for the auto-provisioned worker profile.">
-                          <input
-                            value={runtime.profileHome}
-                            onChange={(event) =>
-                              updateRuntime(runtime.id, { profileHome: event.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="Worker profile" hint="DSH worker profile name. Normally workflow-worker.">
-                          <input
-                            value={runtime.workerProfile}
-                            placeholder="workflow-worker"
-                            onChange={(event) =>
-                              updateRuntime(runtime.id, { workerProfile: event.target.value })
-                            }
-                          />
-                        </Field>
-                      </details>
-                    </>
-                  ) : (
-                    <p className="muted small">
-                      This adapter has no visual credential editor. Its options stay unchanged when you save.
-                    </p>
+                    </details>
                   )}
                 </div>
               );
             })}
 
-            <div className="sidebar-section">
+            <div className="card">
               <div className="card-head">
-                <h3>Environment variables</h3>
+                <h2>Environment variables</h2>
                 <span className="muted small">.env format</span>
               </div>
               <p className="muted small">
-                One <code>KEY=value</code> per line; lines starting with <code>#</code> are comments. Scripts
-                receive these as <code>process.env</code> and through the stage context. AI stage prompts can
-                reference them as <code>{'${KEY}'}</code>. Secret-looking values are masked after saving; values
-                used in prompts are sent to the selected agent runtime.
+                One <code>KEY=value</code> per line; <code>#</code> starts a comment. Scripts read them from{' '}
+                <code>process.env</code>; prompts expand <code>{'${KEY}'}</code>. Secret values are masked
+                after saving, and prompt values are sent to the selected agent runtime.
               </p>
-              <Field label="Environment (.env)">
+              <Field label="Variables">
                 <textarea
                   className="mono-textarea"
                   rows={8}
@@ -433,14 +438,14 @@ export function SettingsPage() {
               </Field>
             </div>
 
-            <div className="button-row">
+            <div className="button-row settings-actions">
               <button
                 type="button"
                 className="button primary"
                 disabled={save.isPending}
                 onClick={onSave}
               >
-                {save.isPending ? 'Saving…' : 'Save configuration'}
+                {save.isPending ? 'Saving…' : 'Save changes'}
               </button>
               <button
                 type="button"
@@ -448,125 +453,124 @@ export function SettingsPage() {
                 disabled={save.isPending || settingsQuery.isFetching}
                 onClick={() => void reloadDraft()}
               >
-                {settingsQuery.isFetching ? 'Loading…' : 'Discard changes / reload'}
+                {settingsQuery.isFetching ? 'Loading…' : 'Discard changes'}
               </button>
             </div>
             <p className="muted small">
-              Nodes and node cards configure the agent runtime and model directly. This page only provides the
-              shared runtime credentials and endpoints for those agents.
+              Changes apply to new attempts. Existing attempts keep the configuration they started with.
             </p>
           </>
         ) : null}
-      </div>
 
       <div className="card">
         <div className="card-head">
-          <h2>Local application</h2>
-          <span className="muted small">File-based configuration and paths</span>
+          <h2>System</h2>
+          <span className="muted small">Paths, runtimes, and build details</span>
         </div>
-        {system.isLoading ? (
-          <Loading label="Loading application info…" />
-        ) : system.data ? (
-          <dl className="kv">
-            <dt>Version</dt>
-            <dd>{system.data.version}</dd>
-            <dt>App data</dt>
-            <dd>
-              <code>{system.data.appDataDir}</code>
-            </dd>
-            <dt>Config file</dt>
-            <dd>
-              <code>{system.data.configFile}</code>
-            </dd>
-            <dt>Templates</dt>
-            <dd>
-              <code>{system.data.templatesDir}</code>
-            </dd>
-            <dt>Node cards</dt>
-            <dd>
-              <code>{system.data.nodeCardsDir}</code>
-            </dd>
-            <dt>Projects</dt>
-            <dd>
-              <code>{system.data.projectsDir}</code>
-            </dd>
-            <dt>AI concurrency</dt>
-            <dd>{system.data.aiConcurrency}</dd>
-            <dt>Configured server</dt>
-            <dd>
-              {system.data.server.host}:{system.data.server.port}
-            </dd>
-          </dl>
-        ) : null}
-        <p className="muted small">
-          Agent runtime credentials and endpoints are editable above and persisted to <code>config.yaml</code>.
-          Server host/port and filesystem paths remain deployment-file settings. The settings page has no account
-          or team settings.
-        </p>
-      </div>
 
-      <div className="card">
-        <div className="card-head">
-          <h2>Agent runtimes</h2>
-          <span className="muted small">Registered adapters and health</span>
-        </div>
-        {runtimes.isLoading ? (
-          <Loading label="Checking runtimes…" />
-        ) : (runtimes.data ?? []).length === 0 ? (
-          <p className="muted small">No agent runtimes are configured.</p>
-        ) : (
-          <div className="runtime-grid">
-            {(runtimes.data ?? []).map((runtime) => (
-              <div className="runtime-card" key={runtime.id}>
-                <div className="project-card-head">
-                  <div>
-                    <div className="card-title">{runtime.displayName ?? runtime.id}</div>
-                    <div className="muted small">
-                      <code>{runtime.id}</code> · adapter <code>{runtime.adapter}</code>
-                      {runtime.adapterVersion ? ` · v${runtime.adapterVersion}` : ''}
-                      {runtime.protocolVersion ? ` · protocol ${runtime.protocolVersion}` : ''}
+        <details className="prompt-details">
+          <summary>Local application</summary>
+          {system.isLoading ? (
+            <Loading label="Loading application info…" />
+          ) : system.data ? (
+            <dl className="kv">
+              <dt>Version</dt>
+              <dd>{system.data.version}</dd>
+              <dt>App data</dt>
+              <dd>
+                <code>{system.data.appDataDir}</code>
+              </dd>
+              <dt>Config file</dt>
+              <dd>
+                <code>{system.data.configFile}</code>
+              </dd>
+              <dt>Templates</dt>
+              <dd>
+                <code>{system.data.templatesDir}</code>
+              </dd>
+              <dt>Node cards</dt>
+              <dd>
+                <code>{system.data.nodeCardsDir}</code>
+              </dd>
+              <dt>Projects</dt>
+              <dd>
+                <code>{system.data.projectsDir}</code>
+              </dd>
+              <dt>AI concurrency</dt>
+              <dd>{system.data.aiConcurrency}</dd>
+              <dt>Configured server</dt>
+              <dd>
+                {system.data.server.host}:{system.data.server.port}
+              </dd>
+            </dl>
+          ) : null}
+          <p className="muted small">
+            Server host/port and filesystem paths stay in deployment files.
+          </p>
+        </details>
+
+        <details className="prompt-details">
+          <summary>Agent runtimes</summary>
+          {runtimes.isLoading ? (
+            <Loading label="Checking runtimes…" />
+          ) : (runtimes.data ?? []).length === 0 ? (
+            <p className="muted small">No agent runtimes are configured.</p>
+          ) : (
+            <div className="runtime-grid">
+              {(runtimes.data ?? []).map((runtime) => (
+                <div className="runtime-card" key={runtime.id}>
+                  <div className="project-card-head">
+                    <div>
+                      <div className="card-title">
+                        {runtime.displayName ?? agentAdapterLabel(runtime.adapter)}
+                      </div>
+                      <div className="muted small">
+                        <code>{runtime.id}</code>
+                        {runtime.adapterVersion ? ` · v${runtime.adapterVersion}` : ''}
+                        {runtime.protocolVersion ? ` · protocol ${runtime.protocolVersion}` : ''}
+                      </div>
                     </div>
+                    <span className={`pill ${runtime.health?.ok ? 'good' : 'bad'}`}>
+                      {runtime.health?.ok ? 'Healthy' : 'Unavailable'}
+                    </span>
                   </div>
-                  <span className={`pill ${runtime.health?.ok ? 'good' : 'bad'}`}>
-                    {runtime.health?.ok ? 'Healthy' : 'Unavailable'}
-                  </span>
+                  {runtime.health?.details && (
+                    <p className="muted small">{runtime.health.details}</p>
+                  )}
+                  <div className="muted small">
+                    {runtime.health?.checkedAt
+                      ? `Checked ${relativeTime(runtime.health.checkedAt)}`
+                      : 'Health has not been checked.'}
+                  </div>
+                  {runtime.capabilities && (
+                    <details className="prompt-details">
+                      <summary>Capabilities</summary>
+                      <pre>{JSON.stringify(runtime.capabilities, null, 2)}</pre>
+                    </details>
+                  )}
                 </div>
-                {runtime.health?.details && <p className="muted small">{runtime.health.details}</p>}
-                <div className="muted small">
-                  {runtime.health?.checkedAt
-                    ? `Checked ${relativeTime(runtime.health.checkedAt)}`
-                    : 'Health has not been checked.'}
-                </div>
-                {runtime.capabilities && (
-                  <details className="prompt-details">
-                    <summary>Capabilities</summary>
-                    <pre>{JSON.stringify(runtime.capabilities, null, 2)}</pre>
-                  </details>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+              ))}
+            </div>
+          )}
+        </details>
 
-      <div className="card">
-        <div className="card-head">
-          <h2>Version scope</h2>
-        </div>
-        <ul className="scope-list">
-          <li>Single owner, local trusted machine; there is no login or multi-user access control.</li>
-          <li>No artifact versions, diffs, or rollback; overwritten content is gone.</li>
-          <li>No Run layer; rework and retries are expressed by node rounds.</li>
-          <li>No realtime collaboration, mentions, or external notifications.</li>
-          <li>No user/team/permission management UI or API.</li>
-          <li>
-            Sessions and attempt traces live under each project&apos;s <code>progress/runtime/</code>. Runtime
-            installation and credentials never move with a project.
-          </li>
-        </ul>
-        <p className="muted small">
-          This build exposes local HTTP on loopback only by default. Do not expose it to untrusted networks.
-        </p>
+        <details className="prompt-details">
+          <summary>Version scope</summary>
+          <ul className="scope-list">
+            <li>Single owner, local trusted machine; there is no login or multi-user access control.</li>
+            <li>No artifact versions, diffs, or rollback; overwritten content is gone.</li>
+            <li>No Run layer; rework and retries are expressed by node rounds.</li>
+            <li>No realtime collaboration, mentions, or external notifications.</li>
+            <li>No user/team/permission management UI or API.</li>
+            <li>
+              Sessions and attempt traces live under each project&apos;s <code>progress/runtime/</code>. Runtime
+              installation and credentials never move with a project.
+            </li>
+          </ul>
+          <p className="muted small">
+            This build exposes local HTTP on loopback only by default. Do not expose it to untrusted networks.
+          </p>
+        </details>
       </div>
     </div>
   );
