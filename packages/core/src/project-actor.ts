@@ -240,8 +240,6 @@ export class ProjectActor {
   // ---------------------------------------------------------------------------
 
   async init(): Promise<void> {
-    await ensureDir(path.join(this.workspaceDir, 'inputs'));
-    await ensureDir(path.join(this.workspaceDir, 'artifacts'));
     await ensureDir(path.join(this.workspaceDir, 'records'));
     await ensureDir(path.join(this.progressDir, 'nodes'));
     await ensureDir(path.join(this.progressDir, 'questions'));

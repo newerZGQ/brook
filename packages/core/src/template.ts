@@ -178,17 +178,19 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
   if (p.includes('\0')) return 'path contains an invalid character';
   if (p.split('/').some((seg) => seg === '..')) return 'path must not contain ".."';
   const normalized = path.posix.normalize(p);
+  if (normalized === '.' || normalized === '') {
+    return 'path must name a file or directory inside the workspace';
+  }
   if (normalized.startsWith('..')) return 'path escapes workspace';
   if (normalized !== p && !p.endsWith('/')) return 'path must be normalized';
   const isDir = p.endsWith('/');
   if (kind === 'output') {
-    if (!p.startsWith('artifacts/')) return 'outputs must be under artifacts/';
     if (isDir) return 'outputs must be files, not directories';
     if (normalized !== p) return 'path must be normalized';
+    if (normalized === 'records' || normalized.startsWith('records/')) {
+      return 'outputs cannot be written under records/';
+    }
     return undefined;
-  }
-  if (!p.startsWith('inputs/') && !p.startsWith('artifacts/')) {
-    return 'inputs must be under inputs/ or artifacts/';
   }
   if (isDir && normalized !== p) return 'path must be normalized';
   return undefined;
@@ -197,8 +199,10 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
 export function checkInitialInputPath(p: string): string | undefined {
   const problem = checkIoPath(p, 'input');
   if (problem) return problem;
-  if (!p.startsWith('inputs/')) return 'initial inputs must be under inputs/';
   if (p.endsWith('/')) return 'initial inputs must be files, not directories';
+  if (p === 'records' || p.startsWith('records/')) {
+    return 'initial inputs cannot be written under records/';
+  }
   return undefined;
 }
 
@@ -385,25 +389,6 @@ export function validateTemplate(
           nodeId: node.id,
           severity: 'error',
         });
-      }
-      if (io.path.startsWith('artifacts/')) {
-        const ancestors = graph?.ancestors.get(node.id) ?? [];
-        const isDir = io.path.endsWith('/');
-        const match = ancestors.some((ancestorId) => {
-          const ancestor = nodeMap.get(ancestorId);
-          if (!ancestor) return false;
-          return ancestor.outputs.some((out) =>
-            isDir ? out.path.startsWith(io.path) : out.path === io.path,
-          );
-        });
-        if (!match) {
-          errors.push({
-            code: 'input_not_from_ancestor',
-            message: `node "${node.id}" input "${io.path}" must be an output of an ancestor node`,
-            nodeId: node.id,
-            severity: 'error',
-          });
-        }
       }
     }
   }

@@ -339,9 +339,8 @@ owner 在评审节点可执行：
 ```text
 <project>/
 ├── workspace/
-│   ├── inputs/                  # 用户输入，可为任意文件
-│   ├── artifacts/               # 当前产物文件（Markdown/纯文本为主）
-│   └── records/                 # 自动生成的评审/批准记录（可读文件）
+│   ├── records/                 # 自动生成的评审/批准记录（系统保留，可读不可写）
+│   └── ...                      # 任意工作区相对路径；输入和产物可位于任意团队目录
 └── progress/
     ├── project.yaml             # 项目元数据与 owner（本机）
     ├── workflow.yaml            # 从模板复制的固定流程定义

@@ -129,15 +129,21 @@ Deleted built-in entries are not recreated on restart.
 Every workflow template must define at least one **initial input document**. A template may
 carry one or more documents, such as Markdown/plain-text files created in the template
 editor or uploaded files stored in the template definition as base64. Each document has a
-workspace-relative path under `inputs/` and an optional description.
+workspace-relative file path and an optional description; the editor defaults to paths under
+`inputs/`, but any workspace folder (for example a team folder) is allowed.
 
 Creating a project copies every initial input document into that project's `workspace/` at
 its declared path before the project starts. The project then owns those files: later
 template edits and other projects do not affect them. The built-in Requirements Development
 template ships with `inputs/requirement-notes.md` for the owner to fill in. Template
-validation rejects templates with no initial input, paths outside `inputs/`, duplicate
-paths, or empty document content. Initial input documents are workflow-level; node cards
-do not carry them.
+validation rejects templates with no initial input, duplicate paths, paths that escape the
+workspace or target the system-managed `records/` folder, or empty document content. Initial
+input documents are workflow-level; node cards do not carry them.
+
+Node inputs and outputs also accept any workspace-relative path. There is no required
+folder layout: different teams can keep files in different folders. Only `records/` is
+reserved for system-generated files, and outputs must be files (not directories). The
+built-in template's `inputs/` and `artifacts/` folders are a convention, not a requirement.
 
 ## Workers: AI and TypeScript scripts
 
@@ -418,8 +424,8 @@ Core rules implemented:
 - AI retries are attempts inside a round (`retries + 1` attempts), not new rounds. Timeout,
   adapter failure, contract failure, and restart loss all follow the same retry policy.
 - Attempt outputs are written to a staging area, validated for the declared output
-  contract, and only then atomically committed to `workspace/artifacts/`. Failed attempts
-  never leave partial artifacts.
+  contract, and only then atomically committed to their declared workspace paths. Failed
+  attempts never leave partial artifacts.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
   node/project/template revisions for optimistic concurrency.
@@ -441,9 +447,8 @@ Project layout:
 
 ```text
 workspace/
-  inputs/
-  artifacts/
-  records/
+  ...            # arbitrary workspace-relative input/output paths
+  records/       # system-generated records (read-only through the API)
 progress/
   project.yaml
   workflow.yaml

@@ -119,6 +119,21 @@ function transitionId(edge: { from: string; to: string }): string {
   return `transition:${edge.from}->${edge.to}`;
 }
 
+function initialInputPathError(path: string): string | null {
+  if (!path) return 'Document path is required.';
+  if (path.endsWith('/')) return 'Document path must be a file, not a directory.';
+  if (path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
+    return 'Document path must be a workspace-relative path with forward slashes.';
+  }
+  if (path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return 'Document path must be normalized and must not contain "..".';
+  }
+  if (path === 'records' || path.startsWith('records/')) {
+    return 'Document path cannot be under records/.';
+  }
+  return null;
+}
+
 export function TemplateEditorPage() {
   const { templateId = '' } = useParams();
   const templateQuery = useTemplate(templateId);
@@ -234,8 +249,9 @@ export function TemplateEditorPage() {
     if (!draft || !inputEditor) return;
     const editorIndex = inputEditor.index;
     const path = inputPath.trim();
-    if (!path || !path.startsWith('inputs/') || path.endsWith('/')) {
-      setInputError('Document path must be a file under inputs/ (for example inputs/notes.md).');
+    const pathError = initialInputPathError(path);
+    if (pathError) {
+      setInputError(pathError);
       return;
     }
     if (draft.initial_inputs.some((doc, index) => doc.path === path && index !== editorIndex)) {
@@ -1080,7 +1096,7 @@ export function TemplateEditorPage() {
                   <div className="io-row" key={index}>
                     <input
                       value={io.path}
-                      placeholder="inputs/notes.md or inputs/"
+                      placeholder="team-a/notes.md or team-a/"
                       onChange={(event) =>
                         setIo(
                           selectedNode,
@@ -1145,7 +1161,7 @@ export function TemplateEditorPage() {
                   <div className="io-row" key={index}>
                     <input
                       value={io.path}
-                      placeholder="artifacts/prd.md"
+                      placeholder="team-b/prd.md"
                       onChange={(event) =>
                         setIo(
                           selectedNode,
@@ -1249,7 +1265,7 @@ export function TemplateEditorPage() {
           <ErrorBanner message={inputError} />
           <Field
             label="Document path"
-            hint="Workspace-relative file path under inputs/ (for example inputs/notes.md). Must be unique."
+            hint="Workspace-relative file path (for example team-a/notes.md). Must be unique."
           >
             <input value={inputPath} onChange={(event) => setInputPath(event.target.value)} autoFocus />
           </Field>

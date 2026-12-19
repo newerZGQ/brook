@@ -83,7 +83,7 @@ export function FilesPage() {
   })();
   const readOnly = isRecord || !!lockedByNode;
 
-  const targetDir = dir.startsWith('inputs') || dir.startsWith('artifacts') ? dir : 'inputs';
+  const targetDir = dir;
 
   useEffect(() => {
     const data = fileContent.data;
@@ -183,7 +183,7 @@ export function FilesPage() {
   };
 
   const openNewFileModal = () => {
-    setNewPath(`${targetDir}/untitled.md`);
+    setNewPath(`${targetDir ? `${targetDir}/` : ''}untitled.md`);
     setNewContent('');
     setShowNewFile(true);
   };
@@ -215,22 +215,6 @@ export function FilesPage() {
         breadcrumb={<Link to={`/projects/${projectId}`}>← Project</Link>}
         title="Files"
         subtitle="Workspace files are saved directly and have no version history. Review records are generated and read-only."
-        actions={
-          <>
-            <Link className="button" to={`/projects/${projectId}`}>
-              Project
-            </Link>
-            <Link className="button" to={`/projects/${projectId}/files?dir=inputs`}>
-              Inputs
-            </Link>
-            <Link className="button" to={`/projects/${projectId}/files?dir=artifacts`}>
-              Artifacts
-            </Link>
-            <Link className="button" to={`/projects/${projectId}/files?dir=records`}>
-              Records
-            </Link>
-          </>
-        }
       />
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <InfoBanner>
@@ -288,7 +272,7 @@ export function FilesPage() {
             />
           </div>
           <p className="muted small">
-            Uploads go to <code>{targetDir}/</code>.
+            Uploads go to <code>{targetDir ? `${targetDir}/` : 'workspace root'}</code>.
           </p>
           {directory.isLoading ? (
             <Loading label="Loading directory…" />
@@ -451,7 +435,7 @@ export function FilesPage() {
         >
           <Field
             label="Workspace-relative path"
-            hint="Must be under inputs/ or artifacts/. Example: artifacts/new-section.md"
+            hint="Workspace-relative path. Example: team-a/new-section.md"
           >
             <input value={newPath} onChange={(event) => setNewPath(event.target.value)} autoFocus />
           </Field>

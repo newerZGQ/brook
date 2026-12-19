@@ -36,7 +36,7 @@
 | D3 | DSH 状态位置 | DSH 适配器的 `DSH_HOME`（profile、插件、凭据）在部署层；会话持久化 root 通过每次启动的 launch patch 指向 `<project>/progress/runtime/dsh/sessions` | 满足“项目内保存会话日志/运行状态，安装和凭据不随项目走”；其他适配器沿用 `progress/runtime/<runtime-id>/` 约定。 |
 | D4 | 状态存储 | 文件系统：YAML 检查点（project/workflow/node）+ 追加式 `events.jsonl` + 小命令日志（journal）；无数据库 | 本地轻量、可读、可携带；满足 AC-15、S8。 |
 | D5 | 写入模型 | 单例 Service + 每项目一个串行 actor/命令队列；命令日志保证跨文件写入可恢复；节点 revision 做乐观并发控制 | 消除并发写；防止双击、陈旧 UI 造成重复 Approve/重试。 |
-| D6 | AI 写入隔离 | attempt 开始时生成只读输入/当前产物快照和可写 staging；Agent 只能通过工具桥或受限 sandbox 接触这些材料；attempt 成功并通过输出契约后，Service 原子提交到 `workspace/artifacts/` | 超时/崩溃不会留下半成品；不产生版本历史；不同适配器共享同一输出契约。 |
+| D6 | AI 写入隔离 | attempt 开始时生成只读输入/当前产物快照和可写 staging；Agent 只能通过工具桥或受限 sandbox 接触这些材料；attempt 成功并通过输出契约后，Service 原子提交到 workspace 中声明的输出路径 | 超时/崩溃不会留下半成品；不产生版本历史；不同适配器共享同一输出契约。 |
 | D7 | Agent 安全基线 | 所有适配器必须满足：无未受控 shell/任意网络、只读声明输入、只写声明产物、无人工交互、可取消、凭据只在部署层。DSH 用专用 worker profile + 工具 guard；文件编辑型 agent 可通过真实隔离 sandbox 接入；无法满足基线的不得启用 | 后续接入其他 agent 时不降低 PRD 的 I/O 与安全保证；适配器通过统一的 conformance 测试。 |
 | D8 | 返工传播 | Reopen 与 Request changes 统一使用“失效 + 依赖门控”的调度：被影响节点进入新一轮，按依赖拓扑依次重新执行；请求评审的节点在新内容到齐后进入新评审轮 | 避免上游已改、下游仍是旧 passed 内容的脏通过；与 PRD 的 Reopen 连带和评审节点加轮规则一致。细节见 §6.7。 |
 | D9 | 派生数据 | 收件箱、评审记录文件、项目状态均为派生投影；可从节点状态 + 事件重建 | 文件可被直接编辑；派生文件出错不影响真实状态。 |
@@ -158,9 +158,8 @@ docs/
 ```text
 <project>/
 ├── workspace/
-│   ├── inputs/               # 用户输入，任意格式
-│   ├── artifacts/            # 当前产物（Markdown/纯文本）
-│   └── records/              # 派生的人读评审/批准记录
+│   ├── records/              # 派生的人读评审/批准记录（系统保留）
+│   └── ...                   # 任意工作区相对路径；输入和产物可位于任意团队目录
 └── progress/
     ├── project.yaml
     ├── workflow.yaml         # 创建时复制的固定流程定义
@@ -272,7 +271,7 @@ rework:
 
 - `nodes[].pass_method`：`owner_submit`、`ai_ready`、`review`。
 - `ai` 可选；出现时必须含非空 `prompt`、`agent`（逻辑 Agent Profile id）、非负 `retries`、正 `timeout_seconds`。模板不记录 runtime 类型、模型或凭据，这些由部署层的 Agent Profile 绑定。
-- `inputs` 路径相对 workspace，只允许 `inputs/` 或 `artifacts/`（目录以 `/` 结尾）；`outputs` 只允许 `artifacts/` 文件。
+- `inputs` 和 `outputs` 路径相对 workspace，不得使用绝对路径、反斜杠、`..` 或越出工作区；不得要求固定的目录前缀。输入可以是文件或目录（目录以 `/` 结尾），输出必须是文件；`records/` 由系统保留，不得作为输出或初始输入路径。
 - `edges` 定义普通后续关系；节点在所有入边来源都 passed 后才可开始。多条入边即 AND 汇聚。
 - `rework[node]` 仅 review 节点声明，目标必须位于该节点出发的反向祖先集合中（通过 `edges` 可到达 review 节点）；否则返回模板校验错误。
 - Reopen 的行为固定为“连带重开所有 passed 下游”，不在模板中配置。
@@ -334,7 +333,7 @@ updated_at: 2026-12-18T11:00:00Z
 - `status`、`round`、`phase`、`waiting_reason`、`failure_reason` 是状态机持久字段。
 - `revision` 每次节点状态变化递增；API 写动作用 `If-Match` 携带它。
 - `phase` 只在 `running` 时写入。`round` 在 `not_run` 时为 0。
-- 当前产物不复制进 node.yaml；由 workflow 声明 + `workspace/artifacts/` 当前文件决定。
+- 当前产物不复制进 node.yaml；由 workflow 声明 + workspace 中对应输出路径的当前文件决定。
 
 ### 5.5 评论、变更请求、事件
 
@@ -696,9 +695,9 @@ canonical 操作：
 核心统一校验：
 
 - 输入只读；不允许写 inputs/current；
-- 输出只接受声明的 `artifacts/` 路径；
+- 输出只接受声明的输出路径；
 - staging 中未声明的文件不提交（记录并丢弃）；
-- attempt 结束且必需输出均在本 attempt 写入、内容为合法 UTF-8 文本时，核心提交 staging 到 `workspace/artifacts/`；
+- attempt 结束且必需输出均在本 attempt 写入、内容为合法 UTF-8 文本时，核心按声明的输出路径提交 staging 到 workspace；
 - 提交与状态更新在项目 actor 内串行进行，token/路径在 attempt 失效后拒绝访问。
 
 对 out-of-process 适配器，Worker Tool API 还提供本机 HTTP 入口 `POST /internal/attempts/:attemptId/tool`（attempt token + 协议版本头）；工具插件/MCP server 通过它访问。对 in-process 适配器，可以直接调用 `AttemptHost.tools`。未来适配器无论使用哪种 transport，都必须实现相同的四个操作和校验语义。
@@ -810,7 +809,7 @@ attempt 开始（调用适配器 `start` 前）：
 
 结束时：
 
-- 成功且契约满足：只把 `staging/` 中**声明的输出路径**原子提交到 `workspace/artifacts/`（临时文件 + rename + fsync）。未写的输出保持现状；staging 中未声明的文件丢弃。
+- 成功且契约满足：只把 `staging/` 中**声明的输出路径**原子提交到 workspace 中对应路径（临时文件 + rename + fsync）。未写的输出保持现状；staging 中未声明的文件丢弃。
 - 失败/超时/取消：不提交任何输出。
 - inputs/current/staging 和临时文件删除；不保留产物副本（不形成版本历史）。
 
@@ -991,7 +990,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 | GET | `/api/projects/:id/files?path=` | 懒加载目录树 |
 | GET | `/api/projects/:id/files/content?path=` | 读取文本，或返回二进制下载元数据 |
 | PUT | `/api/projects/:id/files/content` | 写文本；仅 workspace；ai_drafting 节点输出 409；records 只读 |
-| POST | `/api/projects/:id/files` | 新建文本文件/上传输入文件（可指定 `inputs/...` 或 `artifacts/...`） |
+| POST | `/api/projects/:id/files` | 新建文本文件/上传输入文件（可指定任意工作区相对路径，`records/` 除外） |
 | GET | `/api/inbox`、`/api/projects/:id/inbox` | 汇总/单项目收件箱 |
 
 路径校验：规范化并解析 symlink 后必须仍在 workspace 内；拒绝 `..`、绝对路径、越界链接。上传文件流式写临时文件后 rename。
@@ -1064,7 +1063,7 @@ UI 禁用只是提示；Service 仍校验。动作返回 409 时提示并刷新�
 4. AI 节点有非空 prompt 和非空 `agent` profile id；`ai_ready` 必须有 AI 配置且至少一个 required output；有 AI 配置的节点至少有一个 output。
 5. `owner_submit`/`review` 不要求 output；`review` 必须声明 `rework` 目标，目标存在、不是自身、且为经 `edges` 可达的祖先；非 review 节点不允许 `rework` 配置。
 6. `max_rounds` 正整数；`retries` 非负；`timeout_seconds` 正整数。
-7. 输入路径在 `inputs/`（用户提供）或为祖先节点的 output；output 路径唯一归属一个节点（避免两个节点声明写同一文件）。
+7. 输入路径可指向 workspace 中任意文件或目录（不限制目录前缀）；output 路径唯一归属一个节点（避免两个节点声明写同一文件）。`records/` 不得作为输出或初始输入。
 8. 不包含运行时可变的模型决定转移；流程转移全在定义中。
 9. `agent` 只校验非空/格式；具体 profile 是否存在由部署层在 attempt 解析时校验。编辑器在能获取 runtime/profile 列表时提示未知 profile。
 

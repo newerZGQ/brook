@@ -67,7 +67,7 @@ describe('node card templates', () => {
         id: 'broken',
         name: 'Broken',
         pass_method: 'ai_ready',
-        inputs: [{ path: 'secret/notes.md', required: true }],
+        inputs: [{ path: '../secret/notes.md', required: true }],
         outputs: [],
       },
       { profileIds: ['default'] },
@@ -76,6 +76,20 @@ describe('node card templates', () => {
     expect(invalid.result.errors.map((issue) => issue.code)).toEqual(
       expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai', 'ai_ready_without_required_output']),
     );
+
+    const arbitraryPaths = validateNodeCard(
+      {
+        schema: 'node-card/v1',
+        id: 'team-folders',
+        name: 'Team Folders',
+        pass_method: 'ai_ready',
+        inputs: [{ path: 'teams/alpha/notes.md', required: true }],
+        outputs: [{ path: 'teams/beta/draft.md', required: true }],
+        ai: { agent: 'default', prompt: 'Draft it.' },
+      },
+      { profileIds: ['default'] },
+    );
+    expect(arbitraryPaths.result.valid).toBe(true);
 
     const unknownAgent = validateNodeCard(
       {

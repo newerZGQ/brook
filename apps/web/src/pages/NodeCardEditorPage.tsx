@@ -206,7 +206,7 @@ export function NodeCardEditorPage() {
             <div className="io-row" key={index}>
               <input
                 value={io.path}
-                placeholder="inputs/notes.md or inputs/"
+                placeholder="team-a/notes.md or team-a/"
                 onChange={(event) =>
                   setIo(
                     'inputs',
@@ -261,7 +261,7 @@ export function NodeCardEditorPage() {
             <div className="io-row" key={index}>
               <input
                 value={io.path}
-                placeholder="artifacts/draft.md"
+                placeholder="team-b/draft.md"
                 onChange={(event) =>
                   setIo(
                     'outputs',

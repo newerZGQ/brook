@@ -446,8 +446,6 @@ export class ProductService {
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
-    await ensureDir(path.join(workspaceDir, 'inputs'));
-    await ensureDir(path.join(workspaceDir, 'artifacts'));
     await ensureDir(path.join(workspaceDir, 'records'));
     for (const input of template.initial_inputs) {
       const content =

@@ -130,18 +130,10 @@ export class ProjectFiles {
     await atomicWrite(abs, content);
   }
 
-  async create(
-    relFile: string,
-    content: Buffer | string,
-    options: { allowArtifacts?: boolean } = {},
-  ): Promise<void> {
+  async create(relFile: string, content: Buffer | string): Promise<void> {
     const rel = this.normalize(relFile);
     if (!rel) throw badRequest('file path is required');
     if (rel.endsWith('/')) throw badRequest('file path must not end with "/"');
-    const allowed = rel.startsWith('inputs/') || (options.allowArtifacts !== false && rel.startsWith('artifacts/'));
-    if (!allowed) {
-      throw badRequest('new files must be created under inputs/ or artifacts/');
-    }
     this.assertWritable(rel);
     const abs = await safeResolve(this.workspaceDir, rel);
     const st = await fs.stat(abs).catch(() => null);

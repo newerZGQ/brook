@@ -34,15 +34,16 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
 
   await page.getByRole('link', { name: 'Files', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Files', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: /inputs\// }).click();
   await uploadFile(page, projectId, {
     name: 'requirement-notes.md',
     content: '# Requirements\nPayments are required.',
   });
-  await page.getByRole('link', { name: 'Artifacts', exact: true }).click();
-  await uploadFile(page, projectId, {
-    name: 'requirement-brief.md',
-    content: '# Requirement Brief\nShort brief.',
-  });
+  await page.goto(`/projects/${projectId}/files`);
+  await page.getByRole('button', { name: 'New text file' }).click();
+  await page.getByLabel('Workspace-relative path').fill('artifacts/requirement-brief.md');
+  await page.getByLabel('Initial content').fill('# Requirement Brief\nShort brief.');
+  await page.getByRole('button', { name: 'Create file' }).click();
 
   await page.goto(`/projects/${projectId}/nodes/requirement-intake`);
   const submit = page.getByRole('button', { name: 'Submit', exact: true });
