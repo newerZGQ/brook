@@ -33,9 +33,11 @@ must not live inside a project. Project session logs are written to
 (`dsh --patch <attempt>/dsh-launch.patch.yml`), so copying a project carries
 its session trace but never carries credentials.
 
-The adapter health check requires:
+The DSH adapter now drives this profile through the official
+`@deepseek-ai/dsh-sdk-client` SDK (it launches the DSH runtime with the profile and
+per-attempt patch). The adapter health check requires:
 
-1. the DSH executable responds to `--version`;
+1. the DSH Node CLI entry responds to `--version`
 2. `<DSH_HOME>/profiles/workflow-worker/package.json` exists;
 3. `node_modules/@brook/dsh-worker-plugin` is installed in that profile;
 4. the profile's `cordis.patch.yml` mounts `@brook/dsh-worker-plugin`.
@@ -48,8 +50,8 @@ agentRuntimes:
   dsh:
     adapter: "builtin:dsh"
     options:
-      executable: "dsh"
       workerProfile: "workflow-worker"
+      # dshBin: "/path/to/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
 agentProfiles:
   product-writer:
     runtime: dsh
@@ -61,6 +63,18 @@ agentProfiles:
 The model id comes from the installed DSH DeepSeek adapter catalog. Adjust it
 if your deployment exposes a different route. The model/route is recorded in
 each attempt manifest (without credentials).
+
+## Codex SDK
+
+The Codex adapter (`@brook/adapter-codex`) uses `@openai/codex-sdk`. It does not need
+a deployment worker profile: each attempt is an isolated Codex SDK thread with its own
+workspace copy and `workspace-write` sandbox. Credentials stay in the deployment layer
+through `CODEX_HOME` or `CODEX_API_KEY`/`OPENAI_API_KEY`. See
+`deploy/config.codex.example.yaml`. Use `sandboxMode`, `approvalPolicy`,
+`networkAccessEnabled`, and `webSearchMode` in the runtime options to tighten or adjust
+the Codex thread policy. To mix runtimes in one workflow, bind one logical agent profile
+to `runtime: dsh` and another to `runtime: codex`; each template node selects its agent
+profile independently.
 
 Run the app with the deployment environment configured:
 

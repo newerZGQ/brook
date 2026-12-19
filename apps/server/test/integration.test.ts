@@ -526,14 +526,14 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(prd).not.toContain('manual edit during drafting');
   });
 
-  it('allows same-origin access through a Docker host port mapping and rejects foreign origins', async () => {
+  it('allows same-origin access through a host port mapping and rejects foreign origins', async () => {
     const { app } = await setup();
     const mapped = await app.inject({
       method: 'GET',
       url: '/api/health',
       headers: {
-        host: '192.0.2.10:18787',
-        origin: 'http://192.0.2.10:18787',
+        host: '192.0.2.10:18788',
+        origin: 'http://192.0.2.10:18788',
       },
     });
     expect(mapped.statusCode).toBe(200);
@@ -541,7 +541,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       method: 'GET',
       url: '/api/health',
       headers: {
-        host: '192.0.2.10:18787',
+        host: '192.0.2.10:18788',
         origin: 'http://evil.example',
       },
     });
@@ -552,6 +552,114 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       headers: { origin: 'http://localhost:5173' },
     });
     expect(dev.statusCode).toBe(200);
+  });
+
+  it('manages node card templates and assembles them into a workflow template', async () => {
+    const { app } = await setup();
+    const builtins = await app.inject({ method: 'GET', url: '/api/node-cards' });
+    expect(builtins.statusCode).toBe(200);
+    expect(builtins.json().cards.map((card: { id: string }) => card.id)).toEqual(
+      expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
+    );
+
+    const create = await app.inject({
+      method: 'POST',
+      url: '/api/node-cards',
+      payload: {
+        card: {
+          schema: 'node-card/v1',
+          id: 'analysis-draft',
+          name: 'Analysis Draft',
+          revision: 1,
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/analysis.md', required: true }],
+          ai: { agent: 'engineering', prompt: 'Write the analysis.' },
+        },
+      },
+    });
+    expect(create.statusCode).toBe(200);
+    expect(create.json().id).toBe('analysis-draft');
+
+    const cards = await app.inject({ method: 'GET', url: '/api/node-cards' });
+    const summary = cards.json().cards.find((card: { id: string }) => card.id === 'analysis-draft');
+    expect(summary.defaultAgent).toBe('engineering');
+    expect(summary.inputs).toEqual([]);
+    expect(summary.outputs).toEqual([{ path: 'artifacts/analysis.md', required: true }]);
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: '/api/node-cards/analysis-draft',
+      headers: header(1),
+      payload: {
+        ...create.json(),
+        ai: { ...create.json().ai, agent: 'product-writer' },
+      },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().revision).toBe(2);
+    expect(updated.json().ai.agent).toBe('product-writer');
+
+    const stale = await app.inject({
+      method: 'PUT',
+      url: '/api/node-cards/analysis-draft',
+      headers: header(1),
+      payload: { ...updated.json(), description: 'stale' },
+    });
+    expect(stale.statusCode).toBe(409);
+
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/node-cards/validate',
+      payload: {
+        card: {
+          schema: 'node-card/v1',
+          id: 'bad-card',
+          name: 'Bad',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [],
+        },
+      },
+    });
+    expect(invalid.json().valid).toBe(false);
+
+    const assembled = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: {
+        template: {
+          schema: 'workflow-template/v1',
+          id: 'card-assembled',
+          name: 'Card Assembled',
+          revision: 1,
+          nodes: [
+            {
+              id: 'analysis-draft',
+              title: 'Analysis Draft',
+              pass_method: 'ai_ready',
+              inputs: [],
+              outputs: [{ path: 'artifacts/analysis.md', required: true }],
+              ai: { agent: 'product-writer', prompt: 'Write the analysis.' },
+              card: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
+            },
+            {
+              id: 'review',
+              title: 'Review',
+              pass_method: 'review',
+              inputs: [{ path: 'artifacts/analysis.md', required: true }],
+              outputs: [],
+              card: { id: 'review', name: 'Review', revision: 1 },
+            },
+          ],
+          edges: [{ from: 'analysis-draft', to: 'review' }],
+          rework: { review: 'analysis-draft' },
+        },
+      },
+    });
+    expect(assembled.statusCode).toBe(200);
+    expect(assembled.json().nodes[0].card.id).toBe('analysis-draft');
+    expect(assembled.json().nodes[0].ai.agent).toBe('product-writer');
   });
 
   it('validates templates and enforces optimistic concurrency', async () => {

@@ -26,6 +26,7 @@ export const appConfigSchema = z.object({
   paths: z
     .object({
       templates: z.string().optional(),
+      nodeCards: z.string().optional(),
       projects: z.string().optional(),
     })
     .default({}),

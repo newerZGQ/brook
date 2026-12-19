@@ -1,0 +1,45 @@
+# Example app-data/config.yaml that binds workflow agent profiles to the Codex SDK
+# adapter. The adapter uses @openai/codex-sdk; its Codex CLI is installed as a
+# dependency of the app, so no separate deployment binary is required unless you
+# want to override it.
+#
+# Credentials stay in the deployment layer: set CODEX_API_KEY (or OPENAI_API_KEY)
+# in the environment, or use the standard CODEX_HOME auth store. They are never
+# copied into project files.
+schema: app-config/v1
+server:
+  host: 127.0.0.1
+  port: 8787
+agentRuntimes:
+  fake:
+    adapter: "builtin:fake"
+    options: {}
+  codex:
+    adapter: "builtin:codex"
+    options:
+      # codexPath: "/usr/local/bin/codex"        # optional override
+      sandboxMode: "workspace-write"
+      approvalPolicy: "never"
+      networkAccessEnabled: false
+      webSearchMode: "disabled"
+agentProfiles:
+  default:
+    runtime: codex
+    options:
+      model: "gpt-5-codex"
+  product-writer:
+    runtime: codex
+    options:
+      model: "gpt-5-codex"
+      reasoningEffort: "high"
+  engineering:
+    runtime: codex
+    options:
+      model: "gpt-5-codex"
+      reasoningEffort: "high"
+ai:
+  concurrency: 1
+paths:
+  templates: templates
+  nodeCards: node-cards
+  projects: projects

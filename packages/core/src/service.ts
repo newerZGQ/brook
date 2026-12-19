@@ -11,6 +11,8 @@ import type {
   ProjectStatus,
   ReopenImpact,
   SseEvent,
+  NodeCardSummary,
+  NodeCardTemplate,
   TemplateValidationResult,
   WorkflowDefinition,
   WorkflowTemplate,
@@ -34,6 +36,7 @@ import {
   toYaml,
 } from './fs.js';
 import { TemplateLibrary } from './template-library.js';
+import { NodeCardLibrary } from './node-card-library.js';
 import { analyzeGraph, validateTemplate } from './template.js';
 import { workflowFromTemplate } from './template.js';
 import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
@@ -136,6 +139,7 @@ function ownerDisplayName(): string {
 
 export class ProductService {
   readonly templates: TemplateLibrary;
+  readonly nodeCards: NodeCardLibrary;
   readonly attempts = new AttemptRegistry();
   readonly scheduler: AttemptScheduler;
   private readonly actors = new Map<string, ProjectActor>();
@@ -153,6 +157,10 @@ export class ProductService {
       dir: options.config.paths.templates ?? path.join(options.appDataDir, 'templates'),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
+    this.nodeCards = new NodeCardLibrary({
+      dir: options.config.paths.nodeCards ?? path.join(options.appDataDir, 'node-cards'),
+      profileIds: () => Object.keys(options.config.agentProfiles),
+    });
     this.scheduler = new AttemptScheduler({
       concurrency: options.config.ai.concurrency,
       getActor: (projectId) => this.actors.get(projectId),
@@ -165,6 +173,7 @@ export class ProductService {
 
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
     await this.templates.init();
+    await this.nodeCards.init();
     await ensureDir(this.projectRoot);
     await ensureDir(path.join(this.appDataDir, 'locks'));
     await this.loadRegistry();
@@ -299,6 +308,44 @@ export class ProductService {
     const template = await this.templates.duplicate(id, newId);
     this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
     return template;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Node card templates
+  // ---------------------------------------------------------------------------
+
+  async listNodeCards(): Promise<NodeCardSummary[]> {
+    return this.nodeCards.list();
+  }
+
+  async getNodeCard(id: string): Promise<NodeCardTemplate> {
+    return this.nodeCards.get(id);
+  }
+
+  validateNodeCard(input: unknown): TemplateValidationResult {
+    return this.nodeCards.validate(input);
+  }
+
+  async createNodeCard(input: unknown): Promise<NodeCardTemplate> {
+    const card = await this.nodeCards.create(input);
+    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
+    return card;
+  }
+
+  async updateNodeCard(
+    id: string,
+    input: unknown,
+    expectedRevision?: number,
+  ): Promise<NodeCardTemplate> {
+    const card = await this.nodeCards.update(id, input, expectedRevision);
+    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
+    return card;
+  }
+
+  async duplicateNodeCard(id: string, newId?: string): Promise<NodeCardTemplate> {
+    const card = await this.nodeCards.duplicate(id, newId);
+    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
+    return card;
   }
 
   // ---------------------------------------------------------------------------
@@ -709,6 +756,7 @@ export class ProductService {
     appDataDir: string;
     configFile: string;
     templatesDir: string;
+    nodeCardsDir: string;
     projectsDir: string;
     aiConcurrency: number;
     server: { host: string; port: number };
@@ -719,6 +767,7 @@ export class ProductService {
       appDataDir: this.appDataDir,
       configFile: path.join(this.appDataDir, 'config.yaml'),
       templatesDir: config.paths.templates ?? path.join(this.appDataDir, 'templates'),
+      nodeCardsDir: config.paths.nodeCards ?? path.join(this.appDataDir, 'node-cards'),
       projectsDir: this.projectRoot,
       aiConcurrency: config.ai.concurrency,
       server: { host: config.server.host, port: config.server.port },

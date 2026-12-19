@@ -1,6 +1,11 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ProjectEvent, ReopenImpact, WorkflowTemplate } from '@brook/contracts';
+import type {
+  NodeCardTemplate,
+  ProjectEvent,
+  ReopenImpact,
+  WorkflowTemplate,
+} from '@brook/contracts';
 import { api } from './api';
 import type {
   FileListResponse,
@@ -8,6 +13,7 @@ import type {
   InboxAggregate,
   NodeDetail,
   ProfileInfo,
+  NodeCardSummary,
   ProjectResponse,
   ProjectSummary,
   RuntimeInfo,
@@ -77,6 +83,23 @@ export function useTemplate(templateId: string) {
     queryFn: () =>
       api<WorkflowTemplate>(`/api/templates/${encodeURIComponent(templateId)}`),
     enabled: !!templateId,
+  });
+}
+
+export function useNodeCards() {
+  return useQuery({
+    queryKey: ['node-cards'],
+    queryFn: async () =>
+      (await api<{ cards: NodeCardSummary[] }>('/api/node-cards')).cards,
+  });
+}
+
+export function useNodeCard(cardId: string) {
+  return useQuery({
+    queryKey: ['node-card', cardId],
+    queryFn: () =>
+      api<NodeCardTemplate>(`/api/node-cards/${encodeURIComponent(cardId)}`),
+    enabled: !!cardId,
   });
 }
 

@@ -13,10 +13,13 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       dsh: {
         adapter: 'builtin:dsh',
         options: {
-          executable: 'dsh',
           home: dshHome,
           workerProfile: 'workflow-worker',
         },
+      },
+      codex: {
+        adapter: 'builtin:codex',
+        options: {},
       },
     },
     agentProfiles: {
@@ -27,6 +30,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     ai: { concurrency: 1 },
     paths: {
       templates: path.join(appDataDir, 'templates'),
+      nodeCards: path.join(appDataDir, 'node-cards'),
       projects: path.join(appDataDir, 'projects'),
     },
   });
@@ -62,6 +66,7 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   }
   const parsed = applyEnvOverrides(appConfigSchema.parse(YAML.parse(raw) ?? {}));
   parsed.paths.templates = resolvePath(appDataDir, parsed.paths.templates, path.join(appDataDir, 'templates'));
+  parsed.paths.nodeCards = resolvePath(appDataDir, parsed.paths.nodeCards, path.join(appDataDir, 'node-cards'));
   parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
   return parsed;
 }

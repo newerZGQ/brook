@@ -52,6 +52,7 @@ export const sseEventSchema = z.object({
     'workspace.changed',
     'attempt.changed',
     'template.changed',
+    'node-card.changed',
   ]),
   projectId: z.string().optional(),
   nodeId: z.string().optional(),

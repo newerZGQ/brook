@@ -15,13 +15,14 @@ import ReactFlow, {
 } from 'reactflow';
 import type {
   IoSpec,
+  NodeCardSummary,
   NodeDefinition,
   TemplateValidationIssue,
   TemplateValidationResult,
   WorkflowTemplate,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useProfiles, useTemplate } from '../hooks';
+import { useNodeCards, useProfiles, useTemplate } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -94,6 +95,7 @@ export function TemplateEditorPage() {
   const { templateId = '' } = useParams();
   const templateQuery = useTemplate(templateId);
   const profiles = useProfiles();
+  const nodeCardsQuery = useNodeCards();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState<WorkflowTemplate | null>(null);
@@ -132,6 +134,7 @@ export function TemplateEditorPage() {
 
   const selectedNode = draft?.nodes.find((n) => n.id === selectedId) ?? null;
   const profileList = profiles.data ?? [];
+  const cardList = nodeCardsQuery.data ?? [];
 
   const markDirty = () => {
     setDirty(true);
@@ -238,6 +241,61 @@ export function TemplateEditorPage() {
     updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
     setPositions((prev) => ({ ...prev, [id]: { x: maxX + 260, y: 0 } }));
     setSelectedId(id);
+  };
+
+  const uniqueNodeId = (base: string): string => {
+    const normalized = /^[a-z0-9][a-z0-9-]*$/.test(base) ? base : 'node';
+    if (!draft?.nodes.some((node) => node.id === normalized)) return normalized;
+    let index = 2;
+    while (draft.nodes.some((node) => node.id === `${normalized}-${index}`)) index += 1;
+    return `${normalized}-${index}`;
+  };
+
+  const nextNodePosition = (): { x: number; y: number } => {
+    const existing = Object.values(positions);
+    const maxX = Math.max(0, ...existing.map((p) => p.x));
+    let x = existing.length === 0 ? 0 : maxX + 260;
+    let y = 0;
+    while (existing.some((p) => Math.abs(p.x - x) < 160 && Math.abs(p.y - y) < 100)) {
+      y += 140;
+    }
+    return { x, y };
+  };
+
+  const addNodeFromCard = (card: NodeCardSummary) => {
+    if (!draft) return;
+    const id = uniqueNodeId(card.id);
+    const defaultAgent = card.ai
+      ? profileList.some((profile) => profile.id === card.ai!.agent)
+        ? card.ai!.agent
+        : profileList[0]?.id ?? card.ai!.agent
+      : undefined;
+    const node: NodeDefinition = {
+      id,
+      title: card.name,
+      pass_method: card.pass_method,
+      inputs: card.inputs.map((io) => ({ ...io })),
+      outputs: card.outputs.map((io) => ({ ...io })),
+      ...(card.max_rounds !== undefined ? { max_rounds: card.max_rounds } : {}),
+      ...(card.ai
+        ? {
+            ai: {
+              agent: defaultAgent ?? 'default',
+              prompt: card.ai.prompt,
+              ...(card.ai.retries !== undefined ? { retries: card.ai.retries } : {}),
+              ...(card.ai.timeout_seconds !== undefined
+                ? { timeout_seconds: card.ai.timeout_seconds }
+                : {}),
+            },
+          }
+        : {}),
+      card: { id: card.id, name: card.name, revision: card.revision },
+    };
+    const position = nextNodePosition();
+    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
+    setPositions((prev) => ({ ...prev, [id]: position }));
+    setSelectedId(id);
+    setFormError(null);
   };
 
   const deleteSelectedNode = () => {
@@ -477,6 +535,38 @@ export function TemplateEditorPage() {
 
       <div className="template-editor">
         <div className="card template-canvas-card">
+          <div className="node-card-palette">
+            <div className="card-head">
+              <h3>Node cards</h3>
+              <Link to="/node-cards" className="muted small">
+                Manage cards
+              </Link>
+            </div>
+            {cardList.length === 0 ? (
+              <p className="muted small">
+                No node cards yet. Create reusable node cards in the{' '}
+                <Link to="/node-cards">Node Card Library</Link>, then click a card here to add a configured node.
+              </p>
+            ) : (
+              <div className="node-card-palette-list">
+                {cardList.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className="node-card-button"
+                    title={card.description || `Add node from ${card.name}`}
+                    onClick={() => addNodeFromCard(card)}
+                  >
+                    <span className="node-card-button-title">{card.name}</span>
+                    <span className="muted small">
+                      {card.pass_method}
+                      {card.hasAi ? ` · ${card.defaultAgent ?? 'agent'}` : ''}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="flow-canvas template-flow-canvas">
             <ReactFlow
               key={flowKey}
@@ -630,6 +720,12 @@ export function TemplateEditorPage() {
                   onChange={(event) => updateNode(selectedNode.id, { title: event.target.value })}
                 />
               </Field>
+              {selectedNode.card && (
+                <p className="muted small">
+                  Instantiated from node card <code>{selectedNode.card.id}</code> (revision{' '}
+                  {selectedNode.card.revision}). Changes to the card do not modify existing nodes.
+                </p>
+              )}
               <Field label="Pass method" hint="How this node becomes passed.">
                 <select
                   value={selectedNode.pass_method}
@@ -811,21 +907,29 @@ export function TemplateEditorPage() {
                 </label>
                 {selectedNode.ai && (
                   <>
-                    <Field label="Agent profile" hint="Logical profile id; bound to a runtime/model in deployment configuration.">
-                      <input
-                        list="agent-profile-options"
+                    <Field
+                      label="Agent profile"
+                      hint="Choose the agent for this node. Each profile is bound to a runtime (such as DSH or Codex SDK) and model in deployment configuration."
+                    >
+                      <select
                         value={selectedNode.ai.agent}
                         onChange={(event) =>
                           updateNode(selectedNode.id, {
                             ai: { ...selectedNode.ai!, agent: event.target.value },
                           })
                         }
-                      />
-                      <datalist id="agent-profile-options">
+                      >
+                        {!profileList.some((profile) => profile.id === selectedNode.ai!.agent) && (
+                          <option value={selectedNode.ai.agent}>
+                            {selectedNode.ai.agent} (not configured)
+                          </option>
+                        )}
                         {profileList.map((profile) => (
-                          <option key={profile.id} value={profile.id} />
+                          <option key={profile.id} value={profile.id}>
+                            {profile.id} · {profile.runtime}
+                          </option>
                         ))}
-                      </datalist>
+                      </select>
                     </Field>
                     <Field label="Stage prompt" hint="Required for AI workers. Describes the task, output requirements, and quality bar.">
                       <textarea

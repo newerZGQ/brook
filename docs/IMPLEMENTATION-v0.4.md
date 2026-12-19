@@ -32,11 +32,10 @@ acceptance criterion is covered, and the remaining verification limits.
   `workflow-worker` profile; starts from `dsh-sdk-minimal`, disables shell/file tools,
   mounts the Brook plugin and local credentials provider, installs it into the profile,
   and verifies the composed tree with `dsh --dump-config`.
-- `Dockerfile`, `docker-compose.yml`, and `deploy/docker/run.sh` — multi-stage image
-  build and host-side publish/run script with a data volume and host port mapping,
-  intended to make the app reachable from another machine and repeatable for future
-  validation. The server's same-origin Origin check accepts a host port mapping/reverse
-  proxy when Origin matches the request Host; foreign origins remain rejected.
+- `deploy/local/run.sh` — local build/start/stop/status/logs/test helper for running the
+  app directly on this machine during the testing phase. The server's same-origin Origin
+  check accepts a host port mapping/reverse proxy when Origin matches the request Host;
+  foreign origins remain rejected.
 
 ## Acceptance criteria coverage
 
@@ -99,8 +98,27 @@ acceptance criterion is covered, and the remaining verification limits.
   adapter).
 - No Office/PDF, OCR, shared/multi-user template library, or network exposure is supported,
   matching the PRD non-goals.
-- The Docker image was not built or run in this environment because it has no Docker
-  daemon/socket or CLI. Local `pnpm verify` and `bash -n deploy/docker/run.sh` pass, and
-  the same-origin behavior used by a host port mapping is covered by a server integration
-  test. On the Docker host, run `bash deploy/docker/run.sh up --port 18787` to build and
-  validate the image.
+- The app is currently run and tested locally with `deploy/local/run.sh`; publishing
+  is deferred until the version stabilizes. The same-origin behavior used by
+  a host port mapping or reverse proxy is covered by a server integration test.
+
+## Post-v0.4 extensions (SDK runtimes and node cards)
+
+- **DSH SDK runtime**: `@brook/adapter-dsh` now uses the official
+  `@deepseek-ai/dsh-sdk-client` (`DeepSeekHarness` / `HarnessClient`) instead of a
+  hand-written JSON-RPC client. It still launches one worker profile per attempt with the
+  per-attempt session root patch and Worker Tool API environment, and exposes a `dshBin`
+  option for an explicit DSH Node entry (omitted means the SDK's same-version bundled DSH).
+- **Codex SDK runtime**: new `@brook/adapter-codex` (`builtin:codex`) uses
+  `@openai/codex-sdk`. Each attempt runs an isolated Codex thread in a per-attempt
+  workspace (copied inputs/current artifacts, `workspace-write`, no network, no web search,
+  no approvals). Only declared outputs that Codex writes or changes are committed through
+  the core Worker Tool API staging flow. Logical agent profiles bind to either runtime, so
+  one workflow can mix DSH and Codex nodes.
+- **Node card templates**: new application-level `node-card/v1` library under
+  `<app-data>/node-cards/` with validation, create/update/duplicate APIs, built-in
+  `owner-submit`, `ai-draft`, and `review` cards, and a **Node cards** SPA page. The
+  template editor shows a node-card palette; clicking a card instantiates a node carrying
+  the card fields and `card: { id, name, revision }` provenance. Each workflow node
+  chooses its agent profile explicitly in the editor, and deployment config maps that
+  profile to a concrete runtime and model.

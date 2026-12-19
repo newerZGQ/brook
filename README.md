@@ -7,13 +7,14 @@ single-owner core described in:
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 
-The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) is
-an internal worker runtime behind a versioned Agent Runtime SPI, not the product UI or
-workflow engine.
+The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
+OpenAI Codex are internal worker runtimes behind a versioned Agent Runtime SPI, not the
+product UI or workflow engine. Both adapters use their official SDK clients
+(`@deepseek-ai/dsh-sdk-client` and `@openai/codex-sdk`).
 
 ## Quick start (fake agent, no credentials)
 
-Requires Node.js 22+ and pnpm 12+.
+Requires Node.js 24.22.3+ (the bundled DSH SDK runtime requires it) and pnpm 12+.
 
 ```sh
 pnpm install
@@ -43,38 +44,29 @@ pnpm dev          # builds workspace packages, then runs server + web dev concur
 Vite serves the SPA on `http://127.0.0.1:5173` and proxies `/api` and `/internal` to the
 server on port 8787.
 
-## Docker (run on the Docker host)
+## Local run (testing)
 
-The repository includes a multi-stage `Dockerfile`, `docker-compose.yml`, and a publish
-script for running the product on a Docker host (for example the NAS hosting this
-workspace). It exposes the app on host port 18787 by default, so it is reachable from
-another machine without needing the container's private IP.
+Run Brook directly on the machine from the built workspace:
 
 ```sh
-# Build the image, run it, wait for health, and print the URLs
-bash deploy/docker/run.sh up --port 18787
+bash deploy/local/run.sh start       # build, start in the background, wait for health
+bash deploy/local/run.sh status      # process, URL, app data, health
+bash deploy/local/run.sh logs        # follow the log
+bash deploy/local/run.sh restart     # stop, rebuild, start again
+bash deploy/local/run.sh stop        # stop (data is preserved)
+bash deploy/local/run.sh test        # run pnpm verify (build + all tests)
 
-# Or use Compose
-docker compose up -d --build
+# or through pnpm scripts
+pnpm local start
+pnpm local:stop
+pnpm local:test
 ```
 
-Then open `http://<docker-host-ip>:18787/` (for example
-`http://192.0.2.10:18787/`). Useful script actions:
-
-```sh
-bash deploy/docker/run.sh build
-bash deploy/docker/run.sh logs
-bash deploy/docker/run.sh down
-```
-
-The container stores application data in the `brook-data` volume mounted at `/data`
-(config, templates, projects, and project session traces). The image is built with
-`pnpm install` and `pnpm build` inside Docker. By default it uses the built-in fake agent
-profiles, so no model credentials are needed. Real DSH remains a deployment-layer runtime:
-the image does not bundle the DSH installation or credentials; see
-[deploy/README.md](/home/node/brook/deploy/README.md) and `deploy/config.dsh.example.yaml`.
-The server accepts same-origin browser requests through a host port mapping/reverse proxy
-(the Origin must match the request Host); foreign origins are still rejected.
+Local runs default to `127.0.0.1:18788` and `./app-data`; override with
+`--port`, `--host`, or `--app-data DIR` (or `BROOK_PORT`, `BROOK_HOST`,
+`BROOK_APP_DATA`). `--no-build` reuses existing build output and
+`--foreground` keeps the process attached to the terminal. PID/log/state files
+live under `.local/local-run/`.
 
 ## First run
 
@@ -95,11 +87,26 @@ The server accepts same-origin browser requests through a host port mapping/reve
 The built-in Requirements Development workflow is: Requirement Intake → PRD Draft → PRD
 Review → Technical Design → Technical Review → Final Approval.
 
+## Node card templates
+
+The Template Library supports **node card templates**: reusable cards stored under
+`<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, AI
+prompt, default agent profile, retries, timeout, and max rounds. In the template editor,
+click cards from the **Node cards** palette to add configured nodes, then connect them on
+the canvas to assemble a workflow. Directly editing a node can override any card field,
+including the **Agent profile** used by that node (the profile is bound to a concrete
+runtime/model in deployment configuration). Instantiated nodes record the source card id,
+name, and revision; later card edits do not change existing workflows or projects.
+
+The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
+edited, validated, duplicated, and listed from the **Node cards** page or the API below.
+
 ## Real DSH worker setup
 
-The DSH adapter is built in (`@brook/adapter-dsh`). The deployment layer owns the DSH
-installation, worker profile, plugins, and credentials; the project only holds copied
-workflow state and its own session logs.
+The DSH adapter is built in (`@brook/adapter-dsh`) and drives DSH through the official
+`@deepseek-ai/dsh-sdk-client` SDK (`DeepSeekHarness` and its JSON-RPC client). The
+deployment layer owns the DSH installation, worker profile, plugins, and credentials; the
+project only holds copied workflow state and its own session logs.
 
 ```sh
 pnpm --filter @brook/dsh-worker-plugin build
@@ -125,8 +132,10 @@ agentRuntimes:
   dsh:
     adapter: "builtin:dsh"
     options:
-      executable: "dsh"
       workerProfile: "workflow-worker"
+      # Optional: explicit DSH Node CLI entry. When omitted, the SDK resolves its
+      # same-version bundled @deepseek-ai/dsh package.
+      # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
 agentProfiles:
   product-writer:
     runtime: dsh
@@ -135,21 +144,59 @@ agentProfiles:
       model: "deepseek-flash"
 ```
 
-The DSH adapter starts one worker process per attempt with:
+The DSH adapter launches one DSH runtime process per attempt through the SDK with the
+worker profile and a per-attempt launch patch:
 
 ```text
-dsh --profile workflow-worker --patch <project>/progress/runtime/attempts/<attempt>/dsh-launch.patch.yml
+node <dsh-bin> --profile workflow-worker --patch <project>/progress/runtime/attempts/<attempt>/dsh-launch.patch.yml
 ```
 
 The launch patch points the DSH JSONL session root at
 `<project>/progress/runtime/dsh/sessions`. The attempt token and Worker Tool API location
 are passed only through the child environment; neither is written to project files or
-logs. On timeout/abort the token is revoked and the worker process is terminated
-(SIGTERM, then SIGKILL after a grace period).
+logs. On timeout/abort the SDK closes/reaps the runtime process (protocol shutdown, then
+stdin EOF, SIGTERM, and SIGKILL ladders) and the core has already revoked the token.
+The legacy `executable` option is still accepted when it points at the DSH Node CLI
+entry; `dshBin` is the direct, preferred option.
 
 The model id comes from the installed DSH DeepSeek adapter catalog (`deepseek-flash` and
 `deepseek-v4-pro` in DSH 0.3.x). Adjust the profile binding if your deployment exposes a
 different model route.
+
+## Codex SDK worker setup
+
+Codex support is built in (`@brook/adapter-codex`) and uses the official
+`@openai/codex-sdk`. Codex runs as a per-attempt SDK thread inside an isolated
+workspace copied from the attempt materials. The adapter copies the declared input
+snapshots and current output artifacts into that workspace, runs Codex with
+`workspace-write`, no network, no web search, and no approval prompts, then commits only
+the declared output files that Codex wrote or changed back through the core Worker Tool
+API staging flow. Outputs are validated by the same contract and atomic commit path as
+every other runtime.
+
+```yaml
+agentRuntimes:
+  codex:
+    adapter: "builtin:codex"
+    options:
+      # Optional explicit Codex CLI path; by default the SDK resolves the
+      # @openai/codex binary from its optional platform package.
+      # codexPath: "/usr/local/bin/codex"
+      sandboxMode: "workspace-write"
+agentProfiles:
+  codex-writer:
+    runtime: codex
+    options:
+      model: "gpt-5-codex"
+      reasoningEffort: "high"
+```
+
+Credentials stay in the deployment layer: the adapter passes a filtered environment
+(including `CODEX_HOME`, `CODEX_API_KEY`/`OPENAI_API_KEY`, and `OPENAI_BASE_URL` when
+set) and never copies credentials into project files. Use `deploy/config.codex.example.yaml`
+as a starting point. A template node selects an agent by logical profile id, so one
+workflow can mix DSH-backed and Codex-backed nodes (for example a Codex node for
+implementation and a DSH node for specification drafts).
 
 ## Architecture
 
@@ -158,17 +205,20 @@ apps/
   server/                  Fastify API, SSE, Worker Tool API, recovery, workspace watcher
   web/                     React + Vite SPA (English-first)
 packages/
-  contracts/               Zod schemas and shared types (templates, state, events, API)
-  core/                    Template validation, state machine, ProjectActor, journal,
-                           projections, scheduler, Worker Tool API tools, files
+  contracts/               Zod schemas and shared types (templates, node cards, state, events, API)
+  core/                    Node-card/template libraries and validation, state machine,
+                           ProjectActor, journal, projections, scheduler, Worker Tool API
+                           tools, files
   agent-runtime/           AgentRuntime SPI, protocol version, registry
   adapters/
     fake/                  Deterministic fake agent for development/tests
-    dsh/                   DSH process/JSON-RPC adapter
+    dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client)
+    codex/                 Codex SDK adapter (@openai/codex-sdk)
     dsh-worker-plugin/     DSH profile plugin exposing workflow_* tools
 deploy/
   adapters/dsh/            Worker-profile installer (deployment layer)
-  config.dsh.example.yaml  Example deployment binding
+  config.dsh.example.yaml  Example DSH deployment binding
+  config.codex.example.yaml Example Codex deployment binding
 e2e/                       Playwright specs (browser binary is a separate install)
 ```
 
@@ -234,6 +284,8 @@ notification or @mention subsystem.
 
 Main endpoints (all JSON except SSE):
 
+- Node cards: `GET/POST /api/node-cards`, `GET/PUT /api/node-cards/:id`,
+  `POST /api/node-cards/:id/duplicate`, `POST /api/node-cards/validate`
 - Templates: `GET/POST /api/templates`, `GET/PUT /api/templates/:id`,
   `POST /api/templates/:id/duplicate`, `POST /api/templates/validate`
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
@@ -264,15 +316,20 @@ Implemented test layers:
 - `packages/core/test/state-machine.test.ts` — 9 workflow state-machine tests: start,
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
   cascade, max rounds, Retry override, not_run gating.
-- `apps/server/test/integration.test.ts` — 6 service/API integration tests with the fake
+- `packages/core/test/node-cards.test.ts` — node card validation, built-in cards,
+  revisioned updates, and duplication.
+- `apps/server/test/integration.test.ts` — 7 service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
   AI drafting edit lock, direct input upload, same-origin host-mapping access, template
-  validation and optimistic concurrency.
-- `packages/adapters/dsh/test/adapter.test.ts` — 4 DSH adapter protocol tests with a
-  stub worker executable: health/profile checks, JSON-RPC lifecycle, per-attempt env and
-  tool-bridge credentials, project-local session storage, JSON-RPC failure handling, and
+  validation/optimistic concurrency, and node-card CRUD plus assembly into a workflow.
+- `packages/adapters/dsh/test/adapter.test.ts` — DSH SDK adapter tests with a stub DSH
+  Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
+  tool-bridge credentials, project-local session storage, failure handling, and
   abort/process termination.
+- `packages/adapters/codex/test/adapter.test.ts` — Codex SDK adapter tests with a stub
+  Codex CLI: health, thread execution in the isolated workspace, output commit, and
+  no-op output handling.
 
 Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 
@@ -300,7 +357,8 @@ pnpm e2e
 
 This is the v0.4 single-owner core: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
-no Run layer, no Office/PDF generation, and no external notifications. It binds to
+no Run layer, no Office/PDF generation, and no external notifications. Node card and
+workflow template libraries are local to the application data directory. It binds to
 `127.0.0.1` by default and must not be exposed to untrusted networks. The long-term
 multi-user direction remains future work; the project/node/profile ids and the Agent
 Runtime SPI are kept ready for it.

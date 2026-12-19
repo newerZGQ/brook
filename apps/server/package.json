@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@brook/adapter-codex": "workspace:*",
     "@brook/adapter-dsh": "workspace:*",
     "@brook/adapter-fake": "workspace:*",
     "@brook/agent-runtime": "workspace:*",

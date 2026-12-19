@@ -5,6 +5,7 @@ import type {
   NodeState,
   Owner,
   ProjectMeta,
+  NodeCardSummary,
   ProjectStatus,
   TemplateValidationResult,
   WorkflowDefinition,
@@ -145,6 +146,7 @@ export interface SystemInfo {
   appDataDir: string;
   configFile: string;
   templatesDir: string;
+  nodeCardsDir: string;
   projectsDir: string;
   aiConcurrency: number;
   server: { host: string; port: number };
@@ -160,3 +162,4 @@ export interface FileReadResult {
 }
 
 export type TemplateDraft = WorkflowTemplate;
+export type { NodeCardSummary };

@@ -150,7 +150,7 @@ export function analyzeGraph(
   };
 }
 
-function checkIoPath(p: string, kind: 'input' | 'output'): string | undefined {
+export function checkIoPath(p: string, kind: 'input' | 'output'): string | undefined {
   if (!p) return 'path is empty';
   if (path.posix.isAbsolute(p) || path.win32.isAbsolute(p)) return 'path must be workspace-relative';
   if (p.includes('\\')) return 'path must use forward slashes';

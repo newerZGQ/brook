@@ -24,6 +24,13 @@ export const nodeIdSchema = z
   .max(80)
   .regex(/^[a-z0-9][a-z0-9-]*$/, 'node id must match ^[a-z0-9][a-z0-9-]*$');
 
+export const nodeCardRefSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  revision: z.number().int().positive(),
+});
+export type NodeCardRef = z.infer<typeof nodeCardRefSchema>;
+
 export const nodeDefSchema = z.object({
   id: nodeIdSchema,
   title: z.string().min(1),
@@ -32,6 +39,8 @@ export const nodeDefSchema = z.object({
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
+  /** Provenance when the node was instantiated from a reusable node card. */
+  card: nodeCardRefSchema.optional(),
 });
 export type NodeDefinition = z.infer<typeof nodeDefSchema>;
 
@@ -68,6 +77,27 @@ export const templateRefSchema = z.object({
 });
 export type TemplateRef = z.infer<typeof templateRefSchema>;
 
+/**
+ * Reusable node card template. A card holds the reusable configuration of one
+ * workflow node (pass method, declared I/O, AI prompt, default agent profile,
+ * limits). Adding a card to a workflow instantiates one node; the node can
+ * then override fields, including which agent profile it uses.
+ */
+export const nodeCardSchema = z.object({
+  schema: z.literal('node-card/v1'),
+  id: z.string().min(1).max(100),
+  name: z.string().min(1),
+  revision: z.number().int().positive().default(1),
+  description: z.string().optional(),
+  pass_method: passMethodSchema,
+  inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(ioSpecSchema).default([]),
+  ai: aiSpecSchema.optional(),
+  max_rounds: z.number().int().positive().optional(),
+});
+export type NodeCardTemplate = z.infer<typeof nodeCardSchema>;
+
+
 export const workflowSchema = z.object({
   schema: z.literal('workflow/v1'),
   name: z.string().min(1),
@@ -95,3 +125,19 @@ export const templateValidationResultSchema = z.object({
   warnings: z.array(templateValidationIssueSchema),
 });
 export type TemplateValidationResult = z.infer<typeof templateValidationResultSchema>;
+
+export const nodeCardSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  revision: z.number().int().positive(),
+  description: z.string().optional(),
+  pass_method: passMethodSchema,
+  inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(ioSpecSchema).default([]),
+  ai: aiSpecSchema.optional(),
+  max_rounds: z.number().int().positive().optional(),
+  hasAi: z.boolean(),
+  defaultAgent: z.string().optional(),
+  validation: templateValidationResultSchema,
+});
+export type NodeCardSummary = z.infer<typeof nodeCardSummarySchema>;

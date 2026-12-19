@@ -7,6 +7,8 @@ import { FilesPage } from './pages/FilesPage';
 import { InboxPage } from './pages/InboxPage';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { TemplateEditorPage } from './pages/TemplateEditorPage';
+import { NodeCardsPage } from './pages/NodeCardsPage';
+import { NodeCardEditorPage } from './pages/NodeCardEditorPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { EmptyState } from './components';
 
@@ -34,6 +36,9 @@ export default function App() {
           <NavLink to="/templates" className={navClass}>
             Templates
           </NavLink>
+          <NavLink to="/node-cards" className={navClass}>
+            Node cards
+          </NavLink>
           <NavLink to="/settings" className={navClass}>
             Settings
           </NavLink>
@@ -50,6 +55,8 @@ export default function App() {
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/templates" element={<TemplatesPage />} />
           <Route path="/templates/:templateId" element={<TemplateEditorPage />} />
+          <Route path="/node-cards" element={<NodeCardsPage />} />
+          <Route path="/node-cards/:cardId" element={<NodeCardEditorPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route
             path="*"

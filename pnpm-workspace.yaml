@@ -4,3 +4,7 @@ packages:
   - "apps/*"
 allowBuilds:
   esbuild: true
+  '@deepseek-ai/dsh-subprocess-local': false
+  koffi: false
+  node-pty: false
+  protobufjs: false

@@ -1,0 +1,101 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { NodeCardLibrary } from '../src/node-card-library.js';
+import { validateNodeCard } from '../src/node-card.js';
+
+const dirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+async function setupLibrary() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-cards-'));
+  dirs.push(dir);
+  const library = new NodeCardLibrary({ dir, profileIds: () => ['default', 'engineering'] });
+  await library.init();
+  return library;
+}
+
+describe('node card templates', () => {
+  it('installs built-in reusable cards and lists them', async () => {
+    const library = await setupLibrary();
+    const cards = await library.list();
+    expect(cards.map((card) => card.id)).toEqual(
+      expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
+    );
+    const aiCard = cards.find((card) => card.id === 'ai-draft');
+    expect(aiCard?.hasAi).toBe(true);
+    expect(aiCard?.defaultAgent).toBe('default');
+    expect(aiCard?.outputs.length).toBeGreaterThan(0);
+  });
+
+  it('validates local card rules and warns about unknown agent profiles', () => {
+    const invalid = validateNodeCard(
+      {
+        schema: 'node-card/v1',
+        id: 'broken',
+        name: 'Broken',
+        pass_method: 'ai_ready',
+        inputs: [{ path: 'secret/notes.md', required: true }],
+        outputs: [],
+      },
+      { profileIds: ['default'] },
+    );
+    expect(invalid.result.valid).toBe(false);
+    expect(invalid.result.errors.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai', 'ai_ready_without_required_output']),
+    );
+
+    const unknownAgent = validateNodeCard(
+      {
+        schema: 'node-card/v1',
+        id: 'draft',
+        name: 'Draft',
+        pass_method: 'ai_ready',
+        inputs: [],
+        outputs: [{ path: 'artifacts/draft.md', required: true }],
+        ai: { agent: 'missing-profile', prompt: 'Draft it.' },
+      },
+      { profileIds: ['default'] },
+    );
+    expect(unknownAgent.result.valid).toBe(true);
+    expect(unknownAgent.result.warnings.map((issue) => issue.code)).toContain('unknown_agent_profile');
+  });
+
+  it('creates, updates with revision checks, and duplicates cards', async () => {
+    const library = await setupLibrary();
+    const created = await library.create({
+      schema: 'node-card/v1',
+      id: 'tech-draft',
+      name: 'Technical Draft',
+      revision: 1,
+      pass_method: 'ai_ready',
+      inputs: [{ path: 'artifacts/prd.md', required: true }],
+      outputs: [{ path: 'artifacts/design.md', required: true }],
+      ai: { agent: 'engineering', prompt: 'Draft the technical design.' },
+    });
+    expect(created.revision).toBe(1);
+
+    const updated = await library.update(
+      'tech-draft',
+      { ...created, ai: { ...created.ai!, agent: 'default' } },
+      1,
+    );
+    expect(updated.revision).toBe(2);
+    expect(updated.ai?.agent).toBe('default');
+
+    await expect(
+      library.update('tech-draft', { ...updated, description: 'stale' }, 1),
+    ).rejects.toMatchObject({ code: 'revision_conflict' });
+
+    const duplicate = await library.duplicate('tech-draft', 'tech-draft-copy');
+    expect(duplicate.id).toBe('tech-draft-copy');
+    expect(duplicate.revision).toBe(1);
+    expect(duplicate.name).toBe('Technical Draft (copy)');
+  });
+});

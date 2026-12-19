@@ -13,8 +13,9 @@ export function SettingsPage() {
       />
       <InfoBanner>
         Runtime installs, worker profiles, plugins, model adapters, and credentials live in the deployment layer
-        (<code>DSH_HOME</code> for DSH). Project session traces and attempt state live inside each project under{' '}
-        <code>progress/runtime/</code>. The settings page never displays credentials.
+        (<code>DSH_HOME</code> for DSH, <code>CODEX_HOME</code> for Codex). Project session traces and attempt
+        state live inside each project under <code>progress/runtime/</code>. The settings page never displays
+        credentials.
       </InfoBanner>
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
       <ErrorBanner message={profiles.error ? String((profiles.error as Error).message) : null} />
@@ -41,6 +42,10 @@ export function SettingsPage() {
             <dt>Templates</dt>
             <dd>
               <code>{system.data.templatesDir}</code>
+            </dd>
+            <dt>Node cards</dt>
+            <dd>
+              <code>{system.data.nodeCardsDir}</code>
             </dd>
             <dt>Projects</dt>
             <dd>

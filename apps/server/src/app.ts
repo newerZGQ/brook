@@ -91,7 +91,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
         hostname === '127.0.0.1' ||
         hostname === '::1' ||
         hostname === '[::1]';
-      // A Docker port mapping or reverse proxy may expose the app under a
+      // A host port mapping or reverse proxy may expose the app under a
       // non-loopback authority. Same-origin browser requests are still safe:
       // the browser-visible Host must match the Origin exactly. Cross-origin
       // requests from other hosts remain rejected.
@@ -149,8 +149,41 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   // ---------------------------------------------------------------------------
-  // Templates and runtime introspection
+  // Node card templates, workflow templates, and runtime introspection
   // ---------------------------------------------------------------------------
+
+  app.get('/api/node-cards', async () => ({ cards: await service.listNodeCards() }));
+
+  app.post('/api/node-cards', async (req) => {
+    const body = req.body as { card?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
+    return service.createNodeCard(input);
+  });
+
+  app.get('/api/node-cards/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getNodeCard(id);
+  });
+
+  app.put('/api/node-cards/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    const body = req.body as { card?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
+    return service.updateNodeCard(id, input, revision);
+  });
+
+  app.post('/api/node-cards/:id/duplicate', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { newId?: string };
+    return service.duplicateNodeCard(id, typeof body.newId === 'string' ? body.newId : undefined);
+  });
+
+  app.post('/api/node-cards/validate', async (req) => {
+    const body = req.body as { card?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
+    return service.validateNodeCard(input);
+  });
 
   app.get('/api/templates', async () => ({ templates: await service.listTemplates() }));
 

@@ -20,8 +20,10 @@ agentRuntimes:
   dsh:
     adapter: "builtin:dsh"
     options:
-      executable: "dsh"
       workerProfile: "workflow-worker"
+      # Optional explicit DSH Node CLI entry. When omitted, the SDK resolves
+      # its same-version bundled @deepseek-ai/dsh package.
+      # dshBin: "/path/to/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
       # home: "/path/to/deployment/dsh-home"  # default: process.env.DSH_HOME or ~/.dsh
 agentProfiles:
   default:
@@ -45,4 +47,5 @@ ai:
   concurrency: 1
 paths:
   templates: templates
+  nodeCards: node-cards
   projects: projects

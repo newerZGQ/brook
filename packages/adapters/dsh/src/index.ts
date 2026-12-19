@@ -1,8 +1,12 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { promises as fs } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, promises as fs, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  DeepSeekHarness,
+  type DeepSeekHarnessOptions,
+} from '@deepseek-ai/dsh-sdk-client';
 import {
   AGENT_PROTOCOL_VERSION,
   type AgentRuntime,
@@ -15,7 +19,15 @@ import {
 } from '@brook/agent-runtime';
 
 export interface DshAgentRuntimeOptions {
-  /** Executable name or absolute path. Defaults to `dsh`. */
+  /**
+   * Path to the DSH Node CLI entry passed to `@deepseek-ai/dsh-sdk-client`.
+   * Optional: when omitted the SDK resolves its same-version bundled DSH.
+   */
+  dshBin?: string;
+  /**
+   * Legacy executable name or path. Kept for configuration compatibility when
+   * it points at the DSH Node entry (for example the `dsh` bin symlink).
+   */
   executable?: string;
   /** Deployment-layer DSH_HOME (profiles, plugins, credentials). Never a project path. */
   home?: string;
@@ -23,180 +35,63 @@ export interface DshAgentRuntimeOptions {
   workerProfile?: string;
   /** Extra deployment-layer environment variables (for example a provider key). */
   env?: Record<string, string>;
-  /** Grace periods for terminating a worker process. */
-  shutdownGraceMs?: number;
+  /** Bounds passed to the SDK client process lifecycle. */
+  initializeTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
+  disposeEofGraceMs?: number;
+  disposeGraceMs?: number;
+  /** Legacy process-termination grace options (mapped to SDK dispose bounds). */
   terminationGraceMs?: number;
+  shutdownGraceMs?: number;
 }
 
-interface JsonRpcPending {
-  resolve(value: unknown): void;
-  reject(error: Error): void;
-  cleanup(): void;
+function isNodeEntry(file: string): boolean {
+  try {
+    const st = statSync(file);
+    if (!st.isFile()) return false;
+  } catch {
+    return false;
+  }
+  if (/\.(?:mjs|cjs|js)$/i.test(file)) return true;
+  try {
+    const head = readFileSync(file, 'utf8').slice(0, 128);
+    return head.startsWith('#!') && /\bnode\b/.test(head.split('\n')[0] ?? '');
+  } catch {
+    return false;
+  }
 }
 
-class JsonRpcClient {
-  private buffer = '';
-  private nextId = 1;
-  private failure: Error | null = null;
-  private readonly pending = new Map<number, JsonRpcPending>();
-
-  constructor(private readonly child: ChildProcessWithoutNullStreams) {
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => this.onData(chunk));
-    child.on('error', (error) => this.fail(error));
-    child.on('close', (code, signal) => {
-      this.fail(
-        new Error(
-          `DSH worker exited (code ${code === null ? 'null' : code}, signal ${
-            signal === null ? 'null' : signal
-          })`,
-        ),
-      );
-    });
-    child.stdin.on('error', () => undefined);
+function resolveExecutable(name: string): string | undefined {
+  if (name.includes('/') || path.isAbsolute(name)) {
+    const candidate = path.resolve(name);
+    return existsSync(candidate) ? candidate : undefined;
   }
-
-  private fail(error: Error): void {
-    if (this.failure) return;
-    this.failure = error;
-    for (const pending of this.pending.values()) {
-      pending.cleanup();
-      pending.reject(error);
-    }
-    this.pending.clear();
-  }
-
-  request(method: string, params: object | undefined, signal?: AbortSignal): Promise<unknown> {
-    if (this.failure) return Promise.reject(this.failure);
-    if (signal?.aborted) return Promise.reject(new Error('aborted'));
-    const id = this.nextId++;
-    const message = {
-      jsonrpc: '2.0',
-      id,
-      method,
-      ...(params === undefined ? {} : { params }),
-    };
-    return new Promise<unknown>((resolve, reject) => {
-      let cleanup = (): void => undefined;
-      if (signal) {
-        const onAbort = (): void => {
-          const pending = this.pending.get(id);
-          if (!pending) return;
-          this.pending.delete(id);
-          pending.cleanup();
-          pending.reject(new Error('aborted'));
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        cleanup = () => signal.removeEventListener('abort', onAbort);
-      }
-      this.pending.set(id, {
-        resolve: (value) => {
-          cleanup();
-          resolve(value);
-        },
-        reject: (error) => {
-          cleanup();
-          reject(error);
-        },
-        cleanup,
-      });
-      try {
-        this.child.stdin.write(`${JSON.stringify(message)}\n`);
-      } catch (error) {
-        this.pending.delete(id);
-        cleanup();
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
-  }
-
-  private onData(chunk: string): void {
-    this.buffer += chunk;
-    for (;;) {
-      const newline = this.buffer.indexOf('\n');
-      if (newline < 0) break;
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      if (!line) continue;
-      let message: unknown;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!message || typeof message !== 'object') continue;
-      const frame = message as Record<string, unknown>;
-      const id = frame.id;
-      const method = frame.method;
-      if (id !== undefined && typeof method === 'string') {
-        // The worker does not support server-to-client requests (approvals or
-        // user questions); fail closed instead of hanging the turn.
-        try {
-          this.child.stdin.write(
-            `${JSON.stringify({
-              jsonrpc: '2.0',
-              id,
-              error: { code: -32601, message: 'client does not support requests' },
-            })}\n`,
-          );
-        } catch {
-          // The process is going away; pending requests will reject on close.
-        }
-        continue;
-      }
-      if (id === undefined || (typeof id !== 'number' && typeof id !== 'string')) continue;
-      const pending = this.pending.get(id as number);
-      if (!pending) continue;
-      this.pending.delete(id as number);
-      if (frame.error) {
-        const error = frame.error as { message?: unknown; data?: unknown };
-        pending.reject(
-          new Error(
-            typeof error.message === 'string' ? error.message : 'DSH JSON-RPC error',
-          ),
-        );
-      } else {
-        pending.resolve(frame.result);
-      }
+  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, name);
+    if (!existsSync(candidate)) continue;
+    try {
+      return path.resolve(candidate);
+    } catch {
+      continue;
     }
   }
+  return undefined;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return true;
-  return new Promise<boolean>((resolve) => {
-    let done = false;
-    const finish = (exited: boolean) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      child.off('exit', onExit);
-      resolve(exited);
-    };
-    const onExit = () => finish(true);
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    child.once('exit', onExit);
-  });
-}
-
-async function terminateProcess(child: ChildProcessWithoutNullStreams, graceMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // Process already gone.
-  }
-  if (await waitForExit(child, graceMs)) return;
-  try {
-    child.kill('SIGKILL');
-  } catch {
-    // Process already gone.
-  }
-  await waitForExit(child, 1000);
+function bundledDshBin(): string {
+  const req = createRequire(import.meta.url);
+  const sdkPkgPath = req.resolve('@deepseek-ai/dsh-sdk-client/package.json');
+  const sdkReq = createRequire(sdkPkgPath);
+  const dshPkgPath = sdkReq.resolve('@deepseek-ai/dsh/package.json');
+  const manifest = JSON.parse(readFileSync(dshPkgPath, 'utf8')) as {
+    version?: string;
+    bin?: string | Record<string, string>;
+  };
+  const bin =
+    typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.dsh;
+  if (!bin) throw new Error('@deepseek-ai/dsh declares no dsh executable');
+  return path.resolve(path.dirname(dshPkgPath), bin);
 }
 
 function renderTaskPrompt(request: AttemptRequest): string {
@@ -276,19 +171,14 @@ function renderTaskPrompt(request: AttemptRequest): string {
 
 export class DshAgentRuntime implements AgentRuntime {
   readonly id = 'dsh';
-  readonly adapterVersion = '0.4.0';
+  readonly adapterVersion = '0.5.0';
   readonly protocolVersion = AGENT_PROTOCOL_VERSION;
   private readonly healthCache = new Map<
     string,
     { at: number; profileKey: string; result: RuntimeHealth }
   >();
-  private readonly activeChildren = new Set<ChildProcessWithoutNullStreams>();
 
   constructor(private readonly options: DshAgentRuntimeOptions = {}) {}
-
-  private executable(): string {
-    return this.options.executable ?? 'dsh';
-  }
 
   private workerProfile(): string {
     return this.options.workerProfile ?? 'workflow-worker';
@@ -302,10 +192,36 @@ export class DshAgentRuntime implements AgentRuntime {
     );
   }
 
+  /**
+   * Resolve the DSH Node entry used by the SDK client. `explicit` means the
+   * deployment configured a path/executable that must exist.
+   */
+  private launchBin(): { bin?: string; explicit: boolean } {
+    if (this.options.dshBin !== undefined && this.options.dshBin !== '') {
+      const bin = path.resolve(this.options.dshBin);
+      if (!existsSync(bin)) throw new Error(`dshBin not found: ${bin}`);
+      if (!isNodeEntry(bin)) {
+        throw new Error(`dshBin is not a Node entry: ${bin}`);
+      }
+      return { bin, explicit: true };
+    }
+    if (this.options.executable !== undefined && this.options.executable !== '') {
+      const resolved = resolveExecutable(this.options.executable);
+      if (!resolved) throw new Error(`cannot execute ${this.options.executable}`);
+      if (!isNodeEntry(resolved)) {
+        throw new Error(
+          `DSH executable "${this.options.executable}" is not a Node entry; configure dshBin with the DSH CLI module (for example .../node_modules/@deepseek-ai/dsh/lib/bin.js)`,
+        );
+      }
+      return { bin: resolved, explicit: true };
+    }
+    return { explicit: false };
+  }
+
   describe(): AgentRuntimeDescriptor {
     return {
       id: this.id,
-      displayName: 'DeepSeek Harness worker (DSH adapter)',
+      displayName: 'DeepSeek Harness worker (DSH SDK adapter)',
       capabilities: {
         ioBindings: ['tool-bridge'],
         sessionTrace: 'project-jsonl',
@@ -373,7 +289,20 @@ export class DshAgentRuntime implements AgentRuntime {
       return result;
     }
     const env = this.childEnv({});
-    const version = spawnSync(this.executable(), ['--version'], {
+    let bin: string;
+    try {
+      const launch = this.launchBin();
+      bin = launch.bin ?? bundledDshBin();
+    } catch (error) {
+      result = {
+        ok: false,
+        details: `cannot resolve DSH runtime: ${(error as Error).message}`,
+        checkedAt: new Date().toISOString(),
+      };
+      this.healthCache.set(profile.id, { at: Date.now(), profileKey, result });
+      return result;
+    }
+    const version = spawnSync(process.execPath, [bin, '--version'], {
       env,
       encoding: 'utf8',
       timeout: 10000,
@@ -381,7 +310,7 @@ export class DshAgentRuntime implements AgentRuntime {
     if (version.error) {
       result = {
         ok: false,
-        details: `cannot execute ${this.executable()}: ${version.error.message}`,
+        details: `cannot execute DSH runtime ${bin}: ${version.error.message}`,
         checkedAt: new Date().toISOString(),
       };
     } else if (version.status !== 0) {
@@ -397,7 +326,7 @@ export class DshAgentRuntime implements AgentRuntime {
       const patchPath = path.join(profileDir, 'cordis.patch.yml');
       let patch = '';
       try {
-        patch = await fs.readFile(patchPath, 'utf8');
+        patch = readFileSync(patchPath, 'utf8');
       } catch {
         patch = '';
       }
@@ -426,7 +355,7 @@ export class DshAgentRuntime implements AgentRuntime {
         result = {
           ok: true,
           version: version.stdout.trim(),
-          details: `worker profile "${this.workerProfile()}" is installed`,
+          details: `worker profile "${this.workerProfile()}" is installed (DSH SDK client)`,
           checkedAt: new Date().toISOString(),
         };
       }
@@ -460,7 +389,7 @@ export class DshAgentRuntime implements AgentRuntime {
     await fs.mkdir(sessionsRoot, { recursive: true });
     const patchPath = path.join(request.materials.attemptDir, 'dsh-launch.patch.yml');
     const launchPatch = [
-      '# Generated per attempt by the Brook DSH adapter.',
+      '# Generated per attempt by the Brook DSH SDK adapter.',
       '- id: sessions',
       '  config:',
       `    root: ${JSON.stringify(sessionsRoot)}`,
@@ -469,6 +398,17 @@ export class DshAgentRuntime implements AgentRuntime {
     ].join('\n');
     await fs.writeFile(patchPath, launchPatch, 'utf8');
 
+    let launch: { bin?: string; explicit: boolean };
+    try {
+      launch = this.launchBin();
+    } catch (error) {
+      return {
+        status: 'failed',
+        code: 'agent_unavailable',
+        message: (error as Error).message,
+      };
+    }
+
     const env = this.childEnv({
       BROOK_TOOL_API_BASE: host.toolBridge.baseUrl,
       BROOK_ATTEMPT_ID: host.toolBridge.attemptId,
@@ -476,115 +416,81 @@ export class DshAgentRuntime implements AgentRuntime {
       BROOK_PROTOCOL_VERSION: String(host.toolBridge.protocolVersion),
     });
 
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      child = spawn(
-        this.executable(),
-        ['--profile', this.workerProfile(), '--patch', patchPath],
-        {
-          cwd: request.materials.attemptDir,
-          env,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        },
-      );
-    } catch (error) {
-      return {
-        status: 'failed',
-        code: 'agent_unavailable',
-        message: `failed to spawn DSH worker: ${(error as Error).message}`,
-      };
-    }
-    this.activeChildren.add(child);
-    child.once('exit', () => this.activeChildren.delete(child));
-    let stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => {
-      stderr = `${stderr}${chunk}`.slice(-4000);
-    });
-
-    const rpc = new JsonRpcClient(child);
-    const sessionId = request.attemptId;
-    const terminationGraceMs = this.options.terminationGraceMs ?? 3000;
-    const shutdownGraceMs = this.options.shutdownGraceMs ?? 3000;
-    let termination: Promise<void> | undefined;
-    const terminate = (graceMs = terminationGraceMs): Promise<void> => {
-      termination ??= terminateProcess(child, graceMs);
-      return termination;
+    const disposeGraceMs =
+      this.options.disposeGraceMs ?? this.options.terminationGraceMs ?? 3000;
+    const disposeEofGraceMs =
+      this.options.disposeEofGraceMs ?? this.options.shutdownGraceMs ?? 6000;
+    const sdkOptions: DeepSeekHarnessOptions = {
+      ...(launch.bin ? { dshBin: launch.bin } : {}),
+      profile: this.workerProfile(),
+      patches: [patchPath],
+      dshHome: this.home(),
+      processCwd: request.materials.attemptDir,
+      cwd: request.materials.attemptDir,
+      env,
+      provider,
+      model,
+      approvalRequests: false,
+      ...(typeof request.profile.options.reasoningEffort === 'string' &&
+      request.profile.options.reasoningEffort
+        ? { reasoningEffort: request.profile.options.reasoningEffort as never }
+        : {}),
+      ...(typeof request.profile.options.maxTokens === 'number' &&
+      request.profile.options.maxTokens > 0
+        ? { maxTokens: request.profile.options.maxTokens }
+        : {}),
+      ...(this.options.initializeTimeoutMs !== undefined
+        ? { initializeTimeoutMs: this.options.initializeTimeoutMs }
+        : {}),
+      ...(this.options.shutdownTimeoutMs !== undefined
+        ? { shutdownTimeoutMs: this.options.shutdownTimeoutMs }
+        : {}),
+      disposeGraceMs,
+      disposeEofGraceMs,
     };
+
+    const harness = new DeepSeekHarness(sdkOptions);
+    const sessionId = request.attemptId;
+    let aborted = false;
     const onAbort = () => {
-      void terminate();
+      aborted = true;
+      void harness.close().catch(() => undefined);
     };
     host.signal.addEventListener('abort', onAbort, { once: true });
-
     try {
-      const initializeParams: Record<string, unknown> = {
-        cwd: request.materials.attemptDir,
-        provider,
-        model,
-        approvalRequests: false,
-        capabilities: { userQuestions: false },
-      };
-      if (typeof request.profile.options.reasoningEffort === 'string' && request.profile.options.reasoningEffort) {
-        initializeParams.reasoningEffort = request.profile.options.reasoningEffort;
-      }
-      if (typeof request.profile.options.maxTokens === 'number' && request.profile.options.maxTokens > 0) {
-        initializeParams.maxTokens = request.profile.options.maxTokens;
-      }
-      const initialized = (await rpc.request('initialize', initializeParams, host.signal)) as {
-        serverInfo?: { name?: string; version?: string };
-      };
-      if (host.signal.aborted) throw new Error('aborted');
-      if (!initialized?.serverInfo?.name) {
-        throw new Error('DSH worker did not return serverInfo from initialize');
-      }
-
-      await rpc.request(
-        'session/prompt',
-        {
-          sessionId,
-          contentBlocks: [{ type: 'text', text: renderTaskPrompt(request) }],
-          timeZone: 'UTC',
-        },
-        host.signal,
+      await harness.start();
+      if (host.signal.aborted || aborted) throw new Error('aborted');
+      await harness.client.prompt(
+        sessionId,
+        [{ type: 'text', text: renderTaskPrompt(request) }],
+        { timeZone: 'UTC' },
       );
-      await rpc.request('session/wait', { sessionId }, host.signal);
-      if (host.signal.aborted) throw new Error('aborted');
-
-      // Ask the worker to shut down cleanly; the response may race process exit.
-      await rpc.request('shutdown', {}, host.signal).catch(() => undefined);
-      const exited = await waitForExit(child, shutdownGraceMs);
-      if (!exited) await terminate(shutdownGraceMs);
+      await harness.client.request('session/wait', { sessionId });
+      if (host.signal.aborted || aborted) throw new Error('aborted');
+      await harness.close();
       return {
         status: 'succeeded',
-        summary: `DSH worker completed node ${request.nodeId} round ${request.round}`,
+        summary: `DSH SDK worker completed node ${request.nodeId} round ${request.round}`,
         sessionRef: sessionId,
       };
     } catch (error) {
-      if (host.signal.aborted || (error as Error).message === 'aborted') {
-        await terminate(terminationGraceMs);
+      await harness.close().catch(() => undefined);
+      if (host.signal.aborted || aborted || (error as Error).message === 'aborted') {
         return { status: 'aborted', message: 'attempt aborted', sessionRef: sessionId };
       }
-      await terminate(terminationGraceMs);
       const message = (error as Error).message || String(error);
-      const detail = stderr.trim() ? ` | stderr: ${stderr.trim().slice(-800)}` : '';
-      const exitInfo =
-        child.exitCode !== null ? ` (worker exit code ${child.exitCode})` : '';
       return {
         status: 'failed',
         code: 'agent_error',
-        message: `${message}${exitInfo}${detail}`,
+        message,
         sessionRef: sessionId,
       };
     } finally {
       host.signal.removeEventListener('abort', onAbort);
-      this.activeChildren.delete(child);
     }
   }
 
   async dispose(): Promise<void> {
-    for (const child of [...this.activeChildren]) {
-      await terminateProcess(child, 1000).catch(() => undefined);
-    }
-    this.activeChildren.clear();
+    // Each attempt owns and closes its own SDK harness subprocess.
   }
 }
