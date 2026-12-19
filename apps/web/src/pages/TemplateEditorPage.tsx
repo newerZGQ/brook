@@ -23,19 +23,13 @@ import type {
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
-import {
-  AskUserLevelField,
-  ErrorBanner,
-  Field,
-  InfoBanner,
-  Loading,
-  PageHeader,
-} from '../components';
+import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
+import { WorkerEditor } from '../worker-editor';
 
 interface TemplateFlowData {
   title: string;
   passMethod: string;
-  ai: string | null;
+  worker: string | null;
   selected: boolean;
 }
 
@@ -45,7 +39,7 @@ function TemplateFlowNode({ data }: NodeProps<TemplateFlowData>) {
       <Handle type="target" position={Position.Top} />
       <div className="flow-node-title">{data.title}</div>
       <div className="flow-node-meta">{data.passMethod}</div>
-      {data.ai && <div className="flow-node-pass">AI: {data.ai}</div>}
+      {data.worker && <div className="flow-node-pass">Worker: {data.worker}</div>}
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
@@ -86,7 +80,7 @@ function autoLayout(template: WorkflowTemplate): Record<string, { x: number; y: 
 
 const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
-  { value: 'ai_ready', label: 'AI ready' },
+  { value: 'ai_ready', label: 'Worker ready' },
   { value: 'review', label: 'Review' },
 ];
 
@@ -299,6 +293,7 @@ export function TemplateEditorPage() {
             },
           }
         : {}),
+      ...(card.script ? { script: structuredClone(card.script) } : {}),
       card: { id: card.id, name: card.name, revision: card.revision },
     };
     const position = nextNodePosition();
@@ -362,43 +357,6 @@ export function TemplateEditorPage() {
     runtimeList[0]?.id ??
     'fake';
 
-  const toggleAi = (node: NodeDefinition, enabled: boolean) => {
-    const defaults = draft?.defaults;
-    if (enabled) {
-      updateNode(node.id, {
-        ai: {
-          agent: defaultAgentId(),
-          prompt: '',
-          retries: defaults?.ai_retries ?? 2,
-          timeout_seconds: defaults?.ai_timeout_seconds ?? 1800,
-          ask_user_level: 'medium',
-        },
-      });
-    } else {
-      updateNode(node.id, { ai: undefined });
-    }
-  };
-
-  const setAiOptionalString = (
-    node: NodeDefinition,
-    key: 'model' | 'provider' | 'reasoningEffort',
-    value: string,
-  ) => {
-    if (!node.ai) return;
-    const ai = { ...node.ai };
-    if (value.trim()) ai[key] = value;
-    else delete ai[key];
-    updateNode(node.id, { ai });
-  };
-
-  const setAiMaxTokens = (node: NodeDefinition, value: string) => {
-    if (!node.ai) return;
-    const ai = { ...node.ai };
-    if (value.trim()) ai.maxTokens = Number(value);
-    else delete ai.maxTokens;
-    updateNode(node.id, { ai });
-  };
-
   const setIo = (node: NodeDefinition, field: 'inputs' | 'outputs', list: IoSpec[]) => {
     updateNode(node.id, { [field]: list } as Partial<NodeDefinition>);
   };
@@ -452,7 +410,7 @@ export function TemplateEditorPage() {
       data: {
         title: node.title,
         passMethod: node.pass_method,
-        ai: node.ai?.agent ?? null,
+        worker: node.ai ? node.ai.agent : node.script ? 'TypeScript script' : null,
         selected: node.id === selectedId,
       },
       selected: node.id === selectedId,
@@ -600,7 +558,9 @@ export function TemplateEditorPage() {
                         ? ` · ${card.ai?.agent ?? card.defaultAgent ?? 'agent'}${
                             card.ai?.model ? ` / ${card.ai.model}` : ''
                           }`
-                        : ''}
+                        : card.script
+                          ? ' · TypeScript script'
+                          : ''}
                     </span>
                   </button>
                 ))}
@@ -953,135 +913,20 @@ export function TemplateEditorPage() {
                 ))}
               </div>
 
-              <div className="sidebar-section">
-                <div className="card-head">
-                  <h3>AI worker</h3>
-                </div>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={!!selectedNode.ai}
-                    onChange={(event) => toggleAi(selectedNode, event.target.checked)}
-                  />
-                  Enable AI worker for this node
-                </label>
-                {selectedNode.ai && (
-                  <>
-                    <Field
-                      label="Agent"
-                      hint="Agent runtime id such as codex, dsh, or fake. API keys and endpoints are configured in Settings."
-                    >
-                      <select
-                        value={selectedNode.ai.agent}
-                        onChange={(event) =>
-                          updateNode(selectedNode.id, {
-                            ai: { ...selectedNode.ai!, agent: event.target.value },
-                          })
-                        }
-                      >
-                        {!runtimeList.some((runtime) => runtime.id === selectedNode.ai!.agent) && (
-                          <option value={selectedNode.ai.agent}>
-                            {selectedNode.ai.agent} (not configured)
-                          </option>
-                        )}
-                        {runtimeList.map((runtime) => (
-                          <option key={runtime.id} value={runtime.id}>
-                            {runtime.id} · {runtime.adapter}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label="Model" hint="Model id for this agent runtime. Leave blank to use the runtime default.">
-                      <input
-                        value={selectedNode.ai.model ?? ''}
-                        placeholder="e.g. gpt-5-codex or deepseek-flash"
-                        onChange={(event) =>
-                          setAiOptionalString(selectedNode, 'model', event.target.value)
-                        }
-                      />
-                    </Field>
-                    <details className="prompt-details">
-                      <summary>Advanced model options</summary>
-                      <Field label="Provider" hint="Optional provider id, mainly for DSH.">
-                        <input
-                          value={selectedNode.ai.provider ?? ''}
-                          placeholder="e.g. deepseek-official"
-                          onChange={(event) =>
-                            setAiOptionalString(selectedNode, 'provider', event.target.value)
-                          }
-                        />
-                      </Field>
-                      <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
-                        <input
-                          value={selectedNode.ai.reasoningEffort ?? ''}
-                          placeholder="e.g. high"
-                          onChange={(event) =>
-                            setAiOptionalString(selectedNode, 'reasoningEffort', event.target.value)
-                          }
-                        />
-                      </Field>
-                      <Field label="Max tokens" hint="Optional token cap.">
-                        <input
-                          type="number"
-                          min={1}
-                          value={selectedNode.ai.maxTokens ?? ''}
-                          onChange={(event) =>
-                            setAiMaxTokens(selectedNode, event.target.value)
-                          }
-                        />
-                      </Field>
-                    </details>
-                    <Field label="Stage prompt" hint="Required for AI workers. Describes the task, output requirements, and quality bar.">
-                      <textarea
-                        rows={5}
-                        value={selectedNode.ai.prompt}
-                        onChange={(event) =>
-                          updateNode(selectedNode.id, {
-                            ai: { ...selectedNode.ai!, prompt: event.target.value },
-                          })
-                        }
-                      />
-                    </Field>
-                    <AskUserLevelField
-                      value={selectedNode.ai.ask_user_level}
-                      onChange={(level) =>
-                        updateNode(selectedNode.id, {
-                          ai: { ...selectedNode.ai!, ask_user_level: level },
-                        })
-                      }
-                    />
-                    <div className="defaults-grid">
-                      <Field label="Retries" hint="Attempts = retries + 1">
-                        <input
-                          type="number"
-                          min={0}
-                          value={selectedNode.ai.retries ?? 0}
-                          onChange={(event) =>
-                            updateNode(selectedNode.id, {
-                              ai: { ...selectedNode.ai!, retries: Number(event.target.value) },
-                            })
-                          }
-                        />
-                      </Field>
-                      <Field label="Timeout (s)">
-                        <input
-                          type="number"
-                          min={1}
-                          value={selectedNode.ai.timeout_seconds ?? 1800}
-                          onChange={(event) =>
-                            updateNode(selectedNode.id, {
-                              ai: { ...selectedNode.ai!, timeout_seconds: Number(event.target.value) },
-                            })
-                          }
-                        />
-                      </Field>
-                    </div>
-                  </>
-                )}
-                <p className="muted small">
-                  AI workers run automatically when the node enters Running. There is no manual Generate action.
-                </p>
-              </div>
+              <WorkerEditor
+                ai={selectedNode.ai}
+                script={selectedNode.script}
+                runtimeList={runtimeList}
+                defaultAgent={defaultAgentId()}
+                defaultRetries={draft?.defaults?.ai_retries ?? 2}
+                defaultTimeoutSeconds={draft?.defaults?.ai_timeout_seconds ?? 1800}
+                onChange={(next) =>
+                  updateNode(selectedNode.id, {
+                    ai: next.ai,
+                    script: next.script,
+                  })
+                }
+              />
             </div>
           ) : (
             <div className="card">

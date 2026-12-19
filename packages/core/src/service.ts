@@ -49,6 +49,7 @@ import { AttemptRegistry } from './attempt-registry.js';
 import { AttemptScheduler } from './scheduler.js';
 import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
+import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -173,6 +174,11 @@ export class ProductService {
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
+    // Script workers use an internal runtime; they are configured on cards and
+    // nodes, not as an entry in agentRuntimes.
+    if (!this.options.runtimes.get(SCRIPT_RUNTIME_ID)) {
+      this.options.runtimes.register(SCRIPT_RUNTIME_ID, new ScriptRuntime());
+    }
     this.scheduler = new AttemptScheduler({
       concurrency: options.config.ai.concurrency,
       getActor: (projectId) => this.actors.get(projectId),
@@ -277,6 +283,7 @@ export class ProductService {
       scheduler: this.scheduler,
       attempts: this.attempts,
       resolveAgent: (ai) => this.resolveAgent(ai),
+      resolveEnvironment: () => this.options.config.env,
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -860,6 +867,7 @@ export class ProductService {
   async applyAgentSettings(
     agentRuntimes: AppConfig['agentRuntimes'],
     agentProfiles: AppConfig['agentProfiles'],
+    env?: AppConfig['env'],
   ): Promise<void> {
     const replacements: Array<[string, AgentRuntime]> = [];
     if (this.options.createRuntime) {
@@ -875,13 +883,15 @@ export class ProductService {
         replacements.push([id, runtime]);
       }
     }
-    await saveAgentSettings(this.appDataDir, agentRuntimes, agentProfiles);
+    await saveAgentSettings(this.appDataDir, agentRuntimes, agentProfiles, env);
     this.options.config.agentRuntimes = agentRuntimes;
     this.options.config.agentProfiles = agentProfiles;
+    if (env !== undefined) this.options.config.env = structuredClone(env);
     for (const [id, runtime] of replacements) {
       this.options.runtimes.set(id, runtime);
     }
     for (const id of this.options.runtimes.ids()) {
+      if (id === SCRIPT_RUNTIME_ID) continue;
       if (!(id in agentRuntimes)) this.options.runtimes.remove(id);
     }
   }

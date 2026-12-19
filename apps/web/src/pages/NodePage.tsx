@@ -145,13 +145,14 @@ function IoTable({
 function statusBanner(detail: NodeDetail) {
   const { state, definition, ai } = detail;
   if (state.status === 'running' && state.phase === 'ai_drafting') {
+    const workerName = ai.workerKind === 'script' ? 'Script' : ai.workerKind === 'ai' ? 'AI' : 'Worker';
     return (
       <InfoBanner>
-        AI is drafting this node for round {state.round}
+        {workerName} is running this node for round {state.round}
         {ai.configured ? ` (attempt ${state.ai.attempt} of ${ai.maxAttempts})` : ''}.{' '}
         {!state.ai.active_attempt_id && 'The attempt is queued. '}
-        In-app editing of the declared outputs is disabled while AI drafts. Direct edits to workspace files are
-        still possible, but the successful attempt will overwrite them.
+        In-app editing of the declared outputs is disabled while the worker runs. Direct edits to workspace files
+        are still possible, but the successful attempt will overwrite them.
       </InfoBanner>
     );
   }
@@ -628,113 +629,152 @@ export function NodePage() {
           </div>
 
           <div className="card">
-            <IoTable title="Declared inputs" hint="Read-only snapshot for each AI attempt" items={node.inputs} projectId={projectId} />
+            <IoTable title="Declared inputs" hint="Read-only snapshot for each worker attempt" items={node.inputs} projectId={projectId} />
             <div className="divider" />
             <IoTable title="Declared outputs" hint="Current workspace artifacts" items={node.outputs} projectId={projectId} />
           </div>
 
           <div className="card">
             <div className="card-head">
-              <h2>AI worker</h2>
+              <h2>Worker</h2>
               {definition.ai ? (
-                <span className="muted small">Automatic · no manual Generate button</span>
+                <span className="muted small">AI · automatic · no manual Generate button</span>
+              ) : definition.script ? (
+                <span className="muted small">TypeScript script · automatic</span>
               ) : (
                 <span className="muted small">Not configured</span>
               )}
             </div>
             {definition.ai ? (
-              <>
-                <div className="attempt-grid">
+              <div className="attempt-grid">
+                <div>
+                  <span className="stat-label">Agent</span>
+                  <div>{definition.ai.agent}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Model</span>
+                  <div>{definition.ai.model ?? 'runtime default'}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Retries</span>
+                  <div>{definition.ai.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
+                </div>
+                <div>
+                  <span className="stat-label">Timeout</span>
+                  <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
+                </div>
+                <div>
+                  <span className="stat-label">Agent questions</span>
                   <div>
-                    <span className="stat-label">Agent</span>
-                    <div>{definition.ai.agent}</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Model</span>
-                    <div>{definition.ai.model ?? 'runtime default'}</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Retries</span>
-                    <div>{definition.ai.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Timeout</span>
-                    <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Agent questions</span>
-                    <div>
-                      {askUserLevelLabels[ai.askUserLevel]} · {ai.questionsUsedThisRound}/
-                      {ai.questionLimit} used this round
-                    </div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Attempts this round</span>
-                    <div>{state.ai.attempt}</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Active attempt</span>
-                    <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
-                  </div>
-                  <div>
-                    <span className="stat-label">Completed round</span>
-                    <div>{state.ai.completed_round || '—'}</div>
+                    {askUserLevelLabels[ai.askUserLevel]} · {ai.questionsUsedThisRound}/
+                    {ai.questionLimit} used this round
                   </div>
                 </div>
-                <details className="prompt-details">
-                  <summary>Stage prompt</summary>
-                  <pre>{definition.ai.prompt}</pre>
-                </details>
-                {node.attempts.length === 0 ? (
-                  <p className="muted small">No attempts recorded yet.</p>
-                ) : (
-                  <table className="io-table attempt-table">
-                    <thead>
-                      <tr>
-                        <th>Attempt</th>
-                        <th>Round</th>
-                        <th>Status</th>
-                        <th>Runtime / model</th>
-                        <th>Started</th>
-                        <th>Failure / summary</th>
+                <div>
+                  <span className="stat-label">Attempts this round</span>
+                  <div>{state.ai.attempt}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Active attempt</span>
+                  <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Completed round</span>
+                  <div>{state.ai.completed_round || '—'}</div>
+                </div>
+              </div>
+            ) : definition.script ? (
+              <div className="attempt-grid">
+                <div>
+                  <span className="stat-label">Worker</span>
+                  <div>TypeScript script</div>
+                </div>
+                <div>
+                  <span className="stat-label">Retries</span>
+                  <div>{definition.script.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
+                </div>
+                <div>
+                  <span className="stat-label">Timeout</span>
+                  <div>{definition.script.timeout_seconds ?? '—'}s per attempt</div>
+                </div>
+                <div>
+                  <span className="stat-label">Attempts this round</span>
+                  <div>{state.ai.attempt}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Active attempt</span>
+                  <div>{state.ai.active_attempt_id ? <code>{state.ai.active_attempt_id}</code> : state.phase === 'ai_drafting' ? 'Queued' : 'None'}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Completed round</span>
+                  <div>{state.ai.completed_round || '—'}</div>
+                </div>
+              </div>
+            ) : null}
+            {definition.ai && (
+              <details className="prompt-details">
+                <summary>Stage prompt</summary>
+                <pre>{definition.ai.prompt}</pre>
+              </details>
+            )}
+            {definition.script && (
+              <details className="prompt-details">
+                <summary>Stage script</summary>
+                <pre>{definition.script.source}</pre>
+              </details>
+            )}
+            {definition.ai || definition.script ? (
+              node.attempts.length === 0 ? (
+                <p className="muted small">No attempts recorded yet.</p>
+              ) : (
+                <table className="io-table attempt-table">
+                  <thead>
+                    <tr>
+                      <th>Attempt</th>
+                      <th>Round</th>
+                      <th>Status</th>
+                      <th>Runtime / model</th>
+                      <th>Started</th>
+                      <th>Failure / summary</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {node.attempts.map((attempt) => (
+                      <tr key={attempt.attemptId}>
+                        <td>
+                          #{attempt.attempt ?? '—'}{' '}
+                          <span className="muted small">
+                            <code>{attempt.attemptId.slice(0, 14)}</code>
+                          </span>
+                        </td>
+                        <td>{attempt.round ?? '—'}</td>
+                        <td>{attempt.status ?? '—'}</td>
+                        <td className="small">
+                          {attempt.runtimeId === '__brook_script__'
+                            ? 'script'
+                            : attempt.runtimeId ?? '—'}
+                          {attempt.modelRoute?.model
+                            ? ` / ${String(attempt.modelRoute.model)}`
+                            : ''}
+                        </td>
+                        <td className="small">{formatDateTime(attempt.startedAt)}</td>
+                        <td className="small">
+                          {attempt.failureCode
+                            ? `${attempt.failureCode}${attempt.failureMessage ? `: ${attempt.failureMessage}` : ''}`
+                            : attempt.summary ?? '—'}
+                          {attempt.sessionRef && (
+                            <div className="muted mono-small">{attempt.sessionRef}</div>
+                          )}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {node.attempts.map((attempt) => (
-                        <tr key={attempt.attemptId}>
-                          <td>
-                            #{attempt.attempt ?? '—'}{' '}
-                            <span className="muted small">
-                              <code>{attempt.attemptId.slice(0, 14)}</code>
-                            </span>
-                          </td>
-                          <td>{attempt.round ?? '—'}</td>
-                          <td>{attempt.status ?? '—'}</td>
-                          <td className="small">
-                            {attempt.runtimeId ?? '—'}
-                            {attempt.modelRoute?.model
-                              ? ` / ${String(attempt.modelRoute.model)}`
-                              : ''}
-                          </td>
-                          <td className="small">{formatDateTime(attempt.startedAt)}</td>
-                          <td className="small">
-                            {attempt.failureCode
-                              ? `${attempt.failureCode}${attempt.failureMessage ? `: ${attempt.failureMessage}` : ''}`
-                              : attempt.summary ?? '—'}
-                            {attempt.sessionRef && (
-                              <div className="muted mono-small">{attempt.sessionRef}</div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </>
+                    ))}
+                  </tbody>
+                </table>
+              )
             ) : (
               <p className="muted small">
-                This node does not use an AI worker. Complete it by editing files and using its pass method
-                (<PassMethodLabel method={definition.pass_method} />).
+                This node does not use an AI or script worker. Complete it by editing files and using its pass
+                method (<PassMethodLabel method={definition.pass_method} />).
               </p>
             )}
           </div>
@@ -983,7 +1023,7 @@ export function NodePage() {
               <h2>Scope reminders</h2>
             </div>
             <ul className="scope-list">
-              <li>No manual Generate/Regenerate: entering Running starts AI automatically.</li>
+              <li>No manual Generate/Regenerate: entering Running starts its AI or script worker automatically.</li>
               <li>No artifact versions, diffs, or rollback.</li>
               <li>No reviewers, roles, or multi-user approvals — the single owner decides.</li>
               <li>Editing files never passes, fails, or reopens a node by itself.</li>
@@ -1057,7 +1097,7 @@ export function NodePage() {
             </table>
           )}
           <p className="muted small">
-            Marked outputs are snapshotted when the rework starts and injected into the upstream AI attempt as
+            Marked outputs are snapshotted when the rework starts and injected into the upstream worker attempt as
             read-only documents. They are not declared inputs of the target node.
           </p>
 
@@ -1170,7 +1210,7 @@ export function NodePage() {
         >
           <p>
             Reopening <strong>{definition.title}</strong> starts a new round for the affected nodes below. Nodes
-            with an AI worker run again automatically, and passed downstream content is invalidated.
+            with an AI or script worker run again automatically, and passed downstream content is invalidated.
           </p>
           <table className="io-table">
             <thead>

@@ -8,6 +8,7 @@ import type {
   ProjectStatus,
   WorkflowDefinition,
 } from '@brook/contracts';
+import { hasAutomatedWorker } from './worker.js';
 
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
@@ -72,12 +73,13 @@ export function buildInbox(
         id: `${project.id}:${def.id}:review:${node.round}`,
         kind: 'review_due',
         round: node.round,
-        aiDraft: !!def.ai && node.ai.completed_round === node.round,
+        aiDraft: hasAutomatedWorker(def) && node.ai.completed_round === node.round,
       });
     }
     if (
       def.pass_method === 'owner_submit' &&
       node.phase === 'human_work' &&
+      hasAutomatedWorker(def) &&
       node.ai.completed_round === node.round
     ) {
       items.push({

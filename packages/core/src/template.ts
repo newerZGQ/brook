@@ -67,6 +67,16 @@ export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinitio
           },
         }
       : {}),
+    ...(node.script
+      ? {
+          script: {
+            language: 'typescript' as const,
+            source: node.script.source,
+            retries: node.script.retries ?? defaults.ai_retries,
+            timeout_seconds: node.script.timeout_seconds ?? defaults.ai_timeout_seconds,
+          },
+        }
+      : {}),
   }));
   return {
     schema: 'workflow/v1',
@@ -353,8 +363,34 @@ export function validateTemplate(
     }
   }
 
-  // AI and pass-method rules.
+  // Worker and pass-method rules.
   for (const node of template.nodes) {
+    if (node.ai && node.script) {
+      errors.push({
+        code: 'multiple_workers',
+        message: `node "${node.id}" cannot have both an AI worker and a script worker`,
+        nodeId: node.id,
+        severity: 'error',
+      });
+    }
+    if (node.script) {
+      if (!node.script.source.trim()) {
+        errors.push({
+          code: 'script_source_missing',
+          message: `node "${node.id}" script source must not be empty`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+      if (node.outputs.length === 0) {
+        errors.push({
+          code: 'script_without_output',
+          message: `node "${node.id}" has a script worker but declares no outputs`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+    }
     if (node.ai) {
       if (!node.ai.prompt.trim()) {
         errors.push({ code: 'ai_prompt_missing', message: `node "${node.id}" AI prompt must not be empty`, nodeId: node.id, severity: 'error' });
@@ -379,8 +415,8 @@ export function validateTemplate(
       }
     }
     if (node.pass_method === 'ai_ready') {
-      if (!node.ai) {
-        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI worker`, nodeId: node.id, severity: 'error' });
+      if (!node.ai && !node.script) {
+        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI or script worker`, nodeId: node.id, severity: 'error' });
       }
       if (!node.outputs.some((o) => o.required)) {
         errors.push({ code: 'ai_ready_without_required_output', message: `node "${node.id}" uses ai_ready but has no required output`, nodeId: node.id, severity: 'error' });

@@ -182,7 +182,7 @@ export function TemplatesPage() {
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
           </Field>
           <p className="muted small">
-            The new template starts with one owner-submit node. Add nodes, edges, pass methods, AI workers, and
+            The new template starts with one owner-submit node. Add nodes, edges, pass methods, workers, and
             rework targets in the editor.
           </p>
         </Modal>

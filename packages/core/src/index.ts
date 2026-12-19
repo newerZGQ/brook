@@ -7,6 +7,8 @@ export * from './node-card.js';
 export * from './builtin-node-cards.js';
 export * from './node-card-library.js';
 export * from './state-machine.js';
+export * from './worker.js';
+export * from './script-runtime.js';
 export * from './workspace-probe.js';
 export * from './projections.js';
 export * from './attempt-tools.js';

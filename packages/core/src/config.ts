@@ -30,6 +30,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       'dsh-default': { runtime: 'dsh', options: {} },
       'codex-default': { runtime: 'codex', options: {} },
     },
+    env: {},
     ai: { concurrency: 1 },
     paths: {
       templates: path.join(appDataDir, 'templates'),
@@ -89,6 +90,7 @@ export async function saveAgentSettings(
   appDataDir: string,
   agentRuntimes: AppConfig['agentRuntimes'],
   agentProfiles: AppConfig['agentProfiles'],
+  env?: AppConfig['env'],
 ): Promise<void> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -106,6 +108,7 @@ export async function saveAgentSettings(
   raw.schema = 'app-config/v1';
   raw.agentRuntimes = agentRuntimes;
   raw.agentProfiles = agentProfiles;
+  if (env !== undefined) raw.env = env;
   appConfigSchema.parse(raw);
   await atomicWrite(configPath, toYaml(raw));
   await fs.chmod(configPath, 0o600).catch(() => undefined);

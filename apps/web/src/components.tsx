@@ -94,7 +94,14 @@ export function ErrorBanner({
 }
 
 export function InfoBanner({ children }: { children: ReactNode }) {
-  return <div className="banner info">{children}</div>;
+  // The banner is a flex row (for dismiss buttons on error banners), so wrap the
+  // content in a single child; otherwise inline text and <code> fragments become
+  // separate flex items and get spread across the row.
+  return (
+    <div className="banner info">
+      <span>{children}</span>
+    </div>
+  );
 }
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
@@ -207,7 +214,7 @@ export function PassMethodLabel({ method }: { method: WorkflowDefinition['nodes'
     case 'owner_submit':
       return <>Owner submit</>;
     case 'ai_ready':
-      return <>AI ready</>;
+      return <>Worker ready</>;
     case 'review':
       return <>Review</>;
   }
@@ -222,7 +229,7 @@ export function PassMethodExplanation({
     case 'owner_submit':
       return <>The owner edits the declared outputs and submits them explicitly.</>;
     case 'ai_ready':
-      return <>The node passes automatically when the AI worker has produced all required outputs.</>;
+      return <>The node passes automatically when its AI or script worker has produced all required outputs.</>;
     case 'review':
       return <>The owner reviews the current content and must Approve it explicitly.</>;
   }

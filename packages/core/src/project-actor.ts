@@ -96,12 +96,21 @@ import { createAttemptTools } from './attempt-tools.js';
 import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
 import { QuestionBroker } from './question-broker.js';
+import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
+import {
+  automatedWorker,
+  renderEnvironmentTemplate,
+  workerRetries,
+  workerTimeoutSeconds,
+} from './worker.js';
 
 export interface ProjectActorOptions {
   dir: string;
   scheduler: AttemptEnqueuer;
   attempts: AttemptRegistry;
   resolveAgent: (ai: AiSpec) => ResolvedAgentProfile;
+  /** Owner-configured environment for script workers and AI prompts. */
+  resolveEnvironment?: () => Record<string, string>;
   emitSse: (event: SseEvent) => void;
   workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
   now?: () => string;
@@ -254,7 +263,7 @@ export class ProjectActor {
               if (!node || !node.ai.active_attempt_id) continue;
               const attemptId = node.ai.active_attempt_id;
               const attemptNumber = node.ai.attempt;
-              const maxAttempts = (def.ai?.retries ?? 0) + 1;
+              const maxAttempts = workerRetries(def) + 1;
               this.closeOpenQuestions(
                 c,
                 node.node_id,
@@ -1813,6 +1822,10 @@ export class ProjectActor {
   // AI attempt preparation and completion
   // ---------------------------------------------------------------------------
 
+  private environment(): Record<string, string> {
+    return this.options.resolveEnvironment?.() ?? {};
+  }
+
   private buildTask(
     c: CommandContext,
     node: NodeState,
@@ -1820,7 +1833,8 @@ export class ProjectActor {
     attemptNumber: number,
   ): TaskPackage {
     const ai = def.ai;
-    if (!ai) throw new Error(`node ${def.id} has no AI worker`);
+    const worker = automatedWorker(def);
+    if (!worker) throw new Error(`node ${def.id} has no worker`);
     const openCRRecords = [...c.draft.changeRequests.values()]
       .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -1846,7 +1860,7 @@ export class ProjectActor {
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
-    const askUserLevel = ai.ask_user_level ?? 'off';
+    const askUserLevel = ai?.ask_user_level ?? 'off';
     const questionLimit = askUserLevelLimit(askUserLevel);
     const nodeQuestions = c.draft.questions.get(node.node_id) ?? [];
     const questionsUsed = nodeQuestions.filter((q) => q.round === node.round).length;
@@ -1866,7 +1880,7 @@ export class ProjectActor {
       round: node.round,
       attempt: attemptNumber,
       passMethod: def.pass_method,
-      prompt: ai.prompt,
+      prompt: ai ? renderEnvironmentTemplate(ai.prompt, this.environment()) : '',
       inputs: def.inputs.map((io) => ({
         path: io.path,
         required: io.required,
@@ -1903,8 +1917,9 @@ export class ProjectActor {
         if (node.round !== round) return null;
         if (node.ai.active_attempt_id) return null;
         const def = nodeDef(c.engine, nodeId);
-        if (!def.ai) return null;
-        const maxAttempts = (def.ai.retries ?? 0) + 1;
+        const worker = automatedWorker(def);
+        if (!worker) return null;
+        const maxAttempts = workerRetries(def) + 1;
         if (node.ai.attempt >= maxAttempts) {
           failNode(c.engine, node, 'ai_retries_exhausted');
           return null;
@@ -1912,36 +1927,48 @@ export class ProjectActor {
         const attemptNumber = node.ai.attempt + 1;
 
         let profile: ResolvedAgentProfile;
-        try {
-          profile = this.options.resolveAgent(def.ai);
-        } catch (err) {
-          node.ai.attempt = attemptNumber;
-          c.emit(
-            'node.ai.attempt_started',
-            node.node_id,
-            {
-              attempt: attemptNumber,
-              max_attempts: maxAttempts,
-              agent_id: def.ai.agent,
-              ...(def.ai.model ? { model: def.ai.model } : {}),
+        if (def.script) {
+          profile = {
+            id: 'stage-script',
+            runtimeId: SCRIPT_RUNTIME_ID,
+            options: {
+              source: def.script.source,
+              env: this.environment(),
             },
-            node.round,
-          );
-          c.emit(
-            'node.ai.attempt_finished',
-            node.node_id,
-            {
-              attempt: attemptNumber,
-              status: 'failed',
-              code: 'agent_unavailable',
-              detail: String((err as Error).message ?? err),
-            },
-            node.round,
-          );
-          if (attemptNumber >= maxAttempts) {
-            failNode(c.engine, node, 'ai_retries_exhausted');
+            adapterVersion: SCRIPT_ADAPTER_VERSION,
+          };
+        } else {
+          try {
+            profile = this.options.resolveAgent(def.ai!);
+          } catch (err) {
+            node.ai.attempt = attemptNumber;
+            c.emit(
+              'node.ai.attempt_started',
+              node.node_id,
+              {
+                attempt: attemptNumber,
+                max_attempts: maxAttempts,
+                agent_id: def.ai!.agent,
+                ...(def.ai!.model ? { model: def.ai!.model } : {}),
+              },
+              node.round,
+            );
+            c.emit(
+              'node.ai.attempt_finished',
+              node.node_id,
+              {
+                attempt: attemptNumber,
+                status: 'failed',
+                code: 'agent_unavailable',
+                detail: String((err as Error).message ?? err),
+              },
+              node.round,
+            );
+            if (attemptNumber >= maxAttempts) {
+              failNode(c.engine, node, 'ai_retries_exhausted');
+            }
+            return null;
           }
-          return null;
         }
 
         const attemptId = randomId('att');
@@ -1952,7 +1979,7 @@ export class ProjectActor {
           nodeDef: def,
         });
         const task = this.buildTask(c, node, def, attemptNumber);
-        const timeoutMs = (def.ai.timeout_seconds ?? c.engine.workflow.defaults.ai_timeout_seconds) * 1000;
+        const timeoutMs = workerTimeoutSeconds(def, c.engine.workflow.defaults) * 1000;
         const request: AttemptRequest = {
           attemptId,
           projectId: c.draft.meta.id,
@@ -1977,6 +2004,7 @@ export class ProjectActor {
           attempt: attemptNumber,
           runtime_id: profile.runtimeId,
           profile_id: profile.id,
+          worker_kind: worker.kind,
           adapter_version: profile.adapterVersion ?? null,
           model_route: modelRoute,
           ask_user_level: task.askUserLevel,
@@ -2111,7 +2139,7 @@ export class ProjectActor {
           if (!node) return [];
           const def = nodeDef(c.engine, node.node_id);
           const attemptNumber = node.ai.attempt;
-          const maxAttempts = (def.ai?.retries ?? 0) + 1;
+          const maxAttempts = workerRetries(def) + 1;
           node.ai.active_attempt_id = null;
           if (
             node.status !== 'running' ||

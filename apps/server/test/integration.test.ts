@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { AgentSettings, ReworkImpact } from '@brook/contracts';
+import { ENV_SECRET_MASK, type AgentSettings, type ReworkImpact } from '@brook/contracts';
 import { loadAppConfig, toYaml, type ProductService, type ProjectSnapshot } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
@@ -1483,6 +1483,237 @@ describe('agent settings UI API', () => {
     expect(afterSecond.runtimes.find((runtime) => runtime.id === 'codex')?.apiKeyConfigured).toBe(
       true,
     );
+  });
+});
+
+describe('environment settings, script workers, and prompt interpolation', () => {
+  it('persists environment variables, masks secret-looking values, and preserves masks on save', async () => {
+    const { app, service, appDataDir } = await setup();
+
+    const put = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [],
+        profiles: [],
+        env: {
+          PUBLIC_URL: 'https://example.com',
+          API_TOKEN: 'env-secret-1',
+        },
+      },
+    });
+    expect(put.statusCode).toBe(200);
+    const saved = put.json() as AgentSettings;
+    expect(saved.env.PUBLIC_URL).toBe('https://example.com');
+    expect(saved.env.API_TOKEN).toBe(ENV_SECRET_MASK);
+    expect(service.getConfig().env.API_TOKEN).toBe('env-secret-1');
+    expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
+      'env-secret-1',
+    );
+
+    const getRes = await app.inject({ method: 'GET', url: '/api/agent-settings' });
+    const fetched = getRes.json() as AgentSettings;
+    expect(fetched.env.PUBLIC_URL).toBe('https://example.com');
+    expect(fetched.env.API_TOKEN).toBe(ENV_SECRET_MASK);
+
+    // Echoing the mask keeps the stored secret; changing another value still saves.
+    const keep = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [],
+        profiles: [],
+        env: { PUBLIC_URL: 'https://changed.example', API_TOKEN: ENV_SECRET_MASK },
+      },
+    });
+    expect(keep.statusCode).toBe(200);
+    expect(service.getConfig().env.API_TOKEN).toBe('env-secret-1');
+    expect(service.getConfig().env.PUBLIC_URL).toBe('https://changed.example');
+
+    // Omitting a line deletes the variable.
+    const remove = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [],
+        profiles: [],
+        env: { PUBLIC_URL: 'https://changed.example' },
+      },
+    });
+    expect(remove.statusCode).toBe(200);
+    expect(service.getConfig().env.API_TOKEN).toBeUndefined();
+    expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).not.toContain(
+      'env-secret-1',
+    );
+
+    const badName = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: { runtimes: [], profiles: [], env: { 'BAD-NAME': 'x' } },
+    });
+    expect(badName.statusCode).toBe(400);
+
+    const unknownMask = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: { runtimes: [], profiles: [], env: { NEW_API_TOKEN: ENV_SECRET_MASK } },
+    });
+    expect(unknownMask.statusCode).toBe(400);
+  });
+
+  it('runs TypeScript script workers with configured environment variables and stage context', async () => {
+    const { app, service } = await setup();
+    const envRes = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [],
+        profiles: [],
+        env: { SCRIPT_TOKEN: 'script-secret', SCRIPT_LABEL: 'Script Label' },
+      },
+    });
+    expect(envRes.statusCode).toBe(200);
+
+    const scriptSource = [
+      'export default async function (ctx) {',
+      "  const input = await ctx.readInput('inputs/source.md');",
+      '  const token = process.env.SCRIPT_TOKEN;',
+      '  const label = ctx.env.SCRIPT_LABEL;',
+      "  await ctx.writeArtifact('artifacts/scripted.md', `${input}|${token}|${label}`);",
+      "  console.log('script completed');",
+      '}',
+    ].join('\n');
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'script-worker-smoke',
+      name: 'Script Worker Smoke',
+      revision: 1,
+      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
+      nodes: [
+        {
+          id: 'stage',
+          title: 'Script Stage',
+          pass_method: 'ai_ready',
+          inputs: [{ path: 'inputs/source.md', required: true }],
+          outputs: [{ path: 'artifacts/scripted.md', required: true }],
+          script: {
+            language: 'typescript',
+            source: scriptSource,
+            retries: 0,
+            timeout_seconds: 20,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const templateRes = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(templateRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Script Worker Test', templateId: 'script-worker-smoke' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await createFile(app, projectId, 'inputs/source.md', 'Input Body');
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.stage?.status === 'passed');
+
+    const content = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/scripted.md`,
+    });
+    expect(content.statusCode).toBe(200);
+    expect(content.json().content).toBe('Input Body|script-secret|Script Label');
+
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/nodes/stage`,
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().ai.workerKind).toBe('script');
+  });
+
+  it('interpolates configured environment variables into AI stage prompts', async () => {
+    const { app, service } = await setup();
+    const envRes = await app.inject({
+      method: 'PUT',
+      url: '/api/agent-settings',
+      payload: {
+        runtimes: [],
+        profiles: [],
+        env: { PROMPT_TOKEN: 'prompt-secret', PROMPT_LABEL: 'Prompt Label' },
+      },
+    });
+    expect(envRes.statusCode).toBe(200);
+
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'prompt-env-smoke',
+      name: 'Prompt Env Smoke',
+      revision: 1,
+      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
+      nodes: [
+        {
+          id: 'draft',
+          title: 'Prompt Draft',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/prompt.md', required: true }],
+          ai: {
+            agent: 'fake',
+            prompt: 'token=${PROMPT_TOKEN}; label=${PROMPT_LABEL}; missing=${MISSING_VALUE}',
+            retries: 0,
+            timeout_seconds: 20,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const templateRes = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(templateRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Prompt Env Test', templateId: 'prompt-env-smoke' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${snapshot.project.id}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    await waitFor(service, snapshot.project.id, (s) => s.nodes.draft?.status === 'passed');
+
+    const content = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${snapshot.project.id}/files/content?path=artifacts/prompt.md`,
+    });
+    expect(content.statusCode).toBe(200);
+    const text = content.json().content as string;
+    expect(text).toContain('token=prompt-secret');
+    expect(text).toContain('label=Prompt Label');
+    expect(text).toContain('missing=${MISSING_VALUE}');
   });
 });
 

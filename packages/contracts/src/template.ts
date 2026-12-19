@@ -42,6 +42,19 @@ export const aiSpecSchema = z.object({
 });
 export type AiSpec = z.infer<typeof aiSpecSchema>;
 
+/**
+ * A TypeScript stage script. The source is executed by Brook in the attempt
+ * material directory; configured environment variables are available through
+ * `process.env` and the script context.
+ */
+export const scriptSpecSchema = z.object({
+  language: z.literal('typescript').default('typescript'),
+  source: z.string(),
+  retries: z.number().int().nonnegative().optional(),
+  timeout_seconds: z.number().int().positive().optional(),
+});
+export type ScriptSpec = z.infer<typeof scriptSpecSchema>;
+
 export const nodeIdSchema = z
   .string()
   .min(1)
@@ -62,6 +75,7 @@ export const nodeDefSchema = z.object({
   inputs: z.array(ioSpecSchema).default([]),
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
+  script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
   /** Provenance when the node was instantiated from a reusable node card. */
   card: nodeCardRefSchema.optional(),
@@ -117,6 +131,7 @@ export const nodeCardSchema = z.object({
   inputs: z.array(ioSpecSchema).default([]),
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
+  script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
 });
 export type NodeCardTemplate = z.infer<typeof nodeCardSchema>;
@@ -159,8 +174,10 @@ export const nodeCardSummarySchema = z.object({
   inputs: z.array(ioSpecSchema).default([]),
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
+  script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
   hasAi: z.boolean(),
+  hasScript: z.boolean(),
   defaultAgent: z.string().optional(),
   validation: templateValidationResultSchema,
 });

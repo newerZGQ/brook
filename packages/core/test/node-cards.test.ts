@@ -121,6 +121,49 @@ describe('node card templates', () => {
     expect(invalid.result.errors.map((issue) => issue.code)).toContain('rework_carry_on_input');
   });
 
+  it('validates TypeScript script workers and rejects competing workers', () => {
+    const base = {
+      schema: 'node-card/v1',
+      id: 'script-card',
+      name: 'Script Card',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/scripted.md', required: true }],
+      script: {
+        language: 'typescript',
+        source: "export default async function (ctx) { await ctx.writeArtifact('artifacts/scripted.md', 'ok'); }",
+      },
+    } as const;
+    const valid = validateNodeCard(base);
+    expect(valid.result.valid).toBe(true);
+    expect(valid.card?.script?.language).toBe('typescript');
+
+    const emptySource = validateNodeCard({
+      ...base,
+      script: { ...base.script, source: '   ' },
+    });
+    expect(emptySource.result.valid).toBe(false);
+    expect(emptySource.result.errors.map((issue) => issue.code)).toContain(
+      'script_source_missing',
+    );
+
+    const bothWorkers = validateNodeCard({
+      ...base,
+      ai: { agent: 'default', prompt: 'Draft it.' },
+    });
+    expect(bothWorkers.result.valid).toBe(false);
+    expect(bothWorkers.result.errors.map((issue) => issue.code)).toContain('multiple_workers');
+
+    const noOutputs = validateNodeCard({
+      ...base,
+      outputs: [],
+    });
+    expect(noOutputs.result.valid).toBe(false);
+    expect(noOutputs.result.errors.map((issue) => issue.code)).toContain(
+      'script_without_output',
+    );
+  });
+
   it('creates, updates with revision checks, and duplicates cards', async () => {
     const library = await setupLibrary();
     const created = await library.create({

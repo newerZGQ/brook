@@ -598,6 +598,13 @@ textarea {
   resize: vertical;
 }
 
+.mono-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
 input[type='checkbox'] {
   width: auto;
 }

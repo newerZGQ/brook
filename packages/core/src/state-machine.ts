@@ -10,6 +10,7 @@ import type {
   WorkflowDefinition,
 } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './template.js';
+import { hasAutomatedWorker } from './worker.js';
 
 export interface WorkspaceProbe {
   inputExists(io: NodeDefinition['inputs'][number]): boolean;
@@ -143,8 +144,8 @@ export function activateNode(ctx: EngineContext, node: NodeState): void {
     setNodePhase(ctx, node, 'waiting_for_human', 'missing_inputs');
     return;
   }
-  const aiDone = !!def.ai && node.ai.completed_round === node.round;
-  if (def.ai && !aiDone) {
+  const workerDone = hasAutomatedWorker(def) && node.ai.completed_round === node.round;
+  if (hasAutomatedWorker(def) && !workerDone) {
     setNodePhase(ctx, node, 'ai_drafting', null);
     return;
   }

@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AgentApiKeySource,
-  AgentSettings,
-  AgentSettingsUpdate,
-  AppConfig,
+import {
+  ENV_SECRET_MASK,
+  type AgentApiKeySource,
+  type AgentSettings,
+  type AgentSettingsUpdate,
+  type AppConfig,
 } from '@brook/contracts';
 import { AppError, type ProductService } from '@brook/core';
 
@@ -105,6 +106,14 @@ function ensureRecord(record: Record<string, unknown>, key: string): Record<stri
   return created;
 }
 
+function maskedEnvironment(env: AppConfig['env'] | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    out[key] = isSecretKey(key) && value.length > 0 ? ENV_SECRET_MASK : value;
+  }
+  return out;
+}
+
 export function buildAgentSettings(service: ProductService): AgentSettings {
   const config = service.getConfig();
   return {
@@ -124,6 +133,7 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
       runtime: profile.runtime,
       options: redactSecrets(profile.options) as Record<string, unknown>,
     })),
+    env: maskedEnvironment(config.env),
   };
 }
 
@@ -196,6 +206,28 @@ export async function updateAgentSettings(
     nextProfiles[update.id] = profile;
   }
 
-  await service.applyAgentSettings(nextRuntimes, nextProfiles);
+  let nextEnv: AppConfig['env'] = structuredClone(config.env ?? {});
+  if (input.env !== undefined) {
+    const existing = config.env ?? {};
+    const next: Record<string, string> = {};
+    for (const [key, value] of Object.entries(input.env)) {
+      if (value === ENV_SECRET_MASK && isSecretKey(key)) {
+        if (!Object.prototype.hasOwnProperty.call(existing, key)) {
+          throw new AppError(
+            'bad_request',
+            `environment variable ${key} is masked; enter a value before saving`,
+            undefined,
+            400,
+          );
+        }
+        next[key] = existing[key]!;
+      } else {
+        next[key] = value;
+      }
+    }
+    nextEnv = next;
+  }
+
+  await service.applyAgentSettings(nextRuntimes, nextProfiles, nextEnv);
   return buildAgentSettings(service);
 }

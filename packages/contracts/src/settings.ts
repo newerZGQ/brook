@@ -1,6 +1,10 @@
 import { z } from 'zod';
+import { environmentVariablesSchema } from './config.js';
 
 export const agentApiKeySourceSchema = z.enum(['config', 'environment', 'credentials-file']);
+
+/** Placeholder returned for secret-looking environment values. */
+export const ENV_SECRET_MASK = '********';
 export type AgentApiKeySource = z.infer<typeof agentApiKeySourceSchema>;
 
 export const agentSettingsRuntimeSchema = z.object({
@@ -23,6 +27,8 @@ export type AgentSettingsProfile = z.infer<typeof agentSettingsProfileSchema>;
 export const agentSettingsSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeSchema),
   profiles: z.array(agentSettingsProfileSchema),
+  /** Secret-looking values are masked in API responses. */
+  env: environmentVariablesSchema.default({}),
 });
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 
@@ -58,5 +64,7 @@ export type AgentSettingsProfileUpdate = z.infer<typeof agentSettingsProfileUpda
 export const agentSettingsUpdateSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeUpdateSchema).default([]),
   profiles: z.array(agentSettingsProfileUpdateSchema).default([]),
+  /** Replaces the full variable map when present; omitted preserves it. */
+  env: environmentVariablesSchema.optional(),
 });
 export type AgentSettingsUpdate = z.infer<typeof agentSettingsUpdateSchema>;

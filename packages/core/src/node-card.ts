@@ -75,6 +75,32 @@ export function validateNodeCard(
     }
   }
 
+  if (card.ai && card.script) {
+    errors.push({
+      code: 'multiple_workers',
+      message: `card "${card.id}" cannot have both an AI worker and a script worker`,
+      path: 'ai',
+      severity: 'error',
+    });
+  }
+  if (card.script) {
+    if (!card.script.source.trim()) {
+      errors.push({
+        code: 'script_source_missing',
+        message: `card "${card.id}" script source must not be empty`,
+        path: 'script.source',
+        severity: 'error',
+      });
+    }
+    if (card.outputs.length === 0) {
+      errors.push({
+        code: 'script_without_output',
+        message: `card "${card.id}" has a script worker but declares no outputs`,
+        path: 'outputs',
+        severity: 'error',
+      });
+    }
+  }
   if (card.ai) {
     if (!card.ai.prompt.trim()) {
       errors.push({
@@ -114,10 +140,10 @@ export function validateNodeCard(
     }
   }
   if (card.pass_method === 'ai_ready') {
-    if (!card.ai) {
+    if (!card.ai && !card.script) {
       errors.push({
         code: 'ai_ready_without_ai',
-        message: `card "${card.id}" uses ai_ready but has no AI worker`,
+        message: `card "${card.id}" uses ai_ready but has no AI or script worker`,
         path: 'pass_method',
         severity: 'error',
       });
@@ -151,8 +177,10 @@ export function nodeCardToSummary(
     inputs: card.inputs,
     outputs: card.outputs,
     ...(card.ai ? { ai: card.ai } : {}),
+    ...(card.script ? { script: card.script } : {}),
     ...(card.max_rounds !== undefined ? { max_rounds: card.max_rounds } : {}),
     hasAi: Boolean(card.ai),
+    hasScript: Boolean(card.script),
     ...(card.ai ? { defaultAgent: card.ai.agent } : {}),
     validation,
   };

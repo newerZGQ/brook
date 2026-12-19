@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+export const environmentVariablesSchema = z.record(
+  z
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'environment variable names must match ^[A-Za-z_][A-Za-z0-9_]*$'),
+  z.string().refine((value) => !value.includes('\0'), 'environment variable values must not contain NUL'),
+);
+export type EnvironmentVariables = z.infer<typeof environmentVariablesSchema>;
+
 export const agentRuntimeConfigSchema = z.object({
   adapter: z.string(),
   options: z.record(z.unknown()).default({}),
@@ -22,6 +30,8 @@ export const appConfigSchema = z.object({
     .default({}),
   agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
   agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
+  /** Owner-managed variables exposed to script workers and AI prompt templates. */
+  env: environmentVariablesSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({

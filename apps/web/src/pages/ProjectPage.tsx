@@ -97,11 +97,11 @@ function eventLabel(event: { type: string; nodeId?: string; data?: Record<string
     case 'node.phase_changed':
       return `Phase changed${node}${event.data?.to ? ` → ${String(event.data.to)}` : ''}`;
     case 'node.ai.attempt_started':
-      return `AI attempt started${node}${event.data?.attempt ? ` (#${String(event.data.attempt)})` : ''}`;
+      return `Worker attempt started${node}${event.data?.attempt ? ` (#${String(event.data.attempt)})` : ''}`;
     case 'node.ai.attempt_finished':
-      return `AI attempt ${String(event.data?.status ?? 'finished')}${node}`;
+      return `Worker attempt ${String(event.data?.status ?? 'finished')}${node}`;
     case 'node.ai.attempt_aborted_by_owner':
-      return `AI attempt stopped by owner${node}`;
+      return `Worker attempt stopped by owner${node}`;
     case 'node.ai.question_asked':
       return `Agent question asked${node}`;
     case 'node.ai.question_answered':
@@ -288,8 +288,8 @@ export function ProjectPage() {
       )}
       {!meta.started_at && !corrupt && (
         <InfoBanner>
-          This project has not started. Starting activates the entry node (round 1); nodes with an AI worker
-          begin drafting automatically. There is no manual Generate button.
+          This project has not started. Starting activates the entry node (round 1); nodes with an AI or script
+          worker begin working automatically. There is no manual Generate button.
         </InfoBanner>
       )}
       <div className="project-stats">
@@ -368,7 +368,9 @@ export function ProjectPage() {
                         <code>{def.id}</code> · <PassMethodLabel method={def.pass_method} />
                         {def.ai
                           ? ` · AI ${def.ai.agent}${def.ai.model ? ` / ${def.ai.model}` : ''}`
-                          : ' · no AI worker'}
+                          : def.script
+                            ? ' · TypeScript script'
+                            : ' · no worker'}
                         {workflow.rework[def.id] ? ` · rework → ${workflow.rework[def.id]}` : ''}
                       </div>
                       {preview && (

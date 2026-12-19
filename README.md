@@ -108,8 +108,9 @@ Review → Technical Design → Technical Review → Final Approval.
 ## Node card templates
 
 The Template Library supports **node card templates**: reusable cards stored under
-`<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, AI
-prompt, agent runtime, model, retries, timeout, `ask_user_level`, and max rounds. In the template editor,
+`<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, worker
+(none, AI, or TypeScript script), AI prompt, agent runtime, model, retries, timeout,
+`ask_user_level`, and max rounds. In the template editor,
 click cards from the **Node cards** palette to add configured nodes, then connect them on
 the canvas to assemble a workflow. Directly editing a node can override any card field,
 including the **Agent** runtime and **Model** used by that node. Runtime credentials and
@@ -118,6 +119,44 @@ and revision; later card edits do not change existing workflows or projects.
 
 The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
 edited, validated, duplicated, and listed from the **Node cards** page or the API below.
+
+## Workers: AI and TypeScript scripts
+
+Each node or node card selects one worker mode: **None (manual)**, **AI worker**, or
+**TypeScript script**. Both automated modes run when a node enters Running (and its required
+inputs are present), use the same retry/timeout and attempt tracking, and follow the node's
+pass method. `Worker ready` (`ai_ready`) auto-passes after the worker commits the required
+outputs; `Owner submit` and `Review` still wait for the owner.
+
+A script worker contains inline TypeScript source. Brook writes the source into the
+attempt material directory and runs it with Node.js (TypeScript transform enabled). A
+top-level script runs normally; a default export (or named `run`) receives a context object
+with metadata, the declared inputs/outputs, configured variables as `env`, material paths,
+and helpers `readInput(path)`, `readArtifact(path)`, and `writeArtifact(path, content)`.
+For example:
+
+```ts
+export default async function (ctx) {
+  const notes = await ctx.readInput('inputs/notes.md');
+  await ctx.writeArtifact(
+    'artifacts/draft.md',
+    `# Draft\n\n${notes}\n\nOwner: ${ctx.env.OWNER_NAME}`,
+  );
+}
+```
+
+Scripts receive the configured environment as `process.env` (in addition to the same
+values in `ctx.env`). The material directories are also exposed as `BROOK_INPUTS_DIR`,
+`BROOK_CURRENT_DIR`, `BROOK_STAGING_DIR`, and `BROOK_WORKSPACE_DIR`; write required outputs
+under the staging directory at their declared paths. Only declared outputs are committed.
+
+Settings includes an **Environment variables** editor in `.env` format (`KEY=value` per
+line, with `#` comment lines and quoted values). The map is stored under `env` in
+`config.yaml`. Secret-looking names (matching api key / token / secret / password patterns)
+are masked in API responses and the Settings editor; leaving a mask unchanged preserves the
+stored value and deleting a line removes the variable. Scripts always receive the real
+values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
+left literal. Values injected into prompts are sent to the selected agent runtime.
 
 ## Rework documents and generic rework
 

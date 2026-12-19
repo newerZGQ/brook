@@ -31,7 +31,7 @@ function starterCard(id: string, name: string): NodeCardTemplate {
 
 const passMethodLabels: Record<string, string> = {
   owner_submit: 'Owner submit',
-  ai_ready: 'AI ready',
+  ai_ready: 'Worker ready',
   review: 'Review',
 };
 
@@ -121,7 +121,9 @@ export function NodeCardsPage() {
                       ? ` · agent ${card.ai?.agent ?? card.defaultAgent ?? '—'}${
                           card.ai?.model ? ` / ${card.ai.model}` : ''
                         } · questions ${askUserLevelLabels[card.ai?.ask_user_level ?? 'off']}`
-                      : ' · no AI worker'}
+                      : card.script
+                        ? ' · TypeScript script'
+                        : ' · no worker'}
                   </div>
                 </div>
                 <span className={`pill ${card.validation.valid ? 'good' : 'bad'}`}>
@@ -185,7 +187,7 @@ export function NodeCardsPage() {
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" />
           </Field>
           <p className="muted small">
-            The new card starts as an owner-submit node. Configure the pass method, inputs/outputs, AI worker, and
+            The new card starts as an owner-submit node. Configure the pass method, inputs/outputs, worker, and
             default agent/model in the editor.
           </p>
         </Modal>

@@ -9,18 +9,12 @@ import type {
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeCard, useRuntimes } from '../hooks';
-import {
-  AskUserLevelField,
-  ErrorBanner,
-  Field,
-  InfoBanner,
-  Loading,
-  PageHeader,
-} from '../components';
+import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
+import { WorkerEditor } from '../worker-editor';
 
 const passMethods: Array<{ value: NodeCardTemplate['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
-  { value: 'ai_ready', label: 'AI ready' },
+  { value: 'ai_ready', label: 'Worker ready' },
   { value: 'review', label: 'Review' },
 ];
 
@@ -71,47 +65,6 @@ export function NodeCardEditorPage() {
     runtimeList.find((runtime) => runtime.adapter === 'builtin:codex')?.id ??
     runtimeList[0]?.id ??
     'fake';
-
-  const toggleAi = (enabled: boolean) => {
-    if (enabled) {
-      updateDraft((prev) => ({
-        ...prev,
-        ai: {
-          agent: defaultAgentId(),
-          prompt: '',
-          retries: 2,
-          timeout_seconds: 1800,
-          ask_user_level: 'medium',
-        },
-      }));
-    } else {
-      updateDraft((prev) => {
-        const next = { ...prev };
-        delete next.ai;
-        return next;
-      });
-    }
-  };
-
-  const setAiOptionalString = (key: 'model' | 'provider' | 'reasoningEffort', value: string) => {
-    updateDraft((prev) => {
-      if (!prev.ai) return prev;
-      const ai = { ...prev.ai };
-      if (value.trim()) ai[key] = value;
-      else delete ai[key];
-      return { ...prev, ai };
-    });
-  };
-
-  const setAiMaxTokens = (value: string) => {
-    updateDraft((prev) => {
-      if (!prev.ai) return prev;
-      const ai = { ...prev.ai };
-      if (value.trim()) ai.maxTokens = Number(value);
-      else delete ai.maxTokens;
-      return { ...prev, ai };
-    });
-  };
 
   const save = async () => {
     if (!draft) return;
@@ -186,8 +139,9 @@ export function NodeCardEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        The agent runtime and model stored on a card are copied into new nodes; each node in a workflow can
-        override them. API keys, provider endpoints, and other runtime credentials live in Settings.
+        The worker configuration stored on a card (AI agent/model or TypeScript script) is copied into new
+        nodes; each node in a workflow can override it. API keys, runtime endpoints, and environment variables
+        live in Settings.
       </InfoBanner>
 
       <div className="card">
@@ -359,125 +313,24 @@ export function NodeCardEditorPage() {
           ))}
         </div>
 
-        <div className="sidebar-section">
-          <div className="card-head">
-            <h3>AI worker</h3>
-          </div>
-          <label className="checkbox">
-            <input type="checkbox" checked={!!draft.ai} onChange={(event) => toggleAi(event.target.checked)} />
-            Enable AI worker for nodes using this card
-          </label>
-          {draft.ai && (
-            <>
-              <Field
-                label="Agent"
-                hint="Agent runtime id such as codex, dsh, or fake. API keys and endpoints are configured in Settings."
-              >
-                <select
-                  value={draft.ai.agent}
-                  onChange={(event) =>
-                    updateDraft((prev) => ({
-                      ...prev,
-                      ai: { ...prev.ai!, agent: event.target.value },
-                    }))
-                  }
-                >
-                  {!runtimeList.some((runtime) => runtime.id === draft.ai!.agent) && (
-                    <option value={draft.ai.agent}>{draft.ai.agent} (not configured)</option>
-                  )}
-                  {runtimeList.map((runtime) => (
-                    <option key={runtime.id} value={runtime.id}>
-                      {runtime.id} · {runtime.adapter}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Model" hint="Model id for this agent runtime. Leave blank to use the runtime default.">
-                <input
-                  value={draft.ai.model ?? ''}
-                  placeholder="e.g. gpt-5-codex or deepseek-flash"
-                  onChange={(event) => setAiOptionalString('model', event.target.value)}
-                />
-              </Field>
-              <details className="prompt-details">
-                <summary>Advanced model options</summary>
-                <Field label="Provider" hint="Optional provider id, mainly for DSH.">
-                  <input
-                    value={draft.ai.provider ?? ''}
-                    placeholder="e.g. deepseek-official"
-                    onChange={(event) => setAiOptionalString('provider', event.target.value)}
-                  />
-                </Field>
-                <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
-                  <input
-                    value={draft.ai.reasoningEffort ?? ''}
-                    placeholder="e.g. high"
-                    onChange={(event) =>
-                      setAiOptionalString('reasoningEffort', event.target.value)
-                    }
-                  />
-                </Field>
-                <Field label="Max tokens" hint="Optional token cap.">
-                  <input
-                    type="number"
-                    min={1}
-                    value={draft.ai.maxTokens ?? ''}
-                    onChange={(event) => setAiMaxTokens(event.target.value)}
-                  />
-                </Field>
-              </details>
-              <Field label="Stage prompt" hint="Required for AI workers. Describes the task, output requirements, and quality bar.">
-                <textarea
-                  rows={5}
-                  value={draft.ai.prompt}
-                  onChange={(event) =>
-                    updateDraft((prev) => ({
-                      ...prev,
-                      ai: { ...prev.ai!, prompt: event.target.value },
-                    }))
-                  }
-                />
-              </Field>
-              <AskUserLevelField
-                value={draft.ai.ask_user_level}
-                onChange={(level) =>
-                  updateDraft((prev) => ({
-                    ...prev,
-                    ai: { ...prev.ai!, ask_user_level: level },
-                  }))
-                }
-              />
-              <div className="defaults-grid">
-                <Field label="Retries" hint="Attempts = retries + 1">
-                  <input
-                    type="number"
-                    min={0}
-                    value={draft.ai.retries ?? 0}
-                    onChange={(event) =>
-                      updateDraft((prev) => ({
-                        ...prev,
-                        ai: { ...prev.ai!, retries: Number(event.target.value) },
-                      }))
-                    }
-                  />
-                </Field>
-                <Field label="Timeout (s)">
-                  <input
-                    type="number"
-                    min={1}
-                    value={draft.ai.timeout_seconds ?? 1800}
-                    onChange={(event) =>
-                      updateDraft((prev) => ({
-                        ...prev,
-                        ai: { ...prev.ai!, timeout_seconds: Number(event.target.value) },
-                      }))
-                    }
-                  />
-                </Field>
-              </div>
-            </>
-          )}
-        </div>
+        <WorkerEditor
+          ai={draft.ai}
+          script={draft.script}
+          runtimeList={runtimeList}
+          defaultAgent={defaultAgentId()}
+          defaultRetries={2}
+          defaultTimeoutSeconds={1800}
+          onChange={(next) =>
+            updateDraft((prev) => {
+              const updated = { ...prev };
+              if (next.ai) updated.ai = next.ai;
+              else delete updated.ai;
+              if (next.script) updated.script = next.script;
+              else delete updated.script;
+              return updated;
+            })
+          }
+        />
       </div>
 
       {issues.length > 0 && (

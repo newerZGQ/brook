@@ -14,7 +14,7 @@ const kindLabels: Record<InboxItem['kind'], string> = {
 const kindHints: Record<InboxItem['kind'], string> = {
   review_due: 'A review node is awaiting the owner. Open the node to Approve, Request changes, or Reject.',
   agent_question: 'The AI worker is waiting for your answer. Open the node to answer or stop the agent.',
-  draft_ready: 'The AI worker produced a draft for an owner-submit node. Review it, edit if needed, then Submit.',
+  draft_ready: 'A worker produced a draft for an owner-submit node. Review it, edit if needed, then Submit.',
   node_failed: 'A node failed. Open it to inspect the reason and Retry if you want to continue.',
   missing_input: 'A running node is waiting for required inputs. Upload them under Files and it continues automatically.',
 };
@@ -39,7 +39,7 @@ export function InboxPage() {
         <Loading label="Loading inbox…" />
       ) : items.length === 0 ? (
         <EmptyState title="Inbox is empty">
-          <p>Nothing needs your attention. Start a project or wait for AI workers to produce drafts.</p>
+          <p>Nothing needs your attention. Start a project or wait for workers to produce drafts.</p>
         </EmptyState>
       ) : (
         <div className="inbox-groups">

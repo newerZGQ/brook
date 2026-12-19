@@ -32,6 +32,7 @@ interface RuntimeDraft {
 
 interface SettingsDraft {
   runtimes: RuntimeDraft[];
+  envText: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,8 +43,62 @@ function stringValue(value: unknown): string {
   return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
 }
 
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function serializeEnvValue(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+function serializeEnv(env: Record<string, string>): string {
+  return (
+    Object.entries(env)
+      .map(([key, value]) => `${key}=${serializeEnvValue(value)}`)
+      .join('\n') + (Object.keys(env).length > 0 ? '\n' : '')
+  );
+}
+
+function parseEnvText(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const line = trimmed.replace(/^export\s+/, '');
+    const equals = line.indexOf('=');
+    if (equals <= 0) {
+      throw new Error(`Environment line ${i + 1}: expected KEY=value`);
+    }
+    const key = line.slice(0, equals).trim();
+    if (!ENV_KEY_PATTERN.test(key)) {
+      throw new Error(`Environment line ${i + 1}: invalid variable name "${key}"`);
+    }
+    const rawValue = line.slice(equals + 1).trim();
+    let value: string;
+    if (rawValue.startsWith('"')) {
+      try {
+        const parsed: unknown = JSON.parse(rawValue);
+        if (typeof parsed !== 'string') throw new Error('not a string');
+        value = parsed;
+      } catch {
+        throw new Error(`Environment line ${i + 1}: invalid double-quoted value`);
+      }
+    } else if (rawValue.startsWith("'")) {
+      if (rawValue.length < 2 || !rawValue.endsWith("'")) {
+        throw new Error(`Environment line ${i + 1}: unterminated single-quoted value`);
+      }
+      value = rawValue.slice(1, -1);
+    } else {
+      value = rawValue;
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
 function settingsDraft(settings: AgentSettings): SettingsDraft {
   return {
+    envText: serializeEnv(settings.env ?? {}),
     runtimes: settings.runtimes.map((runtime) => {
       const options = runtime.options;
       const env = isRecord(options.env) ? options.env : {};
@@ -92,7 +147,7 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
       });
     }
   }
-  return { runtimes, profiles: [] };
+  return { runtimes, profiles: [], env: parseEnvText(draft.envText) };
 }
 
 function apiKeySourceLabel(source: AgentApiKeySource | null): string {
@@ -127,7 +182,7 @@ export function SettingsPage() {
     onSuccess: (data) => {
       setDraft(settingsDraft(data));
       setLocalError(null);
-      setFeedback('Agent runtime configuration saved. New attempts use the updated values.');
+      setFeedback('Runtime and environment configuration saved. New attempts use the updated values.');
       void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['runtimes'] });
     },
@@ -155,7 +210,19 @@ export function SettingsPage() {
     if (!draft) return;
     setLocalError(null);
     setFeedback(null);
-    save.mutate(buildUpdate(draft));
+    let update: AgentSettingsUpdate;
+    try {
+      update = buildUpdate(draft);
+    } catch (err) {
+      setLocalError(errorMessage(err));
+      return;
+    }
+    save.mutate(update);
+  };
+
+  const updateEnvText = (envText: string) => {
+    setDraft((prev) => (prev ? { ...prev, envText } : prev));
+    setFeedback(null);
   };
 
   const reloadDraft = async () => {
@@ -176,7 +243,8 @@ export function SettingsPage() {
       <InfoBanner>
         Agent runtime credentials and endpoints live in the deployment layer (<code>DSH_HOME</code> for DSH,
         <code>CODEX_HOME</code> for Codex). Model and provider are configured directly on each node or reusable
-        node card in the Template Editor. Stored credentials are never returned by the API.
+        node card in the Template Editor. Stored credentials are never returned by the API. Script workers and
+        AI prompt placeholders read the environment variables configured below.
       </InfoBanner>
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -341,6 +409,29 @@ export function SettingsPage() {
                 </div>
               );
             })}
+
+            <div className="sidebar-section">
+              <div className="card-head">
+                <h3>Environment variables</h3>
+                <span className="muted small">.env format</span>
+              </div>
+              <p className="muted small">
+                One <code>KEY=value</code> per line; lines starting with <code>#</code> are comments. Scripts
+                receive these as <code>process.env</code> and through the stage context. AI stage prompts can
+                reference them as <code>{'${KEY}'}</code>. Secret-looking values are masked after saving; values
+                used in prompts are sent to the selected agent runtime.
+              </p>
+              <Field label="Environment (.env)">
+                <textarea
+                  className="mono-textarea"
+                  rows={8}
+                  spellCheck={false}
+                  value={draft.envText}
+                  placeholder={'API_BASE=https://example.com\nMY_TOKEN=replace-me'}
+                  onChange={(event) => updateEnvText(event.target.value)}
+                />
+              </Field>
+            </div>
 
             <div className="button-row">
               <button

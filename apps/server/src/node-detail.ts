@@ -9,7 +9,15 @@ import type {
   NodeState,
 } from '@brook/contracts';
 import { askUserLevelLimit } from '@brook/contracts';
-import { AppError, analyzeGraph, FsWorkspaceProbe, type ProjectSnapshot } from '@brook/core';
+import {
+  AppError,
+  analyzeGraph,
+  automatedWorker,
+  FsWorkspaceProbe,
+  hasAutomatedWorker,
+  workerRetries,
+  type ProjectSnapshot,
+} from '@brook/core';
 
 export interface IoAvailability {
   path: string;
@@ -53,6 +61,7 @@ export interface NodeDetail {
   recordFile: { path: string; exists: boolean };
   ai: {
     configured: boolean;
+    workerKind: 'none' | 'ai' | 'script';
     profileId: string | null;
     agentId: string | null;
     model: string | null;
@@ -204,7 +213,8 @@ export async function buildNodeDetail(
   const changeRequests = snapshot.changeRequests
     .filter((cr) => cr.sourceNode === nodeId || cr.targetNode === nodeId)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const maxAttempts = def.ai ? (def.ai.retries ?? 0) + 1 : 0;
+  const worker = automatedWorker(def);
+  const maxAttempts = hasAutomatedWorker(def) ? workerRetries(def) + 1 : 0;
   const questions = [...(snapshot.questions[nodeId] ?? [])].sort((a, b) => a.seq - b.seq);
   const askUserLevel = def.ai?.ask_user_level ?? 'off';
   const questionLimit = askUserLevelLimit(askUserLevel);
@@ -226,9 +236,10 @@ export async function buildNodeDetail(
     availableActions: availableActions(def, state, probe, hasAncestors),
     recordFile: { path: recordRel, exists: recordExists },
     ai: {
-      configured: !!def.ai,
-      profileId: def.ai?.agent ?? null,
-      agentId: def.ai?.agent ?? null,
+      configured: hasAutomatedWorker(def),
+      workerKind: worker?.kind ?? 'none',
+      profileId: def.ai?.agent ?? (def.script ? 'script' : null),
+      agentId: def.ai?.agent ?? (def.script ? 'script' : null),
       model: def.ai?.model ?? null,
       maxAttempts,
       askUserLevel,
