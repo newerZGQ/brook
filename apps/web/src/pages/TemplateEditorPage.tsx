@@ -6,6 +6,7 @@ import ReactFlow, {
   Controls,
   Handle,
   MarkerType,
+  Panel,
   Position,
   type Connection,
   type Edge,
@@ -639,28 +640,14 @@ export function TemplateEditorPage() {
           </>
         }
         actions={
-          <>
-            <button
-              type="button"
-              className="button"
-              title="Recompute node positions from the workflow edges"
-              onClick={() => {
-                setPositions(autoLayout(draft));
-                setFlowKey((key) => key + 1);
-                markDirty();
-              }}
-            >
-              Auto layout
-            </button>
-            <button
-              type="button"
-              className="button primary"
-              disabled={saving || !dirty}
-              onClick={() => void save()}
-            >
-              {saving ? 'Saving…' : 'Save template'}
-            </button>
-          </>
+          <button
+            type="button"
+            className="button primary"
+            disabled={saving || !dirty}
+            onClick={() => void save()}
+          >
+            {saving ? 'Saving…' : 'Save template'}
+          </button>
         }
       />
       <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />
@@ -878,6 +865,20 @@ export function TemplateEditorPage() {
             >
               <Background gap={18} color="#e2e8f0" />
               <Controls showInteractive={false} />
+              <Panel position="top-right" className="flow-panel-actions">
+                <button
+                  type="button"
+                  className="button small"
+                  title="Recompute node positions from the workflow edges"
+                  onClick={() => {
+                    setPositions(autoLayout(draft));
+                    setFlowKey((key) => key + 1);
+                    markDirty();
+                  }}
+                >
+                  Auto layout
+                </button>
+              </Panel>
             </ReactFlow>
           </div>
         </div>

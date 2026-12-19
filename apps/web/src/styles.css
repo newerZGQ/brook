@@ -1221,6 +1221,11 @@ textarea:focus {
   height: 620px;
 }
 
+.flow-panel-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .quick-node-actions {
   margin-top: 10px;
 }
