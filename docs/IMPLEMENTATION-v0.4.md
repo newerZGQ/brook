@@ -32,6 +32,11 @@ acceptance criterion is covered, and the remaining verification limits.
   `workflow-worker` profile; starts from `dsh-sdk-minimal`, disables shell/file tools,
   mounts the Brook plugin and local credentials provider, installs it into the profile,
   and verifies the composed tree with `dsh --dump-config`.
+- `Dockerfile`, `docker-compose.yml`, and `deploy/docker/run.sh` — multi-stage image
+  build and host-side publish/run script with a data volume and host port mapping,
+  intended to make the app reachable from another machine and repeatable for future
+  validation. The server's same-origin Origin check accepts a host port mapping/reverse
+  proxy when Origin matches the request Host; foreign origins remain rejected.
 
 ## Acceptance criteria coverage
 
@@ -94,3 +99,8 @@ acceptance criterion is covered, and the remaining verification limits.
   adapter).
 - No Office/PDF, OCR, shared/multi-user template library, or network exposure is supported,
   matching the PRD non-goals.
+- The Docker image was not built or run in this environment because it has no Docker
+  daemon/socket or CLI. Local `pnpm verify` and `bash -n deploy/docker/run.sh` pass, and
+  the same-origin behavior used by a host port mapping is covered by a server integration
+  test. On the Docker host, run `bash deploy/docker/run.sh up --port 18787` to build and
+  validate the image.

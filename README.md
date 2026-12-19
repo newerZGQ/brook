@@ -43,6 +43,39 @@ pnpm dev          # builds workspace packages, then runs server + web dev concur
 Vite serves the SPA on `http://127.0.0.1:5173` and proxies `/api` and `/internal` to the
 server on port 8787.
 
+## Docker (run on the Docker host)
+
+The repository includes a multi-stage `Dockerfile`, `docker-compose.yml`, and a publish
+script for running the product on a Docker host (for example the NAS hosting this
+workspace). It exposes the app on host port 18787 by default, so it is reachable from
+another machine without needing the container's private IP.
+
+```sh
+# Build the image, run it, wait for health, and print the URLs
+bash deploy/docker/run.sh up --port 18787
+
+# Or use Compose
+docker compose up -d --build
+```
+
+Then open `http://<docker-host-ip>:18787/` (for example
+`http://192.0.2.10:18787/`). Useful script actions:
+
+```sh
+bash deploy/docker/run.sh build
+bash deploy/docker/run.sh logs
+bash deploy/docker/run.sh down
+```
+
+The container stores application data in the `brook-data` volume mounted at `/data`
+(config, templates, projects, and project session traces). The image is built with
+`pnpm install` and `pnpm build` inside Docker. By default it uses the built-in fake agent
+profiles, so no model credentials are needed. Real DSH remains a deployment-layer runtime:
+the image does not bundle the DSH installation or credentials; see
+[deploy/README.md](/home/node/brook/deploy/README.md) and `deploy/config.dsh.example.yaml`.
+The server accepts same-origin browser requests through a host port mapping/reverse proxy
+(the Origin must match the request Host); foreign origins are still rejected.
+
 ## First run
 
 1. Create a project from the `Requirements Development` template. The project is `not_run`
@@ -231,11 +264,11 @@ Implemented test layers:
 - `packages/core/test/state-machine.test.ts` — 9 workflow state-machine tests: start,
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
   cascade, max rounds, Retry override, not_run gating.
-- `apps/server/test/integration.test.ts` — 5 service/API integration tests with the fake
+- `apps/server/test/integration.test.ts` — 6 service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
-  AI drafting edit lock, direct input upload, template validation and optimistic
-  concurrency.
+  AI drafting edit lock, direct input upload, same-origin host-mapping access, template
+  validation and optimistic concurrency.
 - `packages/adapters/dsh/test/adapter.test.ts` — 4 DSH adapter protocol tests with a
   stub worker executable: health/profile checks, JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, JSON-RPC failure handling, and

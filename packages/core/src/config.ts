@@ -37,6 +37,17 @@ function resolvePath(appDataDir: string, p: string | undefined, fallback: string
   return path.isAbsolute(value) ? value : path.resolve(appDataDir, value);
 }
 
+function applyEnvOverrides(config: AppConfig): AppConfig {
+  const host = process.env.BROOK_HOST?.trim();
+  if (host) config.server.host = host;
+  const portRaw = process.env.BROOK_PORT?.trim();
+  if (portRaw) {
+    const port = Number(portRaw);
+    if (Number.isInteger(port) && port > 0 && port <= 65535) config.server.port = port;
+  }
+  return config;
+}
+
 export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -45,11 +56,11 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
     raw = await fs.readFile(configPath, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    const created = defaultAppConfig(appDataDir);
+    const created = applyEnvOverrides(defaultAppConfig(appDataDir));
     await atomicWrite(configPath, toYaml(created));
     return created;
   }
-  const parsed = appConfigSchema.parse(YAML.parse(raw) ?? {});
+  const parsed = applyEnvOverrides(appConfigSchema.parse(YAML.parse(raw) ?? {}));
   parsed.paths.templates = resolvePath(appDataDir, parsed.paths.templates, path.join(appDataDir, 'templates'));
   parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
   return parsed;

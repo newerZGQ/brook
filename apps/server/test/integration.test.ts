@@ -526,6 +526,34 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(prd).not.toContain('manual edit during drafting');
   });
 
+  it('allows same-origin access through a Docker host port mapping and rejects foreign origins', async () => {
+    const { app } = await setup();
+    const mapped = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: {
+        host: '192.0.2.10:18787',
+        origin: 'http://192.0.2.10:18787',
+      },
+    });
+    expect(mapped.statusCode).toBe(200);
+    const foreign = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: {
+        host: '192.0.2.10:18787',
+        origin: 'http://evil.example',
+      },
+    });
+    expect(foreign.statusCode).toBe(403);
+    const dev = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: { origin: 'http://localhost:5173' },
+    });
+    expect(dev.statusCode).toBe(200);
+  });
+
   it('validates templates and enforces optimistic concurrency', async () => {
     const { app } = await setup();
     const templates = await app.inject({ method: 'GET', url: '/api/templates' });

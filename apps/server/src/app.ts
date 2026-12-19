@@ -79,16 +79,32 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;
     if (origin) {
-      let hostname = '';
+      let originUrl: URL | undefined;
       try {
-        hostname = new URL(origin).hostname;
+        originUrl = new URL(origin);
       } catch {
-        hostname = '';
+        originUrl = undefined;
       }
-      const local = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
-      if (!local) {
+      const hostname = originUrl?.hostname ?? '';
+      const local =
+        hostname === 'localhost' ||
+        hostname === '127.0.0.1' ||
+        hostname === '::1' ||
+        hostname === '[::1]';
+      // A Docker port mapping or reverse proxy may expose the app under a
+      // non-loopback authority. Same-origin browser requests are still safe:
+      // the browser-visible Host must match the Origin exactly. Cross-origin
+      // requests from other hosts remain rejected.
+      const sameOrigin =
+        originUrl !== undefined &&
+        typeof req.headers.host === 'string' &&
+        originUrl.host === req.headers.host;
+      if (!originUrl || (!local && !sameOrigin)) {
         reply.code(403).send({
-          error: { code: 'bad_request', message: 'cross-origin requests from non-local origins are not allowed' },
+          error: {
+            code: 'bad_request',
+            message: 'cross-origin requests from non-local or mismatched origins are not allowed',
+          },
         });
         return;
       }
