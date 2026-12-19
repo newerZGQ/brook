@@ -4,8 +4,17 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
   schema: 'workflow-template/v1',
   id: 'requirements-development',
   name: 'Requirements Development',
-  revision: 2,
+  revision: 3,
   description: 'Requirements intake to final approval.',
+  initial_inputs: [
+    {
+      path: 'inputs/requirement-notes.md',
+      description: 'Initial requirement notes for the owner to fill in before submitting Requirement Intake.',
+      content:
+        '# Requirement Notes\n\nDescribe the requirement: its users, goals, constraints, and links to related documents.\n',
+      encoding: 'utf8',
+    },
+  ],
   defaults: workflowDefaultsSchema.parse({
     max_rounds: 3,
     ai_retries: 2,

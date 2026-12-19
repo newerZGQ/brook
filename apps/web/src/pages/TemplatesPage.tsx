@@ -22,6 +22,14 @@ function starterTemplate(id: string, name: string): WorkflowTemplate {
     name,
     revision: 1,
     description: '',
+    initial_inputs: [
+      {
+        path: 'inputs/notes.md',
+        description: 'Starting document for every project created from this template.',
+        content: '# Notes\n\nReplace this starter document with the initial input for the workflow.\n',
+        encoding: 'utf8',
+      },
+    ],
     defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
     nodes: [
       {
@@ -46,6 +54,7 @@ export function TemplatesPage() {
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
+  const [showDelete, setShowDelete] = useState<TemplateSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
@@ -76,6 +85,20 @@ export function TemplatesPage() {
     onError: (err) => setError(errorMessage(err)),
   });
 
+  const remove = useMutation({
+    mutationFn: () =>
+      api<{ ok: boolean }>(`/api/templates/${encodeURIComponent(showDelete?.id ?? '')}`, {
+        method: 'DELETE',
+        body: {},
+        ifMatch: showDelete?.revision,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['templates'] });
+      setShowDelete(null);
+    },
+    onError: (err) => setError(errorMessage(err)),
+  });
+
   return (
     <div>
       <PageHeader
@@ -98,8 +121,9 @@ export function TemplatesPage() {
       />
       <InfoBanner>
         Templates define fixed stages, pass methods, AI agents/models, inputs/outputs, max rounds, retries, transfers, and
-        rework targets. Workflow transitions are never chosen by a model at runtime. This library is local to the
-        application, not inside any project.
+        rework targets. Each template also carries one or more initial input documents, which are copied into every
+        new project's workspace. Workflow transitions are never chosen by a model at runtime. This library is local to
+        the application, not inside any project.
       </InfoBanner>
       <ErrorBanner message={templates.error ? errorMessage(templates.error) : null} />
       {templates.isLoading ? (
@@ -118,7 +142,8 @@ export function TemplatesPage() {
                     {template.name}
                   </Link>
                   <div className="muted small">
-                    <code>{template.id}</code> · revision {template.revision} · {template.nodeCount} nodes
+                    <code>{template.id}</code> · revision {template.revision} · {template.nodeCount} nodes ·{' '}
+                    {template.initialInputCount} initial input{template.initialInputCount === 1 ? '' : 's'}
                   </div>
                 </div>
                 <span className={`pill ${template.validation.valid ? 'good' : 'bad'}`}>
@@ -147,6 +172,16 @@ export function TemplatesPage() {
                   }}
                 >
                   Duplicate
+                </button>
+                <button
+                  type="button"
+                  className="button danger"
+                  onClick={() => {
+                    setError(null);
+                    setShowDelete(template);
+                  }}
+                >
+                  Delete
                 </button>
               </div>
             </div>
@@ -182,8 +217,8 @@ export function TemplatesPage() {
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
           </Field>
           <p className="muted small">
-            The new template starts with one owner-submit node. Add nodes, edges, pass methods, workers, and
-            rework targets in the editor.
+            The new template starts with one owner-submit node and one editable initial input document. Add
+            more input documents, nodes, edges, pass methods, workers, and rework targets in the editor.
           </p>
         </Modal>
       )}
@@ -213,6 +248,35 @@ export function TemplatesPage() {
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
           <p className="muted small">Duplication copies the full fixed workflow definition and resets the revision to 1.</p>
+        </Modal>
+      )}
+
+      {showDelete && (
+        <Modal
+          title={`Delete “${showDelete.name}”`}
+          onClose={() => setShowDelete(null)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setShowDelete(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button danger"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate()}
+              >
+                {remove.isPending ? 'Deleting…' : 'Delete template'}
+              </button>
+            </>
+          }
+        >
+          <ErrorBanner message={error} />
+          <p>
+            Delete template <code>{showDelete.id}</code>? Existing projects keep their copied workflow;
+            new projects can no longer use this template.
+          </p>
+          <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}
     </div>

@@ -23,7 +23,7 @@ import type {
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
-import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
+import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
 import { WorkerEditor } from '../worker-editor';
 
 interface TemplateFlowData {
@@ -84,7 +84,39 @@ const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }
   { value: 'review', label: 'Review' },
 ];
 
-const rewardPolicy = 'Modifying a template does not change existing projects. Start new projects to use the new definition.';
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function uploadedDocument(
+  file: File,
+  buffer: ArrayBuffer,
+): { path: string; content: string; encoding: 'utf8' | 'base64' } {
+  const bytes = new Uint8Array(buffer);
+  let text: string | null = null;
+  if (!bytes.includes(0)) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      text = null;
+    }
+  }
+  return {
+    path: `inputs/${file.name}`,
+    content: text ?? arrayBufferToBase64(buffer),
+    encoding: text === null ? 'base64' : 'utf8',
+  };
+}
+
+function transitionId(edge: { from: string; to: string }): string {
+  return `transition:${edge.from}->${edge.to}`;
+}
 
 export function TemplateEditorPage() {
   const { templateId = '' } = useParams();
@@ -102,10 +134,18 @@ export function TemplateEditorPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [edgeFrom, setEdgeFrom] = useState('');
-  const [edgeTo, setEdgeTo] = useState('');
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [configCollapsed, setConfigCollapsed] = useState(false);
   const [flowKey, setFlowKey] = useState(0);
   const loadedRevisionRef = useRef<number | null>(null);
+  const inputUploadRef = useRef<HTMLInputElement>(null);
+  const [inputEditor, setInputEditor] = useState<{ index: number | null } | null>(null);
+  const [inputPath, setInputPath] = useState('');
+  const [inputDescription, setInputDescription] = useState('');
+  const [inputContent, setInputContent] = useState('');
+  const [inputEncoding, setInputEncoding] = useState<'utf8' | 'base64'>('utf8');
+  const [inputError, setInputError] = useState<string | null>(null);
+  const [uploadingInputs, setUploadingInputs] = useState(false);
 
   useEffect(() => {
     const data = templateQuery.data;
@@ -128,6 +168,14 @@ export function TemplateEditorPage() {
   }, [selectedId]);
 
   const selectedNode = draft?.nodes.find((n) => n.id === selectedId) ?? null;
+  const selectedEdge =
+    draft?.edges.find((edge) => transitionId(edge) === selectedEdgeId) ?? null;
+  const selectedEdgeSource = selectedEdge
+    ? draft?.nodes.find((node) => node.id === selectedEdge.from) ?? null
+    : null;
+  const selectedEdgeTarget = selectedEdge
+    ? draft?.nodes.find((node) => node.id === selectedEdge.to) ?? null
+    : null;
   const runtimeList = runtimes.data ?? [];
   const cardList = nodeCardsQuery.data ?? [];
 
@@ -147,6 +195,104 @@ export function TemplateEditorPage() {
       ...prev,
       nodes: prev.nodes.map((node) => (node.id === nodeId ? { ...node, ...patch } : node)),
     }));
+  };
+
+  const openNewInput = () => {
+    if (!draft) return;
+    let index = draft.initial_inputs.length + 1;
+    let nextPath = `inputs/document-${index}.md`;
+    while (draft.initial_inputs.some((doc) => doc.path === nextPath)) {
+      index += 1;
+      nextPath = `inputs/document-${index}.md`;
+    }
+    setInputEditor({ index: null });
+    setInputPath(nextPath);
+    setInputDescription('');
+    setInputContent('');
+    setInputEncoding('utf8');
+    setInputError(null);
+  };
+
+  const openEditInput = (index: number) => {
+    const doc = draft?.initial_inputs[index];
+    if (!doc) return;
+    setInputEditor({ index });
+    setInputPath(doc.path);
+    setInputDescription(doc.description ?? '');
+    setInputContent(doc.content);
+    setInputEncoding(doc.encoding);
+    setInputError(null);
+  };
+
+  const closeInputEditor = () => {
+    setInputEditor(null);
+    setInputError(null);
+  };
+
+  const saveInputDocument = () => {
+    if (!draft || !inputEditor) return;
+    const editorIndex = inputEditor.index;
+    const path = inputPath.trim();
+    if (!path || !path.startsWith('inputs/') || path.endsWith('/')) {
+      setInputError('Document path must be a file under inputs/ (for example inputs/notes.md).');
+      return;
+    }
+    if (draft.initial_inputs.some((doc, index) => doc.path === path && index !== editorIndex)) {
+      setInputError(`An initial input already uses the path ${path}.`);
+      return;
+    }
+    if (inputEncoding === 'utf8' && !inputContent.trim()) {
+      setInputError('Document content must not be empty.');
+      return;
+    }
+    const doc = {
+      path,
+      ...(inputDescription.trim() ? { description: inputDescription.trim() } : {}),
+      content: inputContent,
+      encoding: inputEncoding,
+    };
+    updateDraft((prev) => {
+      const initial_inputs = [...prev.initial_inputs];
+      if (editorIndex === null) initial_inputs.push(doc);
+      else initial_inputs[editorIndex] = doc;
+      return { ...prev, initial_inputs };
+    });
+    closeInputEditor();
+  };
+
+  const removeInitialInput = (index: number) => {
+    updateDraft((prev) => ({
+      ...prev,
+      initial_inputs: prev.initial_inputs.filter((_doc, i) => i !== index),
+    }));
+  };
+
+  const uploadInitialInputs = async (files: File[]) => {
+    if (!draft || files.length === 0) return;
+    setUploadingInputs(true);
+    setFormError(null);
+    try {
+      const existing = new Set(draft.initial_inputs.map((doc) => doc.path));
+      const additions: Array<{ path: string; content: string; encoding: 'utf8' | 'base64' }> = [];
+      for (const file of files) {
+        const path = `inputs/${file.name}`;
+        if (existing.has(path)) {
+          setFormError(`Initial input already exists: ${path}. Edit or remove it before uploading again.`);
+          return;
+        }
+        existing.add(path);
+        additions.push(uploadedDocument(file, await file.arrayBuffer()));
+      }
+      updateDraft((prev) => ({
+        ...prev,
+        initial_inputs: [...prev.initial_inputs, ...additions],
+      }));
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setUploadingInputs(false);
+      if (inputUploadRef.current) inputUploadRef.current.value = '';
+    }
   };
 
   const setRework = (reviewId: string, targetId: string) => {
@@ -212,8 +358,7 @@ export function TemplateEditorPage() {
       return next;
     });
     setSelectedId(newId);
-    setEdgeFrom((value) => (value === oldId ? newId : value));
-    setEdgeTo((value) => (value === oldId ? newId : value));
+    setSelectedEdgeId(null);
     setFormError(null);
   };
 
@@ -326,30 +471,17 @@ export function TemplateEditorPage() {
     });
     const remaining = draft.nodes.filter((node) => node.id !== id);
     setSelectedId(remaining[0]?.id ?? null);
-    setEdgeFrom((value) => (value === id ? '' : value));
-    setEdgeTo((value) => (value === id ? '' : value));
+    setSelectedEdgeId(null);
   };
 
-  const addEdge = () => {
-    if (!draft || !edgeFrom || !edgeTo) return;
-    if (edgeFrom === edgeTo) {
-      setFormError('An edge must connect two different nodes.');
-      return;
-    }
-    if (draft.edges.some((edge) => edge.from === edgeFrom && edge.to === edgeTo)) {
-      setFormError('This edge already exists.');
-      return;
-    }
-    if (!draft.nodes.some((n) => n.id === edgeFrom) || !draft.nodes.some((n) => n.id === edgeTo)) {
-      setFormError('Both edge endpoints must exist.');
-      return;
-    }
-    updateDraft((prev) => ({ ...prev, edges: [...prev.edges, { from: edgeFrom, to: edgeTo }] }));
+  const removeSelectedEdge = () => {
+    if (!selectedEdgeId) return;
+    updateDraft((prev) => ({
+      ...prev,
+      edges: prev.edges.filter((edge) => transitionId(edge) !== selectedEdgeId),
+    }));
+    setSelectedEdgeId(null);
     setFormError(null);
-  };
-
-  const removeEdge = (index: number) => {
-    updateDraft((prev) => ({ ...prev, edges: prev.edges.filter((_edge, i) => i !== index) }));
   };
 
   const defaultAgentId = (): string =>
@@ -371,10 +503,10 @@ export function TemplateEditorPage() {
         method: 'POST',
         body: { template: draft },
       });
-      setIssues([...validation.errors, ...validation.warnings]);
-      if (!validation.valid) {
-        setFeedback('Validation failed — template was not saved.');
-        return;
+        setIssues([...validation.errors, ...validation.warnings]);
+        if (!validation.valid) {
+          setFeedback('Validation failed — template was not saved.');
+          return;
       }
       const saved = await api<WorkflowTemplate>(
         `/api/templates/${encodeURIComponent(templateId)}`,
@@ -385,7 +517,7 @@ export function TemplateEditorPage() {
         },
       );
       setDirty(false);
-      setFeedback(`Saved revision ${saved.revision}. ${rewardPolicy}`);
+      setFeedback('Template saved.');
       // Keep the local draft (and its save feedback) in sync with the server
       // response without triggering the reset-on-reload effect below.
       loadedRevisionRef.current = saved.revision;
@@ -421,23 +553,36 @@ export function TemplateEditorPage() {
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
-    const edges: Edge[] = draft.edges.map((edge, index) => ({
-      id: `edge-${index}-${edge.from}-${edge.to}`,
-      source: edge.from,
-      target: edge.to,
-      markerEnd: { type: MarkerType.ArrowClosed },
-      style: { stroke: '#64748b', strokeWidth: 1.5 },
-    }));
+    const edges: Edge[] = draft.edges.map((edge) => {
+      const id = transitionId(edge);
+      const selected = id === selectedEdgeId;
+      return {
+        id,
+        source: edge.from,
+        target: edge.to,
+        selected,
+        deletable: false,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          ...(selected ? { color: '#1d4ed8' } : {}),
+        },
+        style: {
+          stroke: selected ? '#1d4ed8' : '#64748b',
+          strokeWidth: selected ? 2.5 : 1.5,
+        },
+      };
+    });
     for (const [reviewId, targetId] of Object.entries(draft.rework)) {
       if (!draft.nodes.some((n) => n.id === reviewId) || !draft.nodes.some((n) => n.id === targetId)) {
         continue;
       }
       edges.push({
-        id: `rework-${reviewId}-${targetId}`,
+        id: `rework:${reviewId}->${targetId}`,
         source: reviewId,
         target: targetId,
         label: 'rework',
         type: 'smoothstep',
+        deletable: false,
         markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
         style: { stroke: '#d97706', strokeWidth: 1.5, strokeDasharray: '6 4' },
         labelStyle: { fill: '#b45309', fontSize: 11 },
@@ -445,7 +590,7 @@ export function TemplateEditorPage() {
       });
     }
     return edges;
-  }, [draft]);
+  }, [draft, selectedEdgeId]);
 
   const onNodesChange = (changes: NodeChange[]) => {
     for (const change of changes) {
@@ -470,6 +615,7 @@ export function TemplateEditorPage() {
       ...prev,
       edges: [...prev.edges, { from: connection.source!, to: connection.target! }],
     }));
+    setSelectedEdgeId(null);
     setFormError(null);
   };
 
@@ -489,8 +635,7 @@ export function TemplateEditorPage() {
         }
         subtitle={
           <>
-            <code>{draft.id}</code> · Drag nodes to arrange them, connect handles to add transitions, and configure the
-            selected node in the sidebar. Rework targets render as dashed back edges.
+            <code>{draft.id}</code> · Drag nodes to arrange; connect handles to add transitions.
           </>
         }
         actions={
@@ -523,15 +668,224 @@ export function TemplateEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        All transitions, pass methods, and rework targets are fixed in the definition; no runtime model chooses them.
-        {rewardPolicy}
+        Transitions, pass methods, and rework targets are fixed in the definition. Template edits only affect new
+        projects.
       </InfoBanner>
+
+      <div className="card template-config-card">
+        <div className="card-head">
+          <h2>Template</h2>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button small"
+              aria-expanded={!configCollapsed}
+              title={configCollapsed ? 'Expand template information' : 'Collapse template information'}
+              onClick={() => setConfigCollapsed((value) => !value)}
+            >
+              {configCollapsed ? 'Expand' : 'Collapse'}
+            </button>
+          </div>
+        </div>
+        {!configCollapsed && (
+          <>
+        <div className="template-config-fields">
+          <Field label="Name">
+            <input
+              value={draft.name}
+              onChange={(event) =>
+                updateDraft((prev) => ({ ...prev, name: event.target.value }))
+              }
+            />
+          </Field>
+          <Field label="Description">
+            <textarea
+              rows={2}
+              value={draft.description ?? ''}
+              onChange={(event) =>
+                updateDraft((prev) => ({ ...prev, description: event.target.value }))
+              }
+            />
+          </Field>
+          <Field label="Default max rounds">
+            <input
+              type="number"
+              min={1}
+              value={draft.defaults?.max_rounds ?? 3}
+              onChange={(event) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  defaults: {
+                    max_rounds: Number(event.target.value) || 1,
+                    ai_retries: prev.defaults?.ai_retries ?? 2,
+                    ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
+                  },
+                }))
+              }
+            />
+          </Field>
+          <Field label="Default AI retries">
+            <input
+              type="number"
+              min={0}
+              value={draft.defaults?.ai_retries ?? 2}
+              onChange={(event) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  defaults: {
+                    max_rounds: prev.defaults?.max_rounds ?? 3,
+                    ai_retries: Number(event.target.value) || 0,
+                    ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
+                  },
+                }))
+              }
+            />
+          </Field>
+          <Field label="Default AI timeout (s)">
+            <input
+              type="number"
+              min={1}
+              value={draft.defaults?.ai_timeout_seconds ?? 1800}
+              onChange={(event) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  defaults: {
+                    max_rounds: prev.defaults?.max_rounds ?? 3,
+                    ai_retries: prev.defaults?.ai_retries ?? 2,
+                    ai_timeout_seconds: Number(event.target.value) || 1800,
+                  },
+                }))
+              }
+            />
+          </Field>
+        </div>
+        <div className="sidebar-section">
+          <div className="card-head">
+            <h3>Initial inputs</h3>
+            <span className="muted small">
+              {draft.initial_inputs.length} document{draft.initial_inputs.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <p className="muted small">
+            Copied into every new project&apos;s <code>workspace/</code> at these paths. At least one document is
+            required.
+          </p>
+          {draft.initial_inputs.length === 0 && (
+            <p className="banner error">Add at least one initial input document.</p>
+          )}
+          {draft.initial_inputs.map((doc, index) => (
+            <div className="initial-input-row" key={`${doc.path}-${index}`}>
+              <div className="initial-input-meta">
+                <code>{doc.path}</code>
+                <span className="muted small">
+                  {doc.description ? `${doc.description} · ` : ''}
+                  {doc.encoding === 'base64'
+                    ? 'uploaded file'
+                    : `${doc.content.length} characters`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => openEditInput(index)}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Remove initial input"
+                title={
+                  draft.initial_inputs.length <= 1
+                    ? 'A template needs at least one initial input document'
+                    : undefined
+                }
+                disabled={draft.initial_inputs.length <= 1}
+                onClick={() => removeInitialInput(index)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <div className="button-row">
+            <button type="button" className="button small" onClick={openNewInput}>
+              + New document
+            </button>
+            <button
+              type="button"
+              className="button small"
+              disabled={uploadingInputs}
+              onClick={() => inputUploadRef.current?.click()}
+            >
+              {uploadingInputs ? 'Uploading…' : 'Upload documents…'}
+            </button>
+          </div>
+          <input
+            ref={inputUploadRef}
+            type="file"
+            multiple
+            hidden
+            aria-label="Upload initial input documents"
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? []);
+              void uploadInitialInputs(files);
+            }}
+          />
+        </div>
+          </>
+        )}
+      </div>
+
+      {issues.length > 0 && (
+        <div className="card">
+          <div className="card-head">
+            <h2>Validation</h2>
+          </div>
+          <ul className="issue-list">
+            {issues.map((issue, index) => (
+              <li key={`${issue.code}-${index}`} className={issue.severity}>
+                <span className={`pill ${issue.severity === 'error' ? 'bad' : 'warn'}`}>{issue.severity}</span>{' '}
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="template-editor">
         <div className="card template-canvas-card">
-          <div className="node-card-palette">
+          <div className="flow-canvas template-flow-canvas">
+            <ReactFlow
+              key={flowKey}
+              nodes={rfNodes}
+              edges={rfEdges}
+              nodeTypes={nodeTypes}
+              fitView
+              onNodesChange={onNodesChange}
+              onConnect={onConnect}
+              onNodeClick={(_event, node) => {
+                setSelectedId(node.id);
+                setSelectedEdgeId(null);
+              }}
+              onEdgeClick={(_event, edge) => {
+                if (!edge.id.startsWith('transition:')) return;
+                setSelectedId(null);
+                setSelectedEdgeId(edge.id);
+              }}
+              onPaneClick={() => setSelectedEdgeId(null)}
+              deleteKeyCode={null}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background gap={18} color="#e2e8f0" />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </div>
+        </div>
+
+        <div className="template-sidebar">
+          <div className="card">
             <div className="card-head">
-              <h3>Node cards</h3>
+              <h2>Node cards</h2>
               <Link to="/node-cards" className="muted small">
                 Manage cards
               </Link>
@@ -567,126 +921,64 @@ export function TemplateEditorPage() {
               </div>
             )}
           </div>
-          <div className="flow-canvas template-flow-canvas">
-            <ReactFlow
-              key={flowKey}
-              nodes={rfNodes}
-              edges={rfEdges}
-              nodeTypes={nodeTypes}
-              fitView
-              onNodesChange={onNodesChange}
-              onConnect={onConnect}
-              onNodeClick={(_event, node) => setSelectedId(node.id)}
-              deleteKeyCode={null}
-              proOptions={{ hideAttribution: true }}
-            >
-              <Background gap={18} color="#e2e8f0" />
-              <Controls showInteractive={false} />
-            </ReactFlow>
-          </div>
-          <div className="canvas-footer">
+
+          <div className="card quick-node-card">
+            <div className="card-head">
+              <h2>Nodes</h2>
+              <span className="muted small">
+                {draft.nodes.length} node{draft.nodes.length === 1 ? '' : 's'}
+              </span>
+            </div>
             <div className="node-chip-row">
               {draft.nodes.map((node) => (
                 <button
                   key={node.id}
                   type="button"
                   className={`node-chip ${node.id === selectedId ? 'selected' : ''}`}
-                  onClick={() => setSelectedId(node.id)}
+                  onClick={() => {
+                    setSelectedId(node.id);
+                    setSelectedEdgeId(null);
+                  }}
                 >
                   <span className="node-chip-title">{node.title}</span>
                   <span className="muted small">{node.pass_method}</span>
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="button small"
-              onClick={addNode}
-            >
-              + Add node
-            </button>
-          </div>
-        </div>
-
-        <div className="template-sidebar">
-          <div className="card">
-            <div className="card-head">
-              <h2>Template</h2>
-              <span className="muted small">rev {draft.revision}</span>
-            </div>
-            <Field label="Name">
-              <input
-                value={draft.name}
-                onChange={(event) =>
-                  updateDraft((prev) => ({ ...prev, name: event.target.value }))
-                }
-              />
-            </Field>
-            <Field label="Description">
-              <textarea
-                rows={2}
-                value={draft.description ?? ''}
-                onChange={(event) =>
-                  updateDraft((prev) => ({ ...prev, description: event.target.value }))
-                }
-              />
-            </Field>
-            <div className="defaults-grid">
-              <Field label="Default max rounds">
-                <input
-                  type="number"
-                  min={1}
-                  value={draft.defaults?.max_rounds ?? 3}
-                  onChange={(event) =>
-                    updateDraft((prev) => ({
-                      ...prev,
-                      defaults: {
-                        max_rounds: Number(event.target.value) || 1,
-                        ai_retries: prev.defaults?.ai_retries ?? 2,
-                        ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
-                      },
-                    }))
-                  }
-                />
-              </Field>
-              <Field label="Default AI retries">
-                <input
-                  type="number"
-                  min={0}
-                  value={draft.defaults?.ai_retries ?? 2}
-                  onChange={(event) =>
-                    updateDraft((prev) => ({
-                      ...prev,
-                      defaults: {
-                        max_rounds: prev.defaults?.max_rounds ?? 3,
-                        ai_retries: Number(event.target.value) || 0,
-                        ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
-                      },
-                    }))
-                  }
-                />
-              </Field>
-              <Field label="Default AI timeout (s)">
-                <input
-                  type="number"
-                  min={1}
-                  value={draft.defaults?.ai_timeout_seconds ?? 1800}
-                  onChange={(event) =>
-                    updateDraft((prev) => ({
-                      ...prev,
-                      defaults: {
-                        max_rounds: prev.defaults?.max_rounds ?? 3,
-                        ai_retries: prev.defaults?.ai_retries ?? 2,
-                        ai_timeout_seconds: Number(event.target.value) || 1800,
-                      },
-                    }))
-                  }
-                />
-              </Field>
+            <div className="button-row quick-node-actions">
+              <button type="button" className="button small" onClick={addNode}>
+                + Add node
+              </button>
             </div>
           </div>
 
-          {selectedNode ? (
+          {selectedEdge ? (
+            <div className="card">
+              <div className="card-head">
+                <h2>Transition</h2>
+                <button
+                  type="button"
+                  className="button small danger"
+                  onClick={removeSelectedEdge}
+                >
+                  Delete transition
+                </button>
+              </div>
+              <p>
+                <span className="muted small">From</span>{' '}
+                <strong>{selectedEdgeSource?.title ?? selectedEdge.from}</strong>{' '}
+                <code>{selectedEdge.from}</code>
+              </p>
+              <p>
+                <span className="muted small">To</span>{' '}
+                <strong>{selectedEdgeTarget?.title ?? selectedEdge.to}</strong>{' '}
+                <code>{selectedEdge.to}</code>
+              </p>
+              <p className="muted small">
+                Delete this transition, or click a node to continue editing.
+              </p>
+            </div>
+          ) : selectedNode ? (
             <div className="card">
               <div className="card-head">
                 <h2>Node: {selectedNode.title}</h2>
@@ -930,74 +1222,59 @@ export function TemplateEditorPage() {
             </div>
           ) : (
             <div className="card">
-              <p className="muted">Select a node on the canvas or in the list to edit it.</p>
+              <p className="muted">Select a node or transition on the canvas or in the node list.</p>
             </div>
           )}
 
-          <div className="card">
-            <div className="card-head">
-              <h2>Edges</h2>
-              <span className="muted small">{draft.edges.length} transitions</span>
-            </div>
-            {draft.edges.length === 0 && <p className="muted small">No edges yet.</p>}
-            <ul className="edge-list">
-              {draft.edges.map((edge, index) => (
-                <li key={`${edge.from}-${edge.to}-${index}`}>
-                  <code>{edge.from}</code> → <code>{edge.to}</code>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Remove edge"
-                    onClick={() => removeEdge(index)}
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="edge-add">
-              <select value={edgeFrom} onChange={(event) => setEdgeFrom(event.target.value)}>
-                <option value="">From…</option>
-                {draft.nodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {node.title}
-                  </option>
-                ))}
-              </select>
-              <select value={edgeTo} onChange={(event) => setEdgeTo(event.target.value)}>
-                <option value="">To…</option>
-                {draft.nodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {node.title}
-                  </option>
-                ))}
-              </select>
-              <button type="button" className="button small" onClick={addEdge} disabled={!edgeFrom || !edgeTo}>
-                Add edge
-              </button>
-            </div>
-            <p className="muted small">
-              The flow must be acyclic and every node must be reachable from an entry node. Validation runs on save.
-            </p>
-          </div>
-
-          {issues.length > 0 && (
-            <div className="card">
-              <div className="card-head">
-                <h2>Validation</h2>
-              </div>
-              <ul className="issue-list">
-                {issues.map((issue, index) => (
-                  <li key={`${issue.code}-${index}`} className={issue.severity}>
-                    <span className={`pill ${issue.severity === 'error' ? 'bad' : 'warn'}`}>{issue.severity}</span>{' '}
-                    {issue.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
       </div>
+
+      {inputEditor && (
+        <Modal
+          wide
+          title={inputEditor.index === null ? 'New initial input document' : 'Edit initial input document'}
+          onClose={closeInputEditor}
+          footer={
+            <>
+              <button type="button" className="button" onClick={closeInputEditor}>
+                Cancel
+              </button>
+              <button type="button" className="button primary" onClick={saveInputDocument}>
+                {inputEditor.index === null ? 'Add document' : 'Save document'}
+              </button>
+            </>
+          }
+        >
+          <ErrorBanner message={inputError} />
+          <Field
+            label="Document path"
+            hint="Workspace-relative file path under inputs/ (for example inputs/notes.md). Must be unique."
+          >
+            <input value={inputPath} onChange={(event) => setInputPath(event.target.value)} autoFocus />
+          </Field>
+          <Field label="Description">
+            <input
+              value={inputDescription}
+              onChange={(event) => setInputDescription(event.target.value)}
+              placeholder="What this document provides to the workflow"
+            />
+          </Field>
+          {inputEncoding === 'utf8' ? (
+            <Field label="Document content" hint="Markdown or plain text.">
+              <textarea
+                rows={16}
+                value={inputContent}
+                onChange={(event) => setInputContent(event.target.value)}
+              />
+            </Field>
+          ) : (
+            <p className="muted small">
+              This document was uploaded as a binary file. Its content is stored with the template and copied
+              unchanged into new projects. Remove it and upload a replacement to change the content.
+            </p>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

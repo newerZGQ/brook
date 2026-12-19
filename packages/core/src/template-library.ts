@@ -15,6 +15,7 @@ export interface TemplateSummary {
   revision: number;
   description?: string;
   nodeCount: number;
+  initialInputCount: number;
   validation: TemplateValidationResult;
 }
 
@@ -36,11 +37,70 @@ export class TemplateLibrary {
     return path.join(this.dir, `${id}.yaml`);
   }
 
+  private deletedBuiltinsFile(): string {
+    return path.join(this.dir, '.deleted-builtins');
+  }
+
+  private async readDeletedBuiltins(): Promise<Set<string>> {
+    try {
+      const raw = await fs.readFile(this.deletedBuiltinsFile(), 'utf8');
+      const data = YAML.parse(raw) as { deleted?: unknown } | null;
+      const ids = Array.isArray(data?.deleted)
+        ? data.deleted.filter((id): id is string => typeof id === 'string')
+        : [];
+      return new Set(ids);
+    } catch {
+      return new Set();
+    }
+  }
+
+  private async markBuiltinDeleted(id: string): Promise<void> {
+    const deleted = await this.readDeletedBuiltins();
+    if (deleted.has(id)) return;
+    deleted.add(id);
+    await atomicWrite(this.deletedBuiltinsFile(), toYaml({ deleted: [...deleted].sort() }));
+  }
+
   async init(): Promise<void> {
     await ensureDir(this.dir);
+    const deletedBuiltins = await this.readDeletedBuiltins();
     const builtinFiles = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
     if (!builtinFiles.some((f) => path.parse(f).name === REQUIREMENTS_DEVELOPMENT_TEMPLATE.id)) {
-      await atomicWrite(this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id), toYaml(REQUIREMENTS_DEVELOPMENT_TEMPLATE));
+      if (!deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id)) {
+        await atomicWrite(
+          this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id),
+          toYaml(REQUIREMENTS_DEVELOPMENT_TEMPLATE),
+        );
+      }
+      return;
+    }
+    if (deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id)) {
+      return;
+    }
+    // Older built-in templates predate initial input documents. Add the
+    // built-in starter document once, preserving any other owner edits.
+    try {
+      const raw = await fs.readFile(this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id), 'utf8');
+      const data = YAML.parse(raw) as Record<string, unknown> | null;
+      const hasInitialInputs =
+        data &&
+        typeof data === 'object' &&
+        Array.isArray(data.initial_inputs) &&
+        data.initial_inputs.length > 0;
+      if (data && typeof data === 'object' && !hasInitialInputs) {
+        data.initial_inputs = REQUIREMENTS_DEVELOPMENT_TEMPLATE.initial_inputs;
+        const revision = typeof data.revision === 'number' ? data.revision : 0;
+        data.revision = Math.max(
+          REQUIREMENTS_DEVELOPMENT_TEMPLATE.revision,
+          revision + 1,
+        );
+        await atomicWrite(
+          this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id),
+          toYaml(data),
+        );
+      }
+    } catch {
+      // Leave a malformed template file untouched; validation will report it.
     }
   }
 
@@ -74,6 +134,7 @@ export class TemplateLibrary {
         revision: outcome.template.revision,
         description: outcome.template.description,
         nodeCount: outcome.template.nodes.length,
+        initialInputCount: outcome.template.initial_inputs.length,
         validation: outcome.result,
       });
     }
@@ -154,5 +215,22 @@ export class TemplateLibrary {
     if (exists) throw badRequest(`template already exists: ${targetId}`);
     await atomicWrite(this.fileFor(targetId), toYaml(template));
     return template;
+  }
+
+  async delete(id: string, expectedRevision?: number): Promise<void> {
+    const current = await this.get(id);
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+      throw revisionConflict('template revision mismatch', {
+        expected: expectedRevision,
+        actual: current.revision,
+      });
+    }
+    await fs.unlink(this.fileFor(id)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw notFound(`template not found: ${id}`);
+      throw err;
+    });
+    if (id === REQUIREMENTS_DEVELOPMENT_TEMPLATE.id) {
+      await this.markBuiltinDeleted(id);
+    }
   }
 }

@@ -44,6 +44,7 @@ export function NodeCardsPage() {
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
+  const [showDelete, setShowDelete] = useState<NodeCardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
@@ -70,6 +71,20 @@ export function NodeCardsPage() {
       void queryClient.invalidateQueries({ queryKey: ['node-cards'] });
       setShowDuplicate(null);
       navigate(`/node-cards/${card.id}`);
+    },
+    onError: (err) => setError(errorMessage(err)),
+  });
+
+  const remove = useMutation({
+    mutationFn: () =>
+      api<{ ok: boolean }>(`/api/node-cards/${encodeURIComponent(showDelete?.id ?? '')}`, {
+        method: 'DELETE',
+        body: {},
+        ifMatch: showDelete?.revision,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['node-cards'] });
+      setShowDelete(null);
     },
     onError: (err) => setError(errorMessage(err)),
   });
@@ -153,6 +168,16 @@ export function NodeCardsPage() {
                 >
                   Duplicate
                 </button>
+                <button
+                  type="button"
+                  className="button danger"
+                  onClick={() => {
+                    setError(null);
+                    setShowDelete(card);
+                  }}
+                >
+                  Delete
+                </button>
               </div>
             </div>
           ))}
@@ -218,6 +243,35 @@ export function NodeCardsPage() {
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
           <p className="muted small">Duplication copies the full card definition and resets the revision to 1.</p>
+        </Modal>
+      )}
+
+      {showDelete && (
+        <Modal
+          title={`Delete “${showDelete.name}”`}
+          onClose={() => setShowDelete(null)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setShowDelete(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button danger"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate()}
+              >
+                {remove.isPending ? 'Deleting…' : 'Delete card'}
+              </button>
+            </>
+          }
+        >
+          <ErrorBanner message={error} />
+          <p>
+            Delete node card <code>{showDelete.id}</code>? Nodes already instantiated from it keep their
+            configuration.
+          </p>
+          <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}
     </div>

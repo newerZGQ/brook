@@ -87,7 +87,7 @@ export function NodeCardEditorPage() {
         ifMatch: cardQuery.data?.revision ?? draft.revision,
       });
       setDirty(false);
-      setFeedback(`Saved revision ${saved.revision}. Existing workflows keep the copy they already instantiated.`);
+      setFeedback('Node card saved.');
       loadedRevisionRef.current = saved.revision;
       setDraft((prev) => (prev ? { ...prev, revision: saved.revision } : prev));
       queryClient.setQueryData(['node-card', cardId], saved);
@@ -119,8 +119,7 @@ export function NodeCardEditorPage() {
         }
         subtitle={
           <>
-            <code>{draft.id}</code> · Reusable node card. Assemble it into a workflow template from the template editor;
-            each instantiated node can override its agent and model.
+            <code>{draft.id}</code> · Reusable node card; instantiate it from the template editor.
           </>
         }
         actions={
@@ -147,7 +146,6 @@ export function NodeCardEditorPage() {
       <div className="card">
         <div className="card-head">
           <h2>Card definition</h2>
-          <span className="muted small">rev {draft.revision}</span>
         </div>
         <Field label="Name">
           <input

@@ -120,5 +120,5 @@ test('template editor validates and saves a duplicated template', async ({ page 
 
   await page.getByRole('button', { name: 'Delete node' }).click();
   await page.getByRole('button', { name: 'Save template' }).click();
-  await expect(page.getByText(/Saved revision 2\./)).toBeVisible();
+  await expect(page.getByText('Template saved.')).toBeVisible();
 });

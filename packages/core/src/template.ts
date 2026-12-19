@@ -194,6 +194,14 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
   return undefined;
 }
 
+export function checkInitialInputPath(p: string): string | undefined {
+  const problem = checkIoPath(p, 'input');
+  if (problem) return problem;
+  if (!p.startsWith('inputs/')) return 'initial inputs must be under inputs/';
+  if (p.endsWith('/')) return 'initial inputs must be files, not directories';
+  return undefined;
+}
+
 export function validateTemplate(
   input: unknown,
   options: ValidateTemplateOptions = {},
@@ -225,6 +233,43 @@ export function validateTemplate(
   }
   if (template.nodes.length === 0) {
     errors.push({ code: 'no_nodes', message: 'template must define at least one node', severity: 'error' });
+  }
+
+  if (template.initial_inputs.length === 0) {
+    errors.push({
+      code: 'no_initial_inputs',
+      message: 'template must define at least one initial input document',
+      severity: 'error',
+    });
+  }
+  const seenInitialInputs = new Set<string>();
+  for (const [i, doc] of template.initial_inputs.entries()) {
+    const label = `initial input #${i + 1}${doc.path ? ` (${doc.path})` : ''}`;
+    const problem = checkInitialInputPath(doc.path);
+    if (problem) {
+      errors.push({
+        code: 'invalid_initial_input_path',
+        message: `${label}: ${problem}`,
+        severity: 'error',
+      });
+    }
+    if (seenInitialInputs.has(doc.path)) {
+      errors.push({
+        code: 'duplicate_initial_input',
+        message: `${label}: initial input paths must be unique`,
+        severity: 'error',
+      });
+    }
+    seenInitialInputs.add(doc.path);
+    const bytes =
+      doc.encoding === 'base64' ? Buffer.from(doc.content, 'base64').length : doc.content.trim().length;
+    if (bytes === 0) {
+      errors.push({
+        code: 'initial_input_empty',
+        message: `${label}: initial input document must not be empty`,
+        severity: 'error',
+      });
+    }
   }
 
   const seenEdges = new Set<string>();

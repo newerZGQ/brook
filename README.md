@@ -90,8 +90,9 @@ live under `.local/local-run/`.
 
 1. Create a project from the `Requirements Development` template. The project is `not_run`
    until you click **Start project**.
-2. On **Files**, upload or create the required input (`inputs/requirement-notes.md`) and
-   the intake output (`artifacts/requirement-brief.md`).
+2. On **Files**, the template's initial input document is already present at
+   `inputs/requirement-notes.md`. Edit it with your requirement notes (or upload additional
+   context files), then create the intake output (`artifacts/requirement-brief.md`).
 3. Open **Requirement Intake** and click **Submit**. `PRD Draft` enters `Running` and the
    AI worker drafts automatically — there is no Generate button.
 4. Review and **Approve**, **Request changes**, or **Reject**. Request changes requires a
@@ -119,6 +120,24 @@ and revision; later card edits do not change existing workflows or projects.
 
 The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
 edited, validated, duplicated, and listed from the **Node cards** page or the API below.
+Templates and node cards can also be deleted from their library pages. Deletion only removes
+the library entry; existing projects and instantiated nodes keep their copied definitions.
+Deleted built-in entries are not recreated on restart.
+
+## Template initial inputs
+
+Every workflow template must define at least one **initial input document**. A template may
+carry one or more documents, such as Markdown/plain-text files created in the template
+editor or uploaded files stored in the template definition as base64. Each document has a
+workspace-relative path under `inputs/` and an optional description.
+
+Creating a project copies every initial input document into that project's `workspace/` at
+its declared path before the project starts. The project then owns those files: later
+template edits and other projects do not affect them. The built-in Requirements Development
+template ships with `inputs/requirement-notes.md` for the owner to fill in. Template
+validation rejects templates with no initial input, paths outside `inputs/`, duplicate
+paths, or empty document content. Initial input documents are workflow-level; node cards
+do not carry them.
 
 ## Workers: AI and TypeScript scripts
 
@@ -447,9 +466,11 @@ notification or @mention subsystem.
 Main endpoints (all JSON except SSE):
 
 - Node cards: `GET/POST /api/node-cards`, `GET/PUT /api/node-cards/:id`,
-  `POST /api/node-cards/:id/duplicate`, `POST /api/node-cards/validate`
+  `DELETE /api/node-cards/:id`, `POST /api/node-cards/:id/duplicate`,
+  `POST /api/node-cards/validate`
 - Templates: `GET/POST /api/templates`, `GET/PUT /api/templates/:id`,
-  `POST /api/templates/:id/duplicate`, `POST /api/templates/validate`
+  `DELETE /api/templates/:id`, `POST /api/templates/:id/duplicate`,
+  `POST /api/templates/validate`
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart

@@ -195,4 +195,22 @@ describe('node card templates', () => {
     expect(duplicate.revision).toBe(1);
     expect(duplicate.name).toBe('Technical Draft (copy)');
   });
+
+  it('deletes cards and does not reinstall a deleted built-in card', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-cards-'));
+    dirs.push(dir);
+    const library = new NodeCardLibrary({ dir, profileIds: () => ['default'] });
+    await library.init();
+    await library.delete('owner-submit', 1);
+    await expect(library.get('owner-submit')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(library.delete('review', 99)).rejects.toMatchObject({
+      code: 'revision_conflict',
+    });
+
+    const restarted = new NodeCardLibrary({ dir, profileIds: () => ['default'] });
+    await restarted.init();
+    const cards = await restarted.list();
+    expect(cards.some((card) => card.id === 'owner-submit')).toBe(false);
+    expect(cards.some((card) => card.id === 'review')).toBe(true);
+  });
 });

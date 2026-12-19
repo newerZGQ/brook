@@ -16,6 +16,19 @@ export const ioSpecSchema = z.object({
 });
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
+/**
+ * A document that every project created from the template starts with. The
+ * content is stored with the template and materialized under `workspace/` at
+ * project creation. Text documents use UTF-8; uploaded binaries use base64.
+ */
+export const initialInputDocumentSchema = z.object({
+  path: z.string().min(1),
+  description: z.string().optional(),
+  content: z.string().default(''),
+  encoding: z.enum(['utf8', 'base64']).default('utf8'),
+});
+export type InitialInputDocument = z.infer<typeof initialInputDocumentSchema>;
+
 export const aiSpecSchema = z.object({
   /**
    * Agent runtime id (for example `codex`, `dsh`, or `fake`). Legacy definitions
@@ -101,6 +114,8 @@ export const templateSchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
+  /** Documents copied into `workspace/` whenever a project is created. */
+  initial_inputs: z.array(initialInputDocumentSchema).default([]),
   defaults: workflowDefaultsSchema.optional(),
   nodes: z.array(nodeDefSchema).min(1),
   edges: z.array(edgeSchema).default([]),

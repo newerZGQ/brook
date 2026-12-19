@@ -184,6 +184,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.duplicateNodeCard(id, typeof body.newId === 'string' ? body.newId : undefined);
   });
 
+  app.delete('/api/node-cards/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    await service.deleteNodeCard(id, revision);
+    return { ok: true };
+  });
+
   app.post('/api/node-cards/validate', async (req) => {
     const body = req.body as { card?: unknown } | undefined;
     const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
@@ -215,6 +222,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { newId?: string };
     return service.duplicateTemplate(id, typeof body.newId === 'string' ? body.newId : undefined);
+  });
+
+  app.delete('/api/templates/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    await service.deleteTemplate(id, revision);
+    return { ok: true };
   });
 
   app.post('/api/templates/validate', async (req) => {

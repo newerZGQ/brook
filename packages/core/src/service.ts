@@ -35,6 +35,7 @@ import {
   ensureDir,
   randomId,
   readJson,
+  safeResolve,
   sha256,
   toJson,
   toYaml,
@@ -357,6 +358,11 @@ export class ProductService {
     return template;
   }
 
+  async deleteTemplate(id: string, expectedRevision?: number): Promise<void> {
+    await this.templates.delete(id, expectedRevision);
+    this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
+  }
+
   // ---------------------------------------------------------------------------
   // Node card templates
   // ---------------------------------------------------------------------------
@@ -393,6 +399,11 @@ export class ProductService {
     const card = await this.nodeCards.duplicate(id, newId);
     this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
     return card;
+  }
+
+  async deleteNodeCard(id: string, expectedRevision?: number): Promise<void> {
+    await this.nodeCards.delete(id, expectedRevision);
+    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
   }
 
   // ---------------------------------------------------------------------------
@@ -438,6 +449,14 @@ export class ProductService {
     await ensureDir(path.join(workspaceDir, 'inputs'));
     await ensureDir(path.join(workspaceDir, 'artifacts'));
     await ensureDir(path.join(workspaceDir, 'records'));
+    for (const input of template.initial_inputs) {
+      const content =
+        input.encoding === 'base64'
+          ? Buffer.from(input.content, 'base64')
+          : input.content;
+      const target = await safeResolve(workspaceDir, input.path);
+      await atomicWrite(target, content);
+    }
     await ensureDir(path.join(progressDir, 'nodes'));
     await ensureDir(path.join(progressDir, 'comments'));
     await ensureDir(path.join(progressDir, 'change-requests'));
@@ -467,6 +486,7 @@ export class ProductService {
         name,
         templateId: template.id,
         templateRevision: template.revision,
+        initialInputs: template.initial_inputs.map((input) => input.path),
       },
     };
     await appendLinesFsync(

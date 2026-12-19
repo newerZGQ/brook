@@ -31,9 +31,35 @@ export class NodeCardLibrary {
     return path.join(this.dir, `${id}.yaml`);
   }
 
+  private deletedBuiltinsFile(): string {
+    return path.join(this.dir, '.deleted-builtins');
+  }
+
+  private async readDeletedBuiltins(): Promise<Set<string>> {
+    try {
+      const raw = await fs.readFile(this.deletedBuiltinsFile(), 'utf8');
+      const data = YAML.parse(raw) as { deleted?: unknown } | null;
+      const ids = Array.isArray(data?.deleted)
+        ? data.deleted.filter((id): id is string => typeof id === 'string')
+        : [];
+      return new Set(ids);
+    } catch {
+      return new Set();
+    }
+  }
+
+  private async markBuiltinDeleted(id: string): Promise<void> {
+    const deleted = await this.readDeletedBuiltins();
+    if (deleted.has(id)) return;
+    deleted.add(id);
+    await atomicWrite(this.deletedBuiltinsFile(), toYaml({ deleted: [...deleted].sort() }));
+  }
+
   async init(): Promise<void> {
     await ensureDir(this.dir);
+    const deletedBuiltins = await this.readDeletedBuiltins();
     for (const card of BUILTIN_NODE_CARDS) {
+      if (deletedBuiltins.has(card.id)) continue;
       const existing = await fs
         .access(this.fileFor(card.id))
         .then(() => true)
@@ -152,5 +178,22 @@ export class NodeCardLibrary {
     if (exists) throw badRequest(`node card already exists: ${targetId}`);
     await atomicWrite(this.fileFor(targetId), toYaml(card));
     return card;
+  }
+
+  async delete(id: string, expectedRevision?: number): Promise<void> {
+    const current = await this.get(id);
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+      throw revisionConflict('node card revision mismatch', {
+        expected: expectedRevision,
+        actual: current.revision,
+      });
+    }
+    await fs.unlink(this.fileFor(id)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw notFound(`node card not found: ${id}`);
+      throw err;
+    });
+    if (BUILTIN_NODE_CARDS.some((card) => card.id === id)) {
+      await this.markBuiltinDeleted(id);
+    }
   }
 }

@@ -114,6 +114,7 @@ export interface TemplateSummary {
   revision: number;
   description?: string;
   nodeCount: number;
+  initialInputCount: number;
   validation: TemplateValidationResult;
 }
 

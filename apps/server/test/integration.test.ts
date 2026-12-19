@@ -377,6 +377,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: 'timeout-smoke',
       name: 'Timeout Smoke',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
       defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
       nodes: [
         {
@@ -634,6 +635,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           id: 'card-assembled',
           name: 'Card Assembled',
           revision: 1,
+          initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
           nodes: [
             {
               id: 'analysis-draft',
@@ -696,6 +698,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       .errors.map((e: { code: string }) => e.code);
     expect(codes).toContain('ai_ready_without_ai');
     expect(codes).toContain('rework_carry_on_input');
+    expect(codes).toContain('no_initial_inputs');
 
     const original = await app.inject({ method: 'GET', url: '/api/templates/requirements-development' });
     const template = original.json();
@@ -715,6 +718,199 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: { ...template, description: 'Stale update' },
     });
     expect(stale.statusCode).toBe(409);
+  });
+
+  it('requires initial input documents and copies them into new projects', async () => {
+    const { app } = await setup();
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/templates/validate',
+      payload: {
+        schema: 'workflow-template/v1',
+        id: 'missing-initial-inputs',
+        name: 'Missing Initial Inputs',
+        revision: 1,
+        nodes: [
+          { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [], outputs: [] },
+        ],
+        edges: [],
+        rework: {},
+      },
+    });
+    expect(missing.json().valid).toBe(false);
+    expect(
+      missing.json().errors.map((e: { code: string }) => e.code),
+    ).toContain('no_initial_inputs');
+
+    const badPaths = await app.inject({
+      method: 'POST',
+      url: '/api/templates/validate',
+      payload: {
+        schema: 'workflow-template/v1',
+        id: 'bad-initial-inputs',
+        name: 'Bad Initial Inputs',
+        revision: 1,
+        initial_inputs: [
+          { path: 'artifacts/notes.md', content: 'not allowed' },
+          { path: 'inputs/notes.md', content: '# Notes' },
+          { path: 'inputs/notes.md', content: '# Notes again' },
+          { path: 'inputs/empty.md', content: '' },
+        ],
+        nodes: [
+          { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [], outputs: [] },
+        ],
+        edges: [],
+        rework: {},
+      },
+    });
+    expect(badPaths.json().valid).toBe(false);
+    const badCodes = badPaths.json().errors.map((e: { code: string }) => e.code);
+    expect(badCodes).toContain('invalid_initial_input_path');
+    expect(badCodes).toContain('duplicate_initial_input');
+    expect(badCodes).toContain('initial_input_empty');
+
+    const binary = Buffer.from([0, 1, 2, 255]).toString('base64');
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'initial-inputs',
+      name: 'Initial Inputs',
+      revision: 1,
+      initial_inputs: [
+        {
+          path: 'inputs/notes.md',
+          description: 'Starting notes',
+          content: '# Notes\nStart here.',
+        },
+        {
+          path: 'inputs/context/data.bin',
+          content: binary,
+          encoding: 'base64',
+        },
+      ],
+      nodes: [
+        {
+          id: 'stage',
+          title: 'Stage',
+          pass_method: 'owner_submit',
+          inputs: [{ path: 'inputs/notes.md', required: true }],
+          outputs: [],
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const createdTemplate = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(createdTemplate.statusCode).toBe(200);
+    const createdProject = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Initial Inputs Project', templateId: 'initial-inputs' },
+    });
+    expect(createdProject.statusCode).toBe(200);
+    const projectId = createdProject.json().project.id as string;
+
+    const notes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=inputs/notes.md`,
+    });
+    expect(notes.statusCode).toBe(200);
+    expect(notes.json().content).toBe('# Notes\nStart here.');
+    const binaryFile = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=inputs/context/data.bin`,
+    });
+    expect(binaryFile.statusCode).toBe(200);
+    expect(binaryFile.json().binary).toBe(true);
+    expect(binaryFile.json().bytes).toBe(4);
+
+    const events = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=10`,
+    });
+    expect(events.json().events[0].data.initialInputs).toEqual([
+      'inputs/notes.md',
+      'inputs/context/data.bin',
+    ]);
+  });
+
+  it('deletes templates and node cards with revision checks', async () => {
+    const { app } = await setup();
+    const template = {
+      schema: 'workflow-template/v1',
+      id: 'delete-template',
+      name: 'Delete Template',
+      revision: 1,
+      initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes\nInitial input.' }],
+      nodes: [
+        { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [], outputs: [] },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const createdTemplate = await app.inject({
+      method: 'POST',
+      url: '/api/templates',
+      payload: { template },
+    });
+    expect(createdTemplate.statusCode).toBe(200);
+    const staleTemplateDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/templates/delete-template',
+      headers: { 'if-match': '0', 'content-type': 'application/json' },
+      payload: {},
+    });
+    expect(staleTemplateDelete.statusCode).toBe(409);
+    const templateDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/templates/delete-template',
+      headers: { 'if-match': '1', 'content-type': 'application/json' },
+      payload: {},
+    });
+    expect(templateDelete.statusCode).toBe(200);
+    const missingTemplate = await app.inject({
+      method: 'GET',
+      url: '/api/templates/delete-template',
+    });
+    expect(missingTemplate.statusCode).toBe(404);
+
+    const card = {
+      schema: 'node-card/v1',
+      id: 'delete-card',
+      name: 'Delete Card',
+      revision: 1,
+      pass_method: 'owner_submit',
+      inputs: [],
+      outputs: [],
+    };
+    const createdCard = await app.inject({
+      method: 'POST',
+      url: '/api/node-cards',
+      payload: { card },
+    });
+    expect(createdCard.statusCode).toBe(200);
+    const staleCardDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/node-cards/delete-card',
+      headers: { 'if-match': '0', 'content-type': 'application/json' },
+      payload: {},
+    });
+    expect(staleCardDelete.statusCode).toBe(409);
+    const cardDelete = await app.inject({
+      method: 'DELETE',
+      url: '/api/node-cards/delete-card',
+      headers: { 'if-match': '1', 'content-type': 'application/json' },
+      payload: {},
+    });
+    expect(cardDelete.statusCode).toBe(200);
+    const missingCard = await app.inject({
+      method: 'GET',
+      url: '/api/node-cards/delete-card',
+    });
+    expect(missingCard.statusCode).toBe(404);
   });
 });
 
@@ -739,6 +935,7 @@ describe('agent owner questions', () => {
       id,
       name: 'Question Smoke',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
       defaults: { max_rounds: 2, ai_retries: retries, ai_timeout_seconds: timeoutSeconds },
       nodes: [
         {
@@ -1134,6 +1331,7 @@ describe('generic rework', () => {
       id: 'rework-demo',
       name: 'Rework Demo',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes\nInitial input.' }],
       defaults: { max_rounds: 5, ai_retries: 0, ai_timeout_seconds: 30 },
       nodes: [
         {
@@ -1322,6 +1520,7 @@ describe('direct node agent configuration', () => {
       id: 'direct-agent-smoke',
       name: 'Direct Agent Smoke',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
       defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 30 },
       nodes: [
         {
@@ -1588,6 +1787,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'script-worker-smoke',
       name: 'Script Worker Smoke',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
       defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {
@@ -1664,6 +1864,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'prompt-env-smoke',
       name: 'Prompt Env Smoke',
       revision: 1,
+      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
       defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {

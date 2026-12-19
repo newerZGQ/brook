@@ -137,7 +137,9 @@ export function ProjectsPage() {
           </Field>
           {templates.error && <ErrorBanner message={errorMessage(templates.error)} />}
           <p className="muted small">
-            Creating a project does not start it. Click Start on the project page when you are ready.
+            Creating a project copies the template's initial input documents into the new project's
+            workspace/inputs/ folder. It does not start the project; click Start on the project page when
+            you are ready.
           </p>
         </Modal>
       )}
