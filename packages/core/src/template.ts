@@ -239,17 +239,64 @@ export function validateTemplate(
     errors.push({ code: 'no_nodes', message: 'template must define at least one node', severity: 'error' });
   }
 
-  if (template.initial_inputs.length === 0) {
-    errors.push({
-      code: 'no_initial_inputs',
-      message: 'template must define at least one initial input document',
-      severity: 'error',
-    });
-  }
-  const seenInitialInputs = new Set<string>();
+  const seenInitialInputPaths = new Set<string>();
+  const seenInitialInputNames = new Set<string>();
   for (const [i, doc] of template.initial_inputs.entries()) {
-    const label = `initial input #${i + 1}${doc.path ? ` (${doc.path})` : ''}`;
-    const problem = checkInitialInputPath(doc.path);
+    if (doc.type === 'string') {
+      const path = doc.path ?? '';
+      const name = doc.name?.trim() ?? '';
+      const label = `initial input #${i + 1}${path ? ` (${path})` : ''}`;
+      const pathProblem = checkInitialInputPath(path);
+      if (pathProblem) {
+        errors.push({
+          code: 'invalid_initial_input_path',
+          message: `${label}: ${pathProblem}`,
+          severity: 'error',
+        });
+      }
+      if (seenInitialInputPaths.has(path)) {
+        errors.push({
+          code: 'duplicate_initial_input',
+          message: `${label}: initial input paths must be unique`,
+          severity: 'error',
+        });
+      }
+      seenInitialInputPaths.add(path);
+      if (!name) {
+        errors.push({
+          code: 'invalid_initial_input_name',
+          message: `${label}: string initial input must declare a name`,
+          severity: 'error',
+        });
+      } else {
+        if (/[\s{}]/.test(name)) {
+          errors.push({
+            code: 'invalid_initial_input_name',
+            message: `${label}: string initial input names must not contain spaces or braces`,
+            severity: 'error',
+          });
+        }
+        if (seenInitialInputNames.has(name)) {
+          errors.push({
+            code: 'duplicate_initial_input',
+            message: `${label}: initial input names must be unique`,
+            severity: 'error',
+          });
+        }
+        seenInitialInputNames.add(name);
+      }
+      if (!(doc.value ?? '').trim()) {
+        errors.push({
+          code: 'initial_input_empty',
+          message: `${label}: string initial input must not be empty`,
+          severity: 'error',
+        });
+      }
+      continue;
+    }
+    const path = doc.path ?? '';
+    const label = `initial input #${i + 1}${path ? ` (${path})` : ''}`;
+    const problem = checkInitialInputPath(path);
     if (problem) {
       errors.push({
         code: 'invalid_initial_input_path',
@@ -257,14 +304,14 @@ export function validateTemplate(
         severity: 'error',
       });
     }
-    if (seenInitialInputs.has(doc.path)) {
+    if (seenInitialInputPaths.has(path)) {
       errors.push({
         code: 'duplicate_initial_input',
         message: `${label}: initial input paths must be unique`,
         severity: 'error',
       });
     }
-    seenInitialInputs.add(doc.path);
+    seenInitialInputPaths.add(path);
     const bytes =
       doc.encoding === 'base64' ? Buffer.from(doc.content, 'base64').length : doc.content.trim().length;
     if (bytes === 0) {
@@ -412,14 +459,6 @@ export function validateTemplate(
           severity: 'error',
         });
       }
-      if (node.outputs.length === 0) {
-        errors.push({
-          code: 'script_without_output',
-          message: `node "${node.id}" has a script worker but declares no outputs`,
-          nodeId: node.id,
-          severity: 'error',
-        });
-      }
     }
     if (node.ai) {
       if (!node.ai.prompt.trim()) {
@@ -427,9 +466,6 @@ export function validateTemplate(
       }
       if (!node.ai.agent.trim()) {
         errors.push({ code: 'ai_agent_missing', message: `node "${node.id}" AI agent runtime must not be empty`, nodeId: node.id, severity: 'error' });
-      }
-      if (node.outputs.length === 0) {
-        errors.push({ code: 'ai_without_output', message: `node "${node.id}" has an AI worker but declares no outputs`, nodeId: node.id, severity: 'error' });
       }
       const knownAgents = new Set([
         ...(options.runtimeIds ?? []),
@@ -447,9 +483,6 @@ export function validateTemplate(
     if (node.pass_method === 'ai_ready') {
       if (!node.ai && !node.script) {
         errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI or script worker`, nodeId: node.id, severity: 'error' });
-      }
-      if (!node.outputs.some((o) => o.required)) {
-        errors.push({ code: 'ai_ready_without_required_output', message: `node "${node.id}" uses ai_ready but has no required output`, nodeId: node.id, severity: 'error' });
       }
     }
     const reworkTarget = template.rework[node.id];

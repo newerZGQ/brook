@@ -77,31 +77,6 @@ export class TemplateLibrary {
     if (deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id)) {
       return;
     }
-    // Older built-in templates predate initial input documents. Add the
-    // built-in starter document once, preserving any other owner edits.
-    try {
-      const raw = await fs.readFile(this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id), 'utf8');
-      const data = YAML.parse(raw) as Record<string, unknown> | null;
-      const hasInitialInputs =
-        data &&
-        typeof data === 'object' &&
-        Array.isArray(data.initial_inputs) &&
-        data.initial_inputs.length > 0;
-      if (data && typeof data === 'object' && !hasInitialInputs) {
-        data.initial_inputs = REQUIREMENTS_DEVELOPMENT_TEMPLATE.initial_inputs;
-        const revision = typeof data.revision === 'number' ? data.revision : 0;
-        data.revision = Math.max(
-          REQUIREMENTS_DEVELOPMENT_TEMPLATE.revision,
-          revision + 1,
-        );
-        await atomicWrite(
-          this.fileFor(REQUIREMENTS_DEVELOPMENT_TEMPLATE.id),
-          toYaml(data),
-        );
-      }
-    } catch {
-      // Leave a malformed template file untouched; validation will report it.
-    }
   }
 
   private profiles(): string[] | undefined {

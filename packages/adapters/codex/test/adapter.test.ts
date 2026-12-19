@@ -105,6 +105,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
       attempt: 1,
       passMethod: 'ai_ready',
       prompt: 'Draft the PRD from the notes.',
+      variables: {},
       inputs: [{ path: 'inputs/notes.md', required: true }],
       outputs: [{ path: 'artifacts/draft.md', required: true }],
       reworkDocuments: [],

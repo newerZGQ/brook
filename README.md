@@ -126,19 +126,33 @@ Deleted built-in entries are not recreated on restart.
 
 ## Template initial inputs
 
-Every workflow template must define at least one **initial input document**. A template may
-carry one or more documents, such as Markdown/plain-text files created in the template
-editor or uploaded files stored in the template definition as base64. Each document has a
-workspace-relative file path and an optional description; the editor defaults to paths under
-`inputs/`, but any workspace folder (for example a team folder) is allowed.
+A workflow template may define any number of **initial inputs**, including zero. A template
+may carry any mix of `file` and `string` inputs.
 
-Creating a project copies every initial input document into that project's `workspace/` at
-its declared path before the project starts. The project then owns those files: later
-template edits and other projects do not affect them. The built-in Requirements Development
-template ships with `inputs/requirement-notes.md` for the owner to fill in. Template
-validation rejects templates with no initial input, duplicate paths, paths that escape the
-workspace or target the system-managed `records/` folder, or empty document content. Initial
-input documents are workflow-level; node cards do not carry them.
+- **File inputs** are documents such as Markdown/plain-text files created in the template
+  editor, uploaded files stored in the template definition as base64, or files copied from
+  an existing project's workspace (**Choose existing file…**). Each file input has a
+  workspace-relative path and an optional description; the editor defaults to paths under
+  `inputs/`, but any workspace folder (for example a team folder) is allowed.
+- **String inputs** are literal values with a unique name, a workspace-relative JSON file
+  path, a value, and an optional description. Each string input is materialized as its own
+  JSON file containing a key/value object (for example `inputs/tone.json` with
+  `{"tone":"concise"}`). Node prompts can reference a string input as `{{name}}` (for
+  example `{{tone}}`); the value is read from the workspace JSON file at attempt time, and
+  unknown references are left untouched. Script workers receive the same values as
+  `ctx.variables`.
+
+Creating a project writes every initial input into that project's `workspace/` at its
+declared path before the project starts (string inputs are written as JSON files). The
+project then owns those files: later template edits and other projects do not affect them.
+The project page lists the template's initial inputs and lets the owner edit each input's
+file content or string value in place; string edits rewrite the JSON key/value file.
+The built-in Requirements Development template ships with `inputs/requirement-notes.md` for
+the owner to fill in. Template validation rejects duplicate paths or string names, paths
+that escape the workspace or target the system-managed `records/` folder, or empty file
+contents/string values. Initial inputs are workflow-level; node cards do not carry them.
+Node inputs and outputs also have no minimum or maximum count; nodes may declare zero
+inputs and zero outputs.
 
 Node inputs and outputs also accept any workspace-relative path. There is no required
 folder layout: different teams can keep files in different folders. Only `records/` is

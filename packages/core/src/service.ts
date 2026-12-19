@@ -427,6 +427,17 @@ export class ProductService {
     const now = new Date().toISOString();
     const projectId = randomId('prj');
     const dir = path.join(this.projectRoot, projectId);
+    const stringInputs = template.initial_inputs
+      .filter((input) => input.type === 'string' && input.name && input.path)
+      .map((input) => ({ name: input.name as string, path: input.path as string }));
+    const initialInputs = template.initial_inputs
+      .filter((input) => input.path)
+      .map((input) => ({
+        type: input.type,
+        path: input.path as string,
+        ...(input.type === 'string' && input.name ? { name: input.name } : {}),
+        ...(input.description ? { description: input.description } : {}),
+      }));
     const workflowRaw = toYaml(workflow);
     const meta: ProjectMeta = {
       schema: 'project/v1',
@@ -443,16 +454,22 @@ export class ProductService {
       copied_at: now,
       workflow_sha256: sha256(workflowRaw),
       revision: 0,
+      string_inputs: stringInputs,
+      initial_inputs: initialInputs,
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
     await ensureDir(path.join(workspaceDir, 'records'));
     for (const input of template.initial_inputs) {
+      const targetPath = input.path;
+      if (!targetPath) continue;
       const content =
-        input.encoding === 'base64'
-          ? Buffer.from(input.content, 'base64')
-          : input.content;
-      const target = await safeResolve(workspaceDir, input.path);
+        input.type === 'string'
+          ? `${JSON.stringify({ [input.name as string]: input.value ?? '' }, null, 2)}\n`
+          : input.encoding === 'base64'
+            ? Buffer.from(input.content, 'base64')
+            : input.content;
+      const target = await safeResolve(workspaceDir, targetPath);
       await atomicWrite(target, content);
     }
     await ensureDir(path.join(progressDir, 'nodes'));
@@ -484,7 +501,12 @@ export class ProductService {
         name,
         templateId: template.id,
         templateRevision: template.revision,
-        initialInputs: template.initial_inputs.map((input) => input.path),
+        initialInputs: template.initial_inputs
+          .filter((input) => input.path)
+          .map((input) => input.path as string),
+        initialStringInputs: template.initial_inputs
+          .filter((input) => input.type === 'string' && input.name)
+          .map((input) => input.name as string),
       },
     };
     await appendLinesFsync(

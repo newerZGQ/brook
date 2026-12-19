@@ -147,6 +147,7 @@ async function setup(): Promise<{
       attempt: 1,
       passMethod: 'ai_ready',
       prompt: 'Draft the PRD from the requirement brief.',
+      variables: {},
       inputs: [{ path: 'artifacts/requirement-brief.md', required: true }],
       outputs: [{ path: 'artifacts/prd.md', required: true }],
       reworkDocuments: [],

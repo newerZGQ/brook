@@ -39,4 +39,19 @@ describe('template library', () => {
     const templates = await restarted.list();
     expect(templates.some((template) => template.id === 'requirements-development')).toBe(false);
   });
+
+  it('allows removing every initial input from the built-in template without restoring it on restart', async () => {
+    const { dir, library } = await setupLibrary();
+    const template = await library.get('requirements-development');
+    await library.update(
+      'requirements-development',
+      { ...template, initial_inputs: [] },
+      template.revision,
+    );
+
+    const restarted = new TemplateLibrary({ dir, profileIds: () => ['fake'] });
+    await restarted.init();
+    const reloaded = await restarted.get('requirements-development');
+    expect(reloaded.initial_inputs).toEqual([]);
+  });
 });

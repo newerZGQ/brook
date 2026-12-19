@@ -8,6 +8,7 @@ export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
   description: 'Requirements intake to final approval.',
   initial_inputs: [
     {
+      type: 'file',
       path: 'inputs/requirement-notes.md',
       description: 'Initial requirement notes for the owner to fill in before submitting Requirement Intake.',
       content:

@@ -16,15 +16,31 @@ export const ioSpecSchema = z.object({
 });
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
+export const initialInputTypeSchema = z.enum(['file', 'string']);
+export type InitialInputType = z.infer<typeof initialInputTypeSchema>;
+
 /**
- * A document that every project created from the template starts with. The
- * content is stored with the template and materialized under `workspace/` at
- * project creation. Text documents use UTF-8; uploaded binaries use base64.
+ * An initial input that every project created from the template starts with.
+ *
+ * - `file` inputs carry a workspace-relative `path` and are materialized under
+ *   `workspace/` at project creation. Text documents use UTF-8; uploaded
+ *   binaries use base64.
+ * - `string` inputs carry a literal `value` and a unique `name`. They are not
+ *   written to the workspace; node prompts can reference them as `{{name}}`.
+ *
+ * Entries without a `type` are legacy file inputs.
  */
 export const initialInputDocumentSchema = z.object({
-  path: z.string().min(1),
+  type: initialInputTypeSchema.default('file'),
+  /** Workspace-relative destination path for file inputs. */
+  path: z.string().optional(),
+  /** Variable name for string inputs. */
+  name: z.string().optional(),
   description: z.string().optional(),
+  /** File input content (UTF-8 text or base64 binary). */
   content: z.string().default(''),
+  /** Literal value for string inputs. */
+  value: z.string().optional(),
   encoding: z.enum(['utf8', 'base64']).default('utf8'),
 });
 export type InitialInputDocument = z.infer<typeof initialInputDocumentSchema>;

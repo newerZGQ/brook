@@ -15,6 +15,7 @@ import ReactFlow, {
   type NodeProps,
 } from 'reactflow';
 import type {
+  InitialInputDocument,
   IoSpec,
   NodeCardSummary,
   NodeDefinition,
@@ -26,6 +27,7 @@ import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
+import { ProjectFilePicker, type PickedProjectFile } from '../ProjectFilePicker';
 import { WorkerEditor } from '../worker-editor';
 
 interface TemplateFlowData {
@@ -103,7 +105,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 function uploadedDocument(
   file: File,
   buffer: ArrayBuffer,
-): { path: string; content: string; encoding: 'utf8' | 'base64' } {
+): { type: 'file'; path: string; content: string; encoding: 'utf8' | 'base64' } {
   const bytes = new Uint8Array(buffer);
   let text: string | null = null;
   if (!bytes.includes(0)) {
@@ -114,6 +116,7 @@ function uploadedDocument(
     }
   }
   return {
+    type: 'file',
     path: `inputs/${file.name}`,
     content: text ?? arrayBufferToBase64(buffer),
     encoding: text === null ? 'base64' : 'utf8',
@@ -139,6 +142,12 @@ function initialInputPathError(path: string): string | null {
   return null;
 }
 
+function initialInputNameError(name: string): string | null {
+  if (!name) return 'Input name is required.';
+  if (/[\s{}]/.test(name)) return 'Input name must not contain spaces or braces.';
+  return null;
+}
+
 export function TemplateEditorPage() {
   const { templateId = '' } = useParams();
   const templateQuery = useTemplate(templateId);
@@ -161,12 +170,16 @@ export function TemplateEditorPage() {
   const loadedRevisionRef = useRef<number | null>(null);
   const inputUploadRef = useRef<HTMLInputElement>(null);
   const [inputEditor, setInputEditor] = useState<{ index: number | null } | null>(null);
+  const [inputType, setInputType] = useState<'file' | 'string'>('file');
   const [inputPath, setInputPath] = useState('');
+  const [inputName, setInputName] = useState('');
+  const [inputValue, setInputValue] = useState('');
   const [inputDescription, setInputDescription] = useState('');
   const [inputContent, setInputContent] = useState('');
   const [inputEncoding, setInputEncoding] = useState<'utf8' | 'base64'>('utf8');
   const [inputError, setInputError] = useState<string | null>(null);
   const [uploadingInputs, setUploadingInputs] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
     const data = templateQuery.data;
@@ -223,16 +236,29 @@ export function TemplateEditorPage() {
     }));
   };
 
+  const nextInputPath = (kind: 'file' | 'string') => {
+    let index = (draft?.initial_inputs.length ?? 0) + 1;
+    const used = new Set(
+      (draft?.initial_inputs ?? []).map((doc) => doc.path).filter((path): path is string => !!path),
+    );
+    const make = (n: number) =>
+      kind === 'string' ? `inputs/values-${n}.json` : `inputs/document-${n}.md`;
+    let nextPath = make(index);
+    while (used.has(nextPath)) {
+      index += 1;
+      nextPath = make(index);
+    }
+    return nextPath;
+  };
+
   const openNewInput = () => {
     if (!draft) return;
-    let index = draft.initial_inputs.length + 1;
-    let nextPath = `inputs/document-${index}.md`;
-    while (draft.initial_inputs.some((doc) => doc.path === nextPath)) {
-      index += 1;
-      nextPath = `inputs/document-${index}.md`;
-    }
+    const nextPath = nextInputPath('file');
     setInputEditor({ index: null });
+    setInputType('file');
     setInputPath(nextPath);
+    setInputName('');
+    setInputValue('');
     setInputDescription('');
     setInputContent('');
     setInputEncoding('utf8');
@@ -243,10 +269,32 @@ export function TemplateEditorPage() {
     const doc = draft?.initial_inputs[index];
     if (!doc) return;
     setInputEditor({ index });
-    setInputPath(doc.path);
+    setInputType(doc.type);
+    if (doc.type === 'string') {
+      setInputPath(doc.path ?? '');
+      setInputName(doc.name ?? '');
+      setInputValue(doc.value ?? '');
+      setInputContent('');
+      setInputEncoding('utf8');
+    } else {
+      setInputPath(doc.path ?? '');
+      setInputName('');
+      setInputValue('');
+      setInputContent(doc.content);
+      setInputEncoding(doc.encoding);
+    }
     setInputDescription(doc.description ?? '');
-    setInputContent(doc.content);
-    setInputEncoding(doc.encoding);
+    setInputError(null);
+  };
+
+  const changeInputType = (next: 'file' | 'string') => {
+    if (next === inputType) return;
+    if (next === 'string' && /^inputs\/document-\d+\.md$/.test(inputPath)) {
+      setInputPath(nextInputPath('string'));
+    } else if (next === 'file' && /^inputs\/values-\d+\.json$/.test(inputPath)) {
+      setInputPath(nextInputPath('file'));
+    }
+    setInputType(next);
     setInputError(null);
   };
 
@@ -258,26 +306,77 @@ export function TemplateEditorPage() {
   const saveInputDocument = () => {
     if (!draft || !inputEditor) return;
     const editorIndex = inputEditor.index;
-    const path = inputPath.trim();
-    const pathError = initialInputPathError(path);
-    if (pathError) {
-      setInputError(pathError);
-      return;
+    let doc: InitialInputDocument;
+    if (inputType === 'string') {
+      const path = inputPath.trim();
+      const pathError = initialInputPathError(path);
+      if (pathError) {
+        setInputError(pathError);
+        return;
+      }
+      if (
+        draft.initial_inputs.some(
+          (entry, index) => entry.path === path && index !== editorIndex,
+        )
+      ) {
+        setInputError(`An initial input already uses the path ${path}.`);
+        return;
+      }
+      const name = inputName.trim();
+      const nameError = initialInputNameError(name);
+      if (nameError) {
+        setInputError(nameError);
+        return;
+      }
+      if (
+        draft.initial_inputs.some(
+          (entry, index) =>
+            entry.type === 'string' && entry.name === name && index !== editorIndex,
+        )
+      ) {
+        setInputError(`An initial input already uses the name ${name}.`);
+        return;
+      }
+      if (!inputValue.trim()) {
+        setInputError('String value must not be empty.');
+        return;
+      }
+      doc = {
+        type: 'string',
+        name,
+        path,
+        ...(inputDescription.trim() ? { description: inputDescription.trim() } : {}),
+        content: '',
+        value: inputValue,
+        encoding: 'utf8',
+      };
+    } else {
+      const path = inputPath.trim();
+      const pathError = initialInputPathError(path);
+      if (pathError) {
+        setInputError(pathError);
+        return;
+      }
+      if (
+        draft.initial_inputs.some(
+          (entry, index) => entry.path === path && index !== editorIndex,
+        )
+      ) {
+        setInputError(`An initial input already uses the path ${path}.`);
+        return;
+      }
+      if (inputEncoding === 'utf8' && !inputContent.trim()) {
+        setInputError('Document content must not be empty.');
+        return;
+      }
+      doc = {
+        type: 'file',
+        path,
+        ...(inputDescription.trim() ? { description: inputDescription.trim() } : {}),
+        content: inputContent,
+        encoding: inputEncoding,
+      };
     }
-    if (draft.initial_inputs.some((doc, index) => doc.path === path && index !== editorIndex)) {
-      setInputError(`An initial input already uses the path ${path}.`);
-      return;
-    }
-    if (inputEncoding === 'utf8' && !inputContent.trim()) {
-      setInputError('Document content must not be empty.');
-      return;
-    }
-    const doc = {
-      path,
-      ...(inputDescription.trim() ? { description: inputDescription.trim() } : {}),
-      content: inputContent,
-      encoding: inputEncoding,
-    };
     updateDraft((prev) => {
       const initial_inputs = [...prev.initial_inputs];
       if (editorIndex === null) initial_inputs.push(doc);
@@ -299,8 +398,10 @@ export function TemplateEditorPage() {
     setUploadingInputs(true);
     setFormError(null);
     try {
-      const existing = new Set(draft.initial_inputs.map((doc) => doc.path));
-      const additions: Array<{ path: string; content: string; encoding: 'utf8' | 'base64' }> = [];
+      const existing = new Set(
+        draft.initial_inputs.filter((doc) => doc.path).map((doc) => doc.path as string),
+      );
+      const additions: InitialInputDocument[] = [];
       for (const file of files) {
         const path = `inputs/${file.name}`;
         if (existing.has(path)) {
@@ -320,6 +421,21 @@ export function TemplateEditorPage() {
       setUploadingInputs(false);
       if (inputUploadRef.current) inputUploadRef.current.value = '';
     }
+  };
+
+  const applyPickedFile = (file: PickedProjectFile) => {
+    setPickerOpen(false);
+    if (!inputEditor) {
+      setInputEditor({ index: null });
+      setInputDescription('');
+      setInputName('');
+      setInputValue('');
+    }
+    setInputType('file');
+    setInputPath(file.path);
+    setInputContent(file.content);
+    setInputEncoding(file.encoding);
+    setInputError(null);
   };
 
   const setRework = (reviewId: string, targetId: string) => {
@@ -770,22 +886,30 @@ export function TemplateEditorPage() {
           <div className="card-head">
             <h3>Initial inputs</h3>
             <span className="muted small">
-              {draft.initial_inputs.length} document{draft.initial_inputs.length === 1 ? '' : 's'}
+              {draft.initial_inputs.length} input{draft.initial_inputs.length === 1 ? '' : 's'}
             </span>
           </div>
           <p className="muted small">
-            Copied into every new project.
+            Copied into every new project. String inputs can be referenced in node prompts as{' '}
+            <code>{'{{name}}'}</code>.
           </p>
-          {draft.initial_inputs.length === 0 && (
-            <p className="banner error">Add at least one initial input document.</p>
-          )}
-          {draft.initial_inputs.map((doc, index) => (
-            <div className="initial-input-row" key={`${doc.path}-${index}`}>
+          {draft.initial_inputs.map((doc, index) => {
+            const kvPreview = JSON.stringify({ [doc.name ?? 'name']: doc.value ?? '' });
+            const shortKv = kvPreview.length > 80 ? `${kvPreview.slice(0, 80)}…` : kvPreview;
+            return (
+            <div
+              className="initial-input-row"
+              key={`${doc.type}-${doc.path ?? doc.name}-${index}`}
+            >
               <div className="initial-input-meta">
-                <code>{doc.path}</code>
+                <code>{doc.path ?? doc.name}</code>
                 <span className="muted small">
                   {doc.description ? `${doc.description} · ` : ''}
-                  {doc.encoding === 'base64' ? 'Uploaded file' : 'Text'}
+                  {doc.type === 'string'
+                    ? `String · ${shortKv}`
+                    : doc.encoding === 'base64'
+                      ? 'File · uploaded'
+                      : 'File · text'}
                 </span>
               </div>
               <button
@@ -799,21 +923,24 @@ export function TemplateEditorPage() {
                 type="button"
                 className="icon-button"
                 aria-label="Remove initial input"
-                title={
-                  draft.initial_inputs.length <= 1
-                    ? 'A template needs at least one initial input document'
-                    : undefined
-                }
-                disabled={draft.initial_inputs.length <= 1}
+                title="Remove initial input"
                 onClick={() => removeInitialInput(index)}
               >
                 ×
               </button>
             </div>
-          ))}
+            );
+          })}
           <div className="button-row">
             <button type="button" className="button small" onClick={openNewInput}>
-              + New document
+              + New input
+            </button>
+            <button
+              type="button"
+              className="button small"
+              onClick={() => setPickerOpen(true)}
+            >
+              Choose existing file…
             </button>
             <button
               type="button"
@@ -821,7 +948,7 @@ export function TemplateEditorPage() {
               disabled={uploadingInputs}
               onClick={() => inputUploadRef.current?.click()}
             >
-              {uploadingInputs ? 'Uploading…' : 'Upload documents…'}
+              {uploadingInputs ? 'Uploading…' : 'Upload files…'}
             </button>
           </div>
           <input
@@ -1244,7 +1371,7 @@ export function TemplateEditorPage() {
       {inputEditor && (
         <Modal
           wide
-          title={inputEditor.index === null ? 'New initial input document' : 'Edit initial input document'}
+          title={inputEditor.index === null ? 'New initial input' : 'Edit initial input'}
           onClose={closeInputEditor}
           footer={
             <>
@@ -1252,39 +1379,120 @@ export function TemplateEditorPage() {
                 Cancel
               </button>
               <button type="button" className="button primary" onClick={saveInputDocument}>
-                {inputEditor.index === null ? 'Add document' : 'Save document'}
+                {inputEditor.index === null ? 'Add input' : 'Save input'}
               </button>
             </>
           }
         >
           <ErrorBanner message={inputError} />
           <Field
-            label="Document path"
-            hint="Workspace-relative file path (for example team-a/notes.md). Must be unique."
+            label="Input type"
+            hint="File inputs are copied into the project workspace. String inputs are literal values referenced in prompts."
           >
-            <input value={inputPath} onChange={(event) => setInputPath(event.target.value)} autoFocus />
+            <select
+              value={inputType}
+              onChange={(event) => changeInputType(event.target.value as 'file' | 'string')}
+            >
+              <option value="file">File</option>
+              <option value="string">String</option>
+            </select>
           </Field>
-          <Field label="Description">
-            <input
-              value={inputDescription}
-              onChange={(event) => setInputDescription(event.target.value)}
-              placeholder="What this document provides to the workflow"
-            />
-          </Field>
-          {inputEncoding === 'utf8' ? (
-            <Field label="Document content" hint="Markdown or plain text.">
-              <textarea
-                rows={16}
-                value={inputContent}
-                onChange={(event) => setInputContent(event.target.value)}
-              />
-            </Field>
+          {inputType === 'string' ? (
+            <>
+              <Field
+                label="Document path"
+                hint="Workspace-relative JSON file path (for example inputs/tone.json). Must be unique."
+              >
+                <input
+                  value={inputPath}
+                  onChange={(event) => setInputPath(event.target.value)}
+                  autoFocus
+                />
+              </Field>
+              <Field
+                label="Input name"
+                hint="Unique name used in node prompts as {{name}}."
+              >
+                <input
+                  value={inputName}
+                  onChange={(event) => setInputName(event.target.value)}
+                  placeholder="project_brief"
+                />
+              </Field>
+              <Field label="Description">
+                <input
+                  value={inputDescription}
+                  onChange={(event) => setInputDescription(event.target.value)}
+                  placeholder="What this input provides to the workflow"
+                />
+              </Field>
+              <Field label="Value" hint="Literal string available to every node prompt.">
+                <textarea
+                  rows={8}
+                  value={inputValue}
+                  onChange={(event) => setInputValue(event.target.value)}
+                />
+              </Field>
+              <Field label="File content" hint="Written as a JSON key/value object.">
+                <pre>
+                  {JSON.stringify(
+                    { [inputName.trim() || 'name']: inputValue },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </Field>
+            </>
           ) : (
-            <p className="muted small">
-              Uploaded binary file. Remove and upload a replacement to change it.
-            </p>
+            <>
+              <Field
+                label="Document path"
+                hint="Workspace-relative file path (for example team-a/notes.md). Must be unique."
+              >
+                <input
+                  value={inputPath}
+                  onChange={(event) => setInputPath(event.target.value)}
+                  autoFocus
+                />
+              </Field>
+              <Field label="Description">
+                <input
+                  value={inputDescription}
+                  onChange={(event) => setInputDescription(event.target.value)}
+                  placeholder="What this document provides to the workflow"
+                />
+              </Field>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button small"
+                  onClick={() => setPickerOpen(true)}
+                >
+                  Choose existing project file…
+                </button>
+              </div>
+              {inputEncoding === 'utf8' ? (
+                <Field label="Document content" hint="Markdown or plain text.">
+                  <textarea
+                    rows={16}
+                    value={inputContent}
+                    onChange={(event) => setInputContent(event.target.value)}
+                  />
+                </Field>
+              ) : (
+                <p className="muted small">
+                  Uploaded binary file. Remove and upload a replacement to change it.
+                </p>
+              )}
+            </>
           )}
         </Modal>
+      )}
+      {pickerOpen && (
+        <ProjectFilePicker
+          onClose={() => setPickerOpen(false)}
+          onPick={applyPickedFile}
+        />
       )}
     </div>
   );

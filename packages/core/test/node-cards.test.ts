@@ -74,7 +74,7 @@ describe('node card templates', () => {
     );
     expect(invalid.result.valid).toBe(false);
     expect(invalid.result.errors.map((issue) => issue.code)).toEqual(
-      expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai', 'ai_ready_without_required_output']),
+      expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai']),
     );
 
     const arbitraryPaths = validateNodeCard(
@@ -172,10 +172,7 @@ describe('node card templates', () => {
       ...base,
       outputs: [],
     });
-    expect(noOutputs.result.valid).toBe(false);
-    expect(noOutputs.result.errors.map((issue) => issue.code)).toContain(
-      'script_without_output',
-    );
+    expect(noOutputs.result.valid).toBe(true);
   });
 
   it('creates, updates with revision checks, and duplicates cards', async () => {

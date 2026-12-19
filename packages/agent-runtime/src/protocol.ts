@@ -43,6 +43,8 @@ export interface TaskPackage {
   attempt: number;
   passMethod: string;
   prompt: string;
+  /** String initial inputs from the template, keyed by input name. */
+  variables: Record<string, string>;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
   outputs: Array<{ path: string; required: boolean; description?: string }>;
   openChangeRequests: Array<{ id: string; sourceNode: string; comment: string }>;

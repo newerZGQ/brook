@@ -23,6 +23,7 @@ function starterTemplate(id: string, name: string): WorkflowTemplate {
     description: '',
     initial_inputs: [
       {
+        type: 'file',
         path: 'inputs/notes.md',
         description: 'Starting document for every project created from this template.',
         content: '# Notes\n\nReplace this starter document with the initial input for the workflow.\n',

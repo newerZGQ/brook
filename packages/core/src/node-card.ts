@@ -92,14 +92,6 @@ export function validateNodeCard(
         severity: 'error',
       });
     }
-    if (card.outputs.length === 0) {
-      errors.push({
-        code: 'script_without_output',
-        message: `card "${card.id}" has a script worker but declares no outputs`,
-        path: 'outputs',
-        severity: 'error',
-      });
-    }
   }
   if (card.ai) {
     if (!card.ai.prompt.trim()) {
@@ -115,14 +107,6 @@ export function validateNodeCard(
         code: 'ai_agent_missing',
         message: `card "${card.id}" AI agent profile must not be empty`,
         path: 'ai.agent',
-        severity: 'error',
-      });
-    }
-    if (card.outputs.length === 0) {
-      errors.push({
-        code: 'ai_without_output',
-        message: `card "${card.id}" has an AI worker but declares no outputs`,
-        path: 'outputs',
         severity: 'error',
       });
     }
@@ -145,14 +129,6 @@ export function validateNodeCard(
         code: 'ai_ready_without_ai',
         message: `card "${card.id}" uses ai_ready but has no AI or script worker`,
         path: 'pass_method',
-        severity: 'error',
-      });
-    }
-    if (!card.outputs.some((o) => o.required)) {
-      errors.push({
-        code: 'ai_ready_without_required_output',
-        message: `card "${card.id}" uses ai_ready but has no required output`,
-        path: 'outputs',
         severity: 'error',
       });
     }

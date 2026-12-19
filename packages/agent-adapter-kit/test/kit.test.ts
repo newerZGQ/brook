@@ -19,6 +19,7 @@ function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
     attempt: 1,
     passMethod: 'ai_ready',
     prompt: 'Do the work.',
+    variables: {},
     inputs: [],
     outputs: [],
     reworkDocuments: [],

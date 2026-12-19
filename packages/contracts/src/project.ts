@@ -1,12 +1,20 @@
 import { z } from 'zod';
 import { failureReasonSchema, nodeStatusSchema } from './node.js';
-import { templateRefSchema } from './template.js';
+import { initialInputTypeSchema, templateRefSchema } from './template.js';
 
 export const ownerSchema = z.object({
   id: z.string().min(1),
   display_name: z.string().min(1),
 });
 export type Owner = z.infer<typeof ownerSchema>;
+
+export const projectInitialInputSchema = z.object({
+  type: initialInputTypeSchema,
+  path: z.string().min(1),
+  name: z.string().min(1).optional(),
+  description: z.string().optional(),
+});
+export type ProjectInitialInput = z.infer<typeof projectInitialInputSchema>;
 
 export const projectSchema = z.object({
   schema: z.literal('project/v1'),
@@ -19,6 +27,20 @@ export const projectSchema = z.object({
   copied_at: z.string(),
   workflow_sha256: z.string(),
   revision: z.number().int().nonnegative().default(0),
+  /**
+   * Workspace files that hold string initial inputs. Each file contains a JSON
+   * object; prompts read the current values from these files.
+   */
+  string_inputs: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        path: z.string().min(1),
+      }),
+    )
+    .default([]),
+  /** Template initial inputs copied or created for this project. */
+  initial_inputs: z.array(projectInitialInputSchema).default([]),
 });
 export type ProjectMeta = z.infer<typeof projectSchema>;
 

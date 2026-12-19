@@ -100,6 +100,7 @@ import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import {
   automatedWorker,
   renderEnvironmentTemplate,
+  renderInitialInputTemplate,
   workerRetries,
   workerTimeoutSeconds,
 } from './worker.js';
@@ -1824,15 +1825,37 @@ export class ProjectActor {
     return this.options.resolveEnvironment?.() ?? {};
   }
 
-  private buildTask(
+  /**
+   * String initial inputs are JSON files in the workspace. Read the current
+   * values from those files so prompt interpolation reflects owner edits.
+   */
+  private async stringInputVariables(meta: ProjectMeta): Promise<Record<string, string>> {
+    const variables: Record<string, string> = {};
+    for (const input of meta.string_inputs) {
+      try {
+        const raw = await fs.readFile(this.resolveWorkspace(input.path), 'utf8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof value === 'string') variables[key] = value;
+        }
+      } catch {
+        // Missing or malformed files leave their prompt references untouched.
+      }
+    }
+    return variables;
+  }
+
+  private async buildTask(
     c: CommandContext,
     node: NodeState,
     def: NodeDefinition,
     attemptNumber: number,
-  ): TaskPackage {
+  ): Promise<TaskPackage> {
     const ai = def.ai;
     const worker = automatedWorker(def);
     if (!worker) throw new Error(`node ${def.id} has no worker`);
+    const variables = await this.stringInputVariables(c.draft.meta);
     const openCRRecords = [...c.draft.changeRequests.values()]
       .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -1878,7 +1901,13 @@ export class ProjectActor {
       round: node.round,
       attempt: attemptNumber,
       passMethod: def.pass_method,
-      prompt: ai ? renderEnvironmentTemplate(ai.prompt, this.environment()) : '',
+      prompt: ai
+        ? renderInitialInputTemplate(
+            renderEnvironmentTemplate(ai.prompt, this.environment()),
+            variables,
+          )
+        : '',
+      variables,
       inputs: def.inputs.map((io) => ({
         path: io.path,
         required: io.required,
@@ -1976,7 +2005,7 @@ export class ProjectActor {
           workspaceDir: this.workspaceDir,
           nodeDef: def,
         });
-        const task = this.buildTask(c, node, def, attemptNumber);
+        const task = await this.buildTask(c, node, def, attemptNumber);
         const timeoutMs = workerTimeoutSeconds(def, c.engine.workflow.defaults) * 1000;
         const request: AttemptRequest = {
           attemptId,

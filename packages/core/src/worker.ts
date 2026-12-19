@@ -40,3 +40,17 @@ export function renderEnvironmentTemplate(
     Object.prototype.hasOwnProperty.call(env, name) ? env[name]! : match,
   );
 }
+
+/**
+ * Expand `{{name}}` references using string initial inputs copied from the
+ * template. Unknown names are left untouched so the missing reference stays
+ * visible in the prompt.
+ */
+export function renderInitialInputTemplate(
+  template: string,
+  variables: Record<string, string>,
+): string {
+  return template.replace(/\{\{\s*([^{}\s]+)\s*\}\}/g, (match, name: string) =>
+    Object.prototype.hasOwnProperty.call(variables, name) ? variables[name]! : match,
+  );
+}
