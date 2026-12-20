@@ -1,5 +1,6 @@
 import type {
   AgentQuestion,
+  AppDataLocationInfo,
   AskUserLevel,
   Blueprint,
   BlueprintSummary,
@@ -198,6 +199,7 @@ export interface SystemInfo {
   projectsDir: string;
   aiConcurrency: number;
   server: { host: string; port: number };
+  appDataLocation: AppDataLocationInfo;
 }
 
 export interface FileReadResult {

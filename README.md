@@ -40,7 +40,7 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Application-level data root (config, workflow library, node library, blueprint library, skill library, worker presets, projects registry, projects) |
+| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow library, node library, blueprint library, skill library, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -138,6 +138,27 @@ Local runs default to `127.0.0.1:18788` and `./app-data`; override with
 `BROOK_APP_DATA`). `--no-build` reuses existing build output and
 `--foreground` keeps the process attached to the terminal. PID/log/state files
 live under `.local/local-run/`.
+
+## Application data location
+
+The **Settings → Application data** card changes the directory used for application data
+(config, libraries, project registry, and projects). The directory passed at launch with
+`BROOK_APP_DATA` or `--app-data` (default `./app-data`) is the launch directory. Saving a
+different app data directory writes a locator file `<launch-dir>/app-data-location.yaml`
+and takes effect after Brook restarts; the running process keeps using its current
+directory until then.
+
+- If the target already contains a `config.yaml`, Brook switches to that existing
+  application data directory without copying.
+- If the target is new or empty, Brook copies the current application data there once at
+  the next start and rewrites stored paths in `config.yaml` and `projects.json` that
+  pointed into the old directory. The old directory is left in place as a backup.
+  Disable **Copy existing data** to start from a fresh default configuration instead.
+- Resetting the directory to the launch directory removes the locator file.
+
+The locator is a launch-directory setting: launching with a different `--app-data` ignores
+it, and a worker process refuses to start while a copy is pending so the coordinator can
+apply it first.
 
 ## First run
 
@@ -620,6 +641,9 @@ Main endpoints (all JSON except SSE):
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
+- System: `GET /api/system` includes the active app data directory and pending location
+  information; `PUT /api/system/app-data` with `{ appDataDir, copy? }` stores the directory
+  for the next start
 - Projects: `GET/POST /api/projects`, `GET /api/projects/:id`,
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`. Project creation accepts either `workflowId` or

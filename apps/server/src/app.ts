@@ -21,10 +21,20 @@ import {
   requestChangesBodySchema,
   reworkBodySchema,
   updateCommentBodySchema,
+  updateAppDataLocationSchema,
   writeFileBodySchema,
   type SseEvent,
 } from '@brook/contracts';
-import { AppError, safeResolve, type ProductService, type ProjectSnapshot } from '@brook/core';
+import {
+  AppError,
+  appDataLocationInfo,
+  readAppDataLocationState,
+  safeResolve,
+  updateAppDataLocation,
+  type AppDataLocationState,
+  type ProductService,
+  type ProjectSnapshot,
+} from '@brook/core';
 import { SseHub } from './sse.js';
 import { buildNodeDetail } from './node-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
@@ -35,6 +45,7 @@ export interface BuildAppOptions {
   webDist?: string | null;
   logger?: boolean;
   bodyLimit?: number;
+  appDataLocation?: AppDataLocationState;
 }
 
 function parseIfMatch(req: FastifyRequest): number {
@@ -86,6 +97,12 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   hub: SseHub;
 }> {
   const { service, hub } = options;
+  const locationState =
+    options.appDataLocation ??
+    (await readAppDataLocationState(
+      service.systemInfo().appDataDir,
+      service.systemInfo().appDataDir,
+    ));
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: options.bodyLimit ?? 32 * 1024 * 1024,
@@ -782,7 +799,21 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/system', async () => service.systemInfo());
+  app.get('/api/system', async () => ({
+    ...service.systemInfo(),
+    appDataLocation: appDataLocationInfo(locationState),
+  }));
+  app.put('/api/system/app-data', async (req) => {
+    const body = updateAppDataLocationSchema.parse(req.body ?? {});
+    const next = await updateAppDataLocation({
+      launchDir: locationState.launchDir,
+      activeDir: locationState.appDataDir,
+      target: body.appDataDir,
+      copy: body.copy,
+    });
+    Object.assign(locationState, next);
+    return appDataLocationInfo(locationState);
+  });
 
   // ---------------------------------------------------------------------------
   // Static SPA hosting

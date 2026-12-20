@@ -23,4 +23,5 @@ export * from './worker-preset-library.js';
 export * from './project-actor.js';
 export * from './workspace-files.js';
 export * from './config.js';
+export * from './app-data-location.js';
 export * from './service.js';

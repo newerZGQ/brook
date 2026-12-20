@@ -103,6 +103,7 @@
 
 ```text
 <app-data>/
+  app-data-location.yaml   # 可选：把下一次启动重定向到另一个应用级目录
   config.yaml              # 服务配置、runtime 绑定、非敏感环境变量
   workflows/<id>.yaml      # 应用级工作流库（只引用节点）
   nodes/<id>.yaml          # 应用级节点库

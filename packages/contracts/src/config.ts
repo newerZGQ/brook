@@ -44,3 +44,41 @@ export const appConfigSchema = z.object({
     .default({}),
 });
 export type AppConfig = z.infer<typeof appConfigSchema>;
+
+/**
+ * Optional file stored in the launch directory that redirects the next start to
+ * another application data directory. `copyFrom` requests a one-time copy of
+ * that source directory into this target before the target is used.
+ */
+export const appDataLocationFileSchema = z.object({
+  schema: z.literal('app-data-location/v1').default('app-data-location/v1'),
+  appDataDir: z.string().trim().min(1),
+  copyFrom: z.string().trim().min(1).optional(),
+});
+export type AppDataLocationFile = z.infer<typeof appDataLocationFileSchema>;
+
+export const appDataLocationInfoSchema = z.object({
+  /** Directory the process was launched with (BROOK_APP_DATA or the default). */
+  launchDir: z.string(),
+  /** Directory currently serving the running process. */
+  appDataDir: z.string(),
+  /** Directory that the next start will use. */
+  configuredAppDataDir: z.string(),
+  /** Locator file in the launch directory. */
+  locationFile: z.string(),
+  /** Source directory to copy at the next start, if any. */
+  pendingCopyFrom: z.string().nullable(),
+  restartRequired: z.boolean(),
+});
+export type AppDataLocationInfo = z.infer<typeof appDataLocationInfoSchema>;
+
+export const updateAppDataLocationSchema = z.object({
+  appDataDir: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => !value.includes('\0'), 'app data directory must not contain NUL'),
+  /** Copy the current data when the target has no config.yaml. Defaults to true. */
+  copy: z.boolean().optional(),
+});
+export type UpdateAppDataLocation = z.infer<typeof updateAppDataLocationSchema>;

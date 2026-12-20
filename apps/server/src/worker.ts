@@ -21,7 +21,7 @@ import {
   SCRIPT_RUNTIME_ID,
   ScriptRuntime,
 } from '@brook/core';
-import { loadAppConfig } from '@brook/core';
+import { loadAppConfig, resolveAppDataLocation } from '@brook/core';
 import type { AppConfig } from '@brook/contracts';
 import { agentAdapterCatalog } from './agent-adapters.js';
 
@@ -235,9 +235,16 @@ export async function runWorker(): Promise<void> {
   const instanceId = randomUUID();
   const coordinator = coordinatorUrl();
   const concurrency = workerConcurrency();
-  const appDataDir = path.resolve(
+  const launchDir = path.resolve(
     process.env.BROOK_APP_DATA ?? path.resolve(process.cwd(), 'app-data'),
   );
+  const location = await resolveAppDataLocation(launchDir, { applyPendingCopy: false });
+  if (location.pendingCopyFrom) {
+    throw new Error(
+      'Application data relocation is pending; start the coordinator to apply it before starting workers.',
+    );
+  }
+  const appDataDir = location.appDataDir;
   const config = await loadAppConfig(appDataDir);
   const runtimes = await createRuntimes(config);
   const runtimeIds = [...runtimes.ids()];

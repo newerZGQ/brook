@@ -4,6 +4,7 @@ import type {
   AgentApiKeySource,
   AgentSettings,
   AgentSettingsUpdate,
+  AppDataLocationInfo,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
@@ -247,10 +248,19 @@ export function SettingsPage() {
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [locationDraft, setLocationDraft] = useState<string | null>(null);
+  const [copyLocationData, setCopyLocationData] = useState(true);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationFeedback, setLocationFeedback] = useState<string | null>(null);
+  const location = system.data?.appDataLocation;
 
   useEffect(() => {
     if (!draft && settingsQuery.data) setDraft(settingsDraft(settingsQuery.data));
   }, [draft, settingsQuery.data]);
+
+  useEffect(() => {
+    if (location && locationDraft === null) setLocationDraft(location.configuredAppDataDir);
+  }, [location, locationDraft]);
 
   const save = useMutation({
     mutationFn: (update: AgentSettingsUpdate) =>
@@ -265,6 +275,25 @@ export function SettingsPage() {
     onError: (err) => {
       setFeedback(null);
       setLocalError(errorMessage(err));
+    },
+  });
+
+  const saveLocation = useMutation({
+    mutationFn: (input: { appDataDir: string; copy: boolean }) =>
+      api<AppDataLocationInfo>('/api/system/app-data', { method: 'PUT', body: input }),
+    onSuccess: (data) => {
+      setLocationDraft(data.configuredAppDataDir);
+      setLocationError(null);
+      setLocationFeedback(
+        data.restartRequired
+          ? `Saved. Restart Brook to use ${data.configuredAppDataDir}.`
+          : 'Application data directory saved.',
+      );
+      void queryClient.invalidateQueries({ queryKey: ['system'] });
+    },
+    onError: (err) => {
+      setLocationFeedback(null);
+      setLocationError(errorMessage(err));
     },
   });
 
@@ -318,7 +347,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, and environment variables."
+        subtitle="Provider credentials, endpoints, environment variables, and application data."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -464,6 +493,109 @@ export function SettingsPage() {
 
       <div className="card">
         <div className="card-head">
+          <div>
+            <h2>Application data</h2>
+            <span className="muted small">Storage directory for projects, libraries, and settings</span>
+          </div>
+          {location?.restartRequired && <span className="pill warn">Restart required</span>}
+        </div>
+        <ErrorBanner message={locationError} />
+        {locationFeedback && <InfoBanner>{locationFeedback}</InfoBanner>}
+        {location ? (
+          <>
+            {location.restartRequired && (
+              <InfoBanner>
+                Restart Brook to use <code>{location.configuredAppDataDir}</code>. Until then Brook
+                keeps using <code>{location.appDataDir}</code>.
+                {location.pendingCopyFrom
+                  ? ' The current data will be copied to the new directory at the next start.'
+                  : ''}
+              </InfoBanner>
+            )}
+            <dl className="kv">
+              <dt>Current directory</dt>
+              <dd>
+                <code>{location.appDataDir}</code>
+              </dd>
+              {location.launchDir !== location.appDataDir && (
+                <>
+                  <dt>Launch directory</dt>
+                  <dd>
+                    <code>{location.launchDir}</code>
+                  </dd>
+                </>
+              )}
+              <dt>Location file</dt>
+              <dd>
+                <code>{location.locationFile}</code>
+              </dd>
+            </dl>
+            <Field
+              label="App data directory"
+              hint="Absolute path, or a path relative to the launch directory. The directory takes effect after Brook restarts."
+            >
+              <input
+                value={locationDraft ?? location.configuredAppDataDir}
+                spellCheck={false}
+                onChange={(event) => {
+                  setLocationDraft(event.target.value);
+                  setLocationFeedback(null);
+                  setLocationError(null);
+                }}
+              />
+            </Field>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={copyLocationData}
+                onChange={(event) => {
+                  setCopyLocationData(event.target.checked);
+                  setLocationFeedback(null);
+                  setLocationError(null);
+                }}
+              />
+              Copy existing data when the target has no <code>config.yaml</code>
+            </label>
+            <p className="muted small">
+              If the target already contains a <code>config.yaml</code>, Brook switches to that
+              directory without copying. Otherwise the current data is copied once at the next
+              start, and the old directory is left in place as a backup.
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="button primary"
+                disabled={saveLocation.isPending || !(locationDraft ?? '').trim()}
+                onClick={() =>
+                  saveLocation.mutate({
+                    appDataDir: (locationDraft ?? location.configuredAppDataDir).trim(),
+                    copy: copyLocationData,
+                  })
+                }
+              >
+                {saveLocation.isPending ? 'Saving…' : 'Save directory'}
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={saveLocation.isPending}
+                onClick={() => {
+                  setLocationDraft(location.configuredAppDataDir);
+                  setLocationError(null);
+                  setLocationFeedback(null);
+                }}
+              >
+                Reset
+              </button>
+            </div>
+          </>
+        ) : system.isLoading ? (
+          <Loading label="Loading application data info…" />
+        ) : null}
+      </div>
+
+      <div className="card">
+        <div className="card-head">
           <h2>System</h2>
           <span className="muted small">Paths, runtimes, and build details</span>
         </div>
@@ -509,7 +641,8 @@ export function SettingsPage() {
             </dl>
           ) : null}
           <p className="muted small">
-            Server host/port and filesystem paths stay in deployment files.
+            Server host/port stay in deployment files. The application data directory is configured
+            above.
           </p>
         </details>
 

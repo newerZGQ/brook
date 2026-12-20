@@ -263,6 +263,25 @@ check_health() {
   ' "$url" >/dev/null 2>&1
 }
 
+active_app_data() {
+  local health
+  local url
+  health="$(health_url)"
+  url="${health%/api/health}/api/system"
+  node -e '
+    fetch(process.argv[1], { signal: AbortSignal.timeout(2000) })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (data && typeof data.appDataDir === "string" && data.appDataDir) {
+          console.log(data.appDataDir);
+          process.exit(0);
+        }
+        process.exit(1);
+      })
+      .catch(() => process.exit(1));
+  ' "$url" 2>/dev/null || true
+}
+
 wait_for_health() {
   local pid="$1"
   local url
@@ -342,7 +361,12 @@ start_process() {
   wait_for_health "$pid"
   echo "Brook is running locally (pid $pid)"
   print_urls
-  echo "  App data:  $APP_DATA"
+  local active_data
+  active_data="$(active_app_data)"
+  echo "  App data:  ${active_data:-$APP_DATA}"
+  if [[ -n "$active_data" && "$active_data" != "$APP_DATA" ]]; then
+    echo "  Launch dir: $APP_DATA"
+  fi
   echo "  Log file:  $LOG_FILE"
   echo "  Stop with: $0 stop"
 }
@@ -370,12 +394,24 @@ show_status() {
     fi
     echo "Brook local process: running (pid $pid, health: $health)"
     print_urls
-    echo "  App data: $app_data"
+    local active_data=""
+    if [[ "$healthy" == "1" ]]; then
+      active_data="$(active_app_data)"
+    fi
+    echo "  App data: ${active_data:-$app_data}"
+    if [[ -n "$active_data" && "$active_data" != "$app_data" ]]; then
+      echo "  Launch dir: $app_data"
+    fi
     echo "  Log file: $LOG_FILE"
   elif [[ "$healthy" == "1" ]]; then
     echo "Brook local process: running (health: healthy; pid is not visible in this shell namespace)"
     print_urls
-    echo "  App data: $app_data"
+    local active_data
+    active_data="$(active_app_data)"
+    echo "  App data: ${active_data:-$app_data}"
+    if [[ -n "$active_data" && "$active_data" != "$app_data" ]]; then
+      echo "  Launch dir: $app_data"
+    fi
     echo "  Log file: $LOG_FILE"
   else
     echo "Brook local process: not running"

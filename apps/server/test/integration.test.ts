@@ -3217,6 +3217,73 @@ describe('execution workers', () => {
   });
 });
 
+describe('application data location', () => {
+  it('exposes the active directory and stores a new location for the next start', async () => {
+    const { app, appDataDir } = await setup();
+    const before = await app.inject({ method: 'GET', url: '/api/system' });
+    expect(before.statusCode).toBe(200);
+    const beforeInfo = before.json().appDataLocation as {
+      launchDir: string;
+      appDataDir: string;
+      configuredAppDataDir: string;
+      pendingCopyFrom: string | null;
+      restartRequired: boolean;
+      locationFile: string;
+    };
+    expect(beforeInfo.launchDir).toBe(appDataDir);
+    expect(beforeInfo.appDataDir).toBe(appDataDir);
+    expect(beforeInfo.configuredAppDataDir).toBe(appDataDir);
+    expect(beforeInfo.restartRequired).toBe(false);
+    expect(beforeInfo.pendingCopyFrom).toBeNull();
+    expect(beforeInfo.locationFile).toBe(path.join(appDataDir, 'app-data-location.yaml'));
+
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'brook-target-'));
+    const target = path.join(parent, 'data');
+    try {
+      const saved = await app.inject({
+        method: 'PUT',
+        url: '/api/system/app-data',
+        payload: { appDataDir: target },
+      });
+      expect(saved.statusCode).toBe(200);
+      const info = saved.json() as typeof beforeInfo;
+      expect(info.appDataDir).toBe(appDataDir);
+      expect(info.configuredAppDataDir).toBe(target);
+      expect(info.restartRequired).toBe(true);
+      expect(info.pendingCopyFrom).toBe(appDataDir);
+
+      const after = await app.inject({ method: 'GET', url: '/api/system' });
+      expect(after.json().appDataLocation).toMatchObject({
+        appDataDir,
+        configuredAppDataDir: target,
+        restartRequired: true,
+        pendingCopyFrom: appDataDir,
+      });
+      const locator = await readFile(path.join(appDataDir, 'app-data-location.yaml'), 'utf8');
+      expect(locator).toContain(target);
+      expect(locator).toContain('copyFrom');
+
+      const invalid = await app.inject({
+        method: 'PUT',
+        url: '/api/system/app-data',
+        payload: { appDataDir: path.join(appDataDir, 'nested') },
+      });
+      expect(invalid.statusCode).toBe(400);
+
+      const reset = await app.inject({
+        method: 'PUT',
+        url: '/api/system/app-data',
+        payload: { appDataDir: appDataDir },
+      });
+      expect(reset.statusCode).toBe(200);
+      expect(reset.json().restartRequired).toBe(false);
+      expect(reset.json().pendingCopyFrom).toBeNull();
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 async function getProjectPath(service: ProductService, projectId: string): Promise<string> {
   const projects = await service.listProjects();
   const found = projects.find((p) => p.id === projectId);

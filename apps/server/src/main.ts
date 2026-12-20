@@ -1,6 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadAppConfig } from '@brook/core';
+import {
+  loadAppConfig,
+  readAppDataLocationState,
+  resolveAppDataLocation,
+} from '@brook/core';
 import { buildApp } from './app.js';
 import { createService } from './bootstrap.js';
 import { SseHub } from './sse.js';
@@ -21,7 +25,11 @@ async function main(): Promise<void> {
   if (role !== 'coordinator') {
     throw new Error(`BROOK_ROLE must be "coordinator" or "worker", received "${role}"`);
   }
-  const appDataDir = path.resolve(process.env.BROOK_APP_DATA ?? path.resolve(process.cwd(), 'app-data'));
+  const launchDir = path.resolve(
+    process.env.BROOK_APP_DATA ?? path.resolve(process.cwd(), 'app-data'),
+  );
+  const resolvedLocation = await resolveAppDataLocation(launchDir);
+  const appDataDir = resolvedLocation.appDataDir;
   const config = await loadAppConfig(appDataDir);
   const host = process.env.BROOK_HOST ?? config.server.host;
   const port = Number(process.env.BROOK_PORT ?? config.server.port);
@@ -39,7 +47,8 @@ async function main(): Promise<void> {
   });
   const here = path.dirname(fileURLToPath(import.meta.url));
   const webDist = process.env.BROOK_WEB_DIST ?? path.resolve(here, '../../web/dist');
-  const { app } = await buildApp({ service, hub, webDist, logger: false });
+  const appDataLocation = await readAppDataLocationState(launchDir, appDataDir);
+  const { app } = await buildApp({ service, hub, webDist, logger: false, appDataLocation });
   await app.listen({ host, port });
   service.startScheduling();
   const projectRoot = config.paths.projects ?? path.join(appDataDir, 'projects');
@@ -47,6 +56,7 @@ async function main(): Promise<void> {
   await watcher.start();
   console.log(`Brook is listening on http://${host}:${port}`);
   console.log(`App data: ${appDataDir}`);
+  if (launchDir !== appDataDir) console.log(`App data launch directory: ${launchDir}`);
   console.log(`Serving web UI: ${webDist}`);
 
   let closing = false;
