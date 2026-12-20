@@ -18,6 +18,7 @@ export * from './attempt-materials.js';
 export * from './attempt-registry.js';
 export * from './scheduler.js';
 export * from './worker-manager.js';
+export * from './worker-preset-library.js';
 export * from './project-actor.js';
 export * from './workspace-files.js';
 export * from './config.js';

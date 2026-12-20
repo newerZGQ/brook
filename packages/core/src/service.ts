@@ -62,6 +62,7 @@ import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
 import { AttemptRegistry } from './attempt-registry.js';
 import { AttemptScheduler } from './scheduler.js';
 import { WorkerManager } from './worker-manager.js';
+import { WorkerPresetLibrary } from './worker-preset-library.js';
 import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
@@ -166,6 +167,7 @@ export class ProductService {
   readonly workflows: WorkflowLibrary;
   readonly nodes: NodeLibrary;
   readonly blueprints: BlueprintLibrary;
+  readonly workerPresets: WorkerPresetLibrary;
   readonly attempts = new AttemptRegistry();
   readonly workers: WorkerManager;
   readonly scheduler: AttemptScheduler;
@@ -193,6 +195,9 @@ export class ProductService {
     this.blueprints = new BlueprintLibrary({
       dir: options.config.paths.blueprints ?? path.join(options.appDataDir, 'blueprints'),
     });
+    this.workerPresets = new WorkerPresetLibrary(
+      path.join(options.appDataDir, 'worker-presets.json'),
+    );
     // Script workers use an internal runtime; they are configured on nodes and
     // nodes, not as an entry in agentRuntimes.
     if (!this.options.runtimes.get(SCRIPT_RUNTIME_ID)) {
@@ -219,6 +224,7 @@ export class ProductService {
     await this.workflows.init();
     await this.nodes.init();
     await this.blueprints.init();
+    await this.workerPresets.init();
     await ensureDir(this.projectRoot);
     await ensureDir(path.join(this.appDataDir, 'locks'));
     await this.loadRegistry();
@@ -382,6 +388,21 @@ export class ProductService {
     return this.workers.list();
   }
 
+  async listWorkerPresets() {
+    return this.workerPresets.list();
+  }
+
+  async createWorkerPreset(input: unknown) {
+    const preset = await this.workerPresets.create(input);
+    this.options.emitSse({ type: 'worker.changed', at: new Date().toISOString() });
+    return preset;
+  }
+
+  async deleteWorkerPreset(name: string): Promise<void> {
+    await this.workerPresets.delete(name);
+    this.options.emitSse({ type: 'worker.changed', at: new Date().toISOString() });
+  }
+
   private async loadProjectActor(dir: string, expectedId: string): Promise<ProjectActor> {
     const existing = this.actors.get(expectedId);
     if (existing) return existing;
@@ -462,8 +483,12 @@ export class ProductService {
     return workflow;
   }
 
-  async duplicateWorkflow(id: string, newId?: string): Promise<WorkflowDefinition> {
-    const workflow = await this.workflows.duplicate(id, newId);
+  async duplicateWorkflow(
+    id: string,
+    newId?: string,
+    name?: string,
+  ): Promise<WorkflowDefinition> {
+    const workflow = await this.workflows.duplicate(id, newId, name);
     this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
     return workflow;
   }
@@ -517,8 +542,8 @@ export class ProductService {
     return blueprint;
   }
 
-  async duplicateBlueprint(id: string, newId?: string): Promise<Blueprint> {
-    const blueprint = await this.blueprints.duplicate(id, newId);
+  async duplicateBlueprint(id: string, newId?: string, name?: string): Promise<Blueprint> {
+    const blueprint = await this.blueprints.duplicate(id, newId, name);
     this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
     return blueprint;
   }
@@ -622,8 +647,8 @@ export class ProductService {
     return node;
   }
 
-  async duplicateNode(id: string, newId?: string): Promise<NodeDefinition> {
-    const node = await this.nodes.duplicate(id, newId);
+  async duplicateNode(id: string, newId?: string, name?: string): Promise<NodeDefinition> {
+    const node = await this.nodes.duplicate(id, newId, name);
     this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
     return node;
   }

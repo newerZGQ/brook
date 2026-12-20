@@ -207,6 +207,57 @@ describe('reusable nodes', () => {
     expect(duplicate.name).toBe('Technical Draft (copy)');
   });
 
+
+  it('generates ids from names, keeps ids immutable, and rejects duplicate names', async () => {
+    const library = await setupLibrary();
+    const created = await library.create({
+      schema: 'node/v1',
+      name: 'Technical Draft',
+      pass_method: 'owner_submit',
+      inputs: [],
+      outputs: [],
+    });
+    expect(created.id).toBe('technical-draft');
+    expect(created.revision).toBe(1);
+
+    await expect(
+      library.create({
+        schema: 'node/v1',
+        name: ' technical draft ',
+        pass_method: 'owner_submit',
+        inputs: [],
+        outputs: [],
+      }),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+
+    const unicode = await library.create({
+      schema: 'node/v1',
+      name: '技术方案',
+      pass_method: 'owner_submit',
+      inputs: [],
+      outputs: [],
+    });
+    expect(unicode.id).toMatch(/^node-[0-9a-f]{6}$/);
+
+    const renamed = await library.update(
+      created.id,
+      { ...created, name: 'Technical Draft Renamed' },
+      created.revision,
+    );
+    expect(renamed.id).toBe('technical-draft');
+    expect(renamed.name).toBe('Technical Draft Renamed');
+
+    await expect(
+      library.update(unicode.id, { ...unicode, name: 'Technical Draft Renamed' }, unicode.revision),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+
+    const copy = await library.duplicate(created.id);
+    expect(copy.id).toBe('technical-draft-renamed-copy');
+    expect(copy.name).toBe('Technical Draft Renamed (copy)');
+    const secondCopy = await library.duplicate(created.id);
+    expect(secondCopy.name).toBe('Technical Draft Renamed (copy 2)');
+  });
+
   it('deletes nodes and does not reinstall a deleted built-in node', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-nodes-'));
     dirs.push(dir);

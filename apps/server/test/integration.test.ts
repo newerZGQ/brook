@@ -2761,6 +2761,60 @@ describe('execution workers', () => {
     );
   });
 
+  it('creates and removes worker presets that workflows can select', async () => {
+    const { app } = await setup();
+    const initial = await app.inject({ method: 'GET', url: '/api/worker-presets' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json().presets).toEqual([]);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/worker-presets',
+      payload: { name: 'android' },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json()).toEqual({ name: 'android' });
+
+    const duplicate = await app.inject({
+      method: 'POST',
+      url: '/api/worker-presets',
+      payload: { name: 'android' },
+    });
+    expect(duplicate.statusCode).toBe(400);
+    const reserved = await app.inject({
+      method: 'POST',
+      url: '/api/worker-presets',
+      payload: { name: 'local' },
+    });
+    expect(reserved.statusCode).toBe(400);
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/worker-presets',
+      payload: { name: 'Android Dev' },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const listed = await app.inject({ method: 'GET', url: '/api/worker-presets' });
+    expect(listed.json().presets).toEqual([{ name: 'android' }]);
+    const workers = await app.inject({ method: 'GET', url: '/api/workers' });
+    expect(workers.json().presets).toEqual([{ name: 'android' }]);
+
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: '/api/worker-presets/android',
+      payload: {},
+    });
+    expect(removed.statusCode).toBe(200);
+    const missing = await app.inject({
+      method: 'DELETE',
+      url: '/api/worker-presets/android',
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(404);
+    const after = await app.inject({ method: 'GET', url: '/api/worker-presets' });
+    expect(after.json().presets).toEqual([]);
+  });
+
   it('cancels a node that is waiting for an absent worker without creating an attempt', async () => {
     const { app, service } = await setup();
     const workflowRes = await app.inject({

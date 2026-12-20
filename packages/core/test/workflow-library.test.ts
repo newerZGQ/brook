@@ -54,4 +54,23 @@ describe('workflow library', () => {
     const reloaded = await restarted.get('requirements-development');
     expect(reloaded.initial_inputs).toEqual([]);
   });
+
+  it('generates workflow ids and enforces unique workflow names', async () => {
+    const { library } = await setupLibrary();
+    const base = {
+      schema: 'workflow-definition/v1',
+      name: 'Delivery Flow',
+      nodes: [
+        { id: 'step-1', title: 'Step 1', pass_method: 'owner_submit', inputs: [], outputs: [] },
+      ],
+    };
+    const created = await library.create(base);
+    expect(created.id).toBe('delivery-flow');
+    await expect(library.create({ ...base, name: 'delivery flow' })).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+    const copy = await library.duplicate(created.id);
+    expect(copy.id).toBe('delivery-flow-copy');
+    expect(copy.name).toBe('Delivery Flow (copy)');
+  });
 });

@@ -25,7 +25,13 @@ import type {
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
-import { useNodes, useRuntimes, useWorkflow, useWorkers } from '../hooks';
+import {
+  useNodes,
+  useRuntimes,
+  useWorkflow,
+  useWorkerPresets,
+  useWorkers,
+} from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
 import { ProjectFilePicker, type PickedProjectFile } from '../ProjectFilePicker';
 import { WorkerEditor } from '../worker-editor';
@@ -158,6 +164,7 @@ export function WorkflowEditorPage() {
   const runtimes = useRuntimes();
   const nodesQuery = useNodes();
   const workersQuery = useWorkers();
+  const workerPresetsQuery = useWorkerPresets();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState<WorkflowDefinition | null>(null);
@@ -269,7 +276,25 @@ export function WorkflowEditorPage() {
     }));
   };
   const workerList = workersQuery.data ?? [];
-  const workerNames = [...new Set(workerList.map((worker) => worker.name))];
+  const workerPresetNames = (workerPresetsQuery.data ?? []).map((preset) => preset.name);
+  const workerTargets = [
+    'local',
+    ...new Set([
+      ...workerPresetNames,
+      ...workerList.map((worker) => worker.name),
+    ]),
+  ]
+    .filter((name) => name !== 'local')
+    .sort((a, b) => a.localeCompare(b));
+  const availableWorkerTargets = ['local', ...workerTargets];
+  const workflowWorkerOptions =
+    draft?.worker && !availableWorkerTargets.includes(draft.worker)
+      ? [...availableWorkerTargets, draft.worker]
+      : availableWorkerTargets;
+  const nodeWorkerOptions =
+    selectedNode?.worker && !availableWorkerTargets.includes(selectedNode.worker)
+      ? [...availableWorkerTargets, selectedNode.worker]
+      : availableWorkerTargets;
 
   const updateNode = (nodeId: string, patch: Partial<WorkflowNode>) => {
     updateDraft((prev) => ({
@@ -932,25 +957,26 @@ export function WorkflowEditorPage() {
                 </div>
                 <Field
                   label="Execution worker"
-                  hint="Automated nodes run on this execution worker unless they override it. Leave empty for local."
+                  hint="Automated nodes run on this execution worker unless they override it. Add worker presets on the Workers page to extend these options."
                 >
-                  <input
-                    list="workflow-worker-options"
-                    value={draft.worker ?? ''}
-                    placeholder="local"
+                  <select
+                    value={draft.worker ?? 'local'}
                     onChange={(event) =>
                       updateDraft((prev) => ({
                         ...prev,
-                        worker: event.target.value.trim() || undefined,
+                        worker:
+                          event.target.value === 'local'
+                            ? undefined
+                            : event.target.value,
                       }))
                     }
-                  />
-                  <datalist id="workflow-worker-options">
-                    <option value="local" />
-                    {workerNames.map((name) => (
-                      <option key={name} value={name} />
+                  >
+                    {workflowWorkerOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name === 'local' ? 'Local (coordinator)' : name}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                 </Field>
               </section>
             </div>
@@ -1327,24 +1353,25 @@ export function WorkflowEditorPage() {
               {(selectedNode.ai || selectedNode.script) && (
                 <Field
                   label="Execution worker"
-                  hint={`Leave empty to use the workflow default (${draft.worker ?? 'local'}).`}
+                  hint={`Choose the workflow default (${draft.worker ?? 'local'}) or a predefined worker.`}
                 >
-                  <input
-                    list="workflow-node-worker-options"
+                  <select
                     value={selectedNode.worker ?? ''}
-                    placeholder={draft.worker ?? 'local'}
                     onChange={(event) =>
                       updateNode(selectedNode.id, {
-                        worker: event.target.value.trim() || undefined,
+                        worker: event.target.value || undefined,
                       })
                     }
-                  />
-                  <datalist id="workflow-node-worker-options">
-                    <option value="local" />
-                    {workerNames.map((name) => (
-                      <option key={name} value={name} />
+                  >
+                    <option value="">
+                      Use workflow default ({draft.worker ?? 'local'})
+                    </option>
+                    {nodeWorkerOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name === 'local' ? 'Local (coordinator)' : name}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                 </Field>
               )}
               {selectedNode.pass_method === 'review' && (

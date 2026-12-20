@@ -107,11 +107,11 @@ test('workflow editor validates and saves a duplicated workflow', async ({ page 
   await expect(page.getByRole('heading', { name: 'Workflow Library', level: 1 })).toBeVisible();
   const entry = page.locator('.card').filter({ hasText: 'Requirements Development' });
   await entry.getByRole('button', { name: 'Duplicate' }).click();
-  await page.getByLabel('New workflow id').fill('e2e-workflow');
+  await page.getByLabel('Name', { exact: true }).fill('E2E Workflow');
   await page.getByRole('button', { name: 'Duplicate workflow' }).click();
   await expect(page).toHaveURL(/\/workflows\/e2e-workflow$/);
   await expect(
-    page.getByRole('heading', { name: /Requirements Development \(copy\)/ }),
+    page.getByRole('heading', { name: /E2E Workflow/ }),
   ).toBeVisible();
 
   await page.getByRole('button', { name: '+ Add node' }).click();

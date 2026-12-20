@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { NodeDefinition } from '@brook/contracts';
+import { nextCopyName, type NodeDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useNodes } from '../hooks';
 import {
@@ -14,10 +14,9 @@ import {
 } from '../components';
 import type { NodeSummary } from '../types';
 
-function starterNode(id: string, name: string): NodeDefinition {
+function starterNode(name: string): Omit<NodeDefinition, 'id'> {
   return {
     schema: 'node/v1',
-    id,
     name,
     revision: 1,
     description: '',
@@ -39,9 +38,8 @@ export function NodesPage() {
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [showDuplicate, setShowDuplicate] = useState<NodeSummary | null>(null);
-  const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
-  const [duplicateId, setDuplicateId] = useState('');
+  const [duplicateName, setDuplicateName] = useState('');
   const [showDelete, setShowDelete] = useState<NodeSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,7 +47,7 @@ export function NodesPage() {
     mutationFn: () =>
       api<NodeDefinition>('/api/nodes', {
         method: 'POST',
-        body: { node: starterNode(newId.trim(), newName.trim()) },
+        body: { node: starterNode(newName.trim()) },
       }),
     onSuccess: (node) => {
       void queryClient.invalidateQueries({ queryKey: ['nodes'] });
@@ -63,7 +61,7 @@ export function NodesPage() {
     mutationFn: () =>
       api<NodeDefinition>(`/api/nodes/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
-        body: { newId: duplicateId.trim() },
+        body: { name: duplicateName.trim() },
       }),
     onSuccess: (node) => {
       void queryClient.invalidateQueries({ queryKey: ['nodes'] });
@@ -98,7 +96,6 @@ export function NodesPage() {
             className="button primary"
             onClick={() => {
               setError(null);
-              setNewId('');
               setNewName('');
               setShowCreate(true);
             }}
@@ -151,7 +148,12 @@ export function NodesPage() {
                   className="button ghost"
                   onClick={() => {
                     setError(null);
-                    setDuplicateId(`${node.id}-copy`);
+                    setDuplicateName(
+                      nextCopyName(
+                        node.name,
+                        (nodes.data ?? []).map((item) => item.name),
+                      ),
+                    );
                     setShowDuplicate(node);
                   }}
                 >
@@ -185,7 +187,7 @@ export function NodesPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!newId.trim() || !newName.trim() || create.isPending}
+                disabled={!newName.trim() || create.isPending}
                 onClick={() => create.mutate()}
               >
                 {create.isPending ? 'Creating…' : 'Create node'}
@@ -194,11 +196,8 @@ export function NodesPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Node id" hint="Lowercase letters, digits, and hyphens.">
-            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="ai-draft" autoFocus />
-          </Field>
-          <Field label="Name">
-            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" />
+          <Field label="Name" hint="Names must be unique in the node library.">
+            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" autoFocus />
           </Field>
           <p className="muted small">Starts as an owner-submit node.</p>
         </Modal>
@@ -216,7 +215,7 @@ export function NodesPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!duplicateId.trim() || duplicate.isPending}
+                disabled={!duplicateName.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
                 {duplicate.isPending ? 'Duplicating…' : 'Duplicate node'}
@@ -225,10 +224,14 @@ export function NodesPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="New node id">
-            <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
+          <Field label="Name" hint="Names must be unique in the node library.">
+            <input
+              value={duplicateName}
+              onChange={(event) => setDuplicateName(event.target.value)}
+              autoFocus
+            />
           </Field>
-          <p className="muted small">Creates an independent copy.</p>
+          <p className="muted small">Creates an independent copy with a generated id.</p>
         </Modal>
       )}
 

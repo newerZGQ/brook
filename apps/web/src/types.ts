@@ -15,6 +15,7 @@ import type {
   ProjectWorkflow,
   WorkflowDefinition,
   WorkerInfo,
+  WorkerPreset,
 } from '@brook/contracts';
 
 export interface ProjectResponse {
@@ -180,4 +181,4 @@ export interface FileReadResult {
   mtime?: string;
 }
 
-export type { NodeSummary, WorkerInfo };
+export type { NodeSummary, WorkerInfo, WorkerPreset };

@@ -6,6 +6,14 @@ import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
 import { validateWorkflowDefinition } from './workflow.js';
 import { REQUIREMENTS_DEVELOPMENT_WORKFLOW } from './builtin-workflow.js';
+import {
+  assertUniqueName,
+  generateLibraryId,
+  matchesLibraryIdPattern,
+  nextCopyName,
+  trimNameInput,
+  withGeneratedId,
+} from './library-ids.js';
 
 const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -35,6 +43,10 @@ export class WorkflowLibrary {
 
   private fileFor(id: string): string {
     return path.join(this.dir, `${id}.yaml`);
+  }
+
+  private async exists(id: string): Promise<boolean> {
+    return fs.access(this.fileFor(id)).then(() => true).catch(() => false);
   }
 
   private deletedBuiltinsFile(): string {
@@ -185,9 +197,15 @@ export class WorkflowLibrary {
   }
 
   async create(input: unknown): Promise<WorkflowDefinition> {
-    const workflow = this.validateForWrite(input);
-    const existing = await fs.access(this.fileFor(workflow.id)).then(() => true).catch(() => false);
-    if (existing) throw badRequest(`workflow already exists: ${workflow.id}`);
+    const prepared = await withGeneratedId(input, {
+      prefix: 'workflow',
+      exists: (id) => this.exists(id),
+    });
+    const workflow = this.validateForWrite(prepared);
+    assertUniqueName('workflow', workflow.name, await this.list(), workflow.id);
+    if (await this.exists(workflow.id)) {
+      throw badRequest(`workflow already exists: ${workflow.id}`);
+    }
     await atomicWrite(this.fileFor(workflow.id), toYaml(workflow));
     return workflow;
   }
@@ -200,30 +218,42 @@ export class WorkflowLibrary {
         actual: current.revision,
       });
     }
-    const incoming = input as Partial<WorkflowDefinition>;
+    const incoming = trimNameInput(input) as Partial<WorkflowDefinition>;
     const workflow = this.validateForWrite({
       ...incoming,
       id,
       revision: current.revision + 1,
     });
+    assertUniqueName('workflow', workflow.name, await this.list(), id);
     await atomicWrite(this.fileFor(id), toYaml(workflow));
     return workflow;
   }
 
-  async duplicate(id: string, newId?: string): Promise<WorkflowDefinition> {
+  async duplicate(id: string, newId?: string, name?: string): Promise<WorkflowDefinition> {
     const source = await this.get(id);
-    const targetId = newId ?? `${id}-copy`;
-    if (!WORKFLOW_ID_PATTERN.test(targetId)) {
+    const existing = await this.list();
+    const targetName =
+      typeof name === 'string' && name.trim()
+        ? name.trim()
+        : nextCopyName(source.name, existing.map((item) => item.name));
+    const targetId =
+      (typeof newId === 'string' ? newId.trim() : '') ||
+      (await generateLibraryId({
+        prefix: 'workflow',
+        name: targetName,
+        exists: (candidate) => this.exists(candidate),
+      }));
+    if (!matchesLibraryIdPattern(targetId)) {
       throw badRequest('workflow id must match ^[a-z0-9][a-z0-9-]*$');
     }
+    if (await this.exists(targetId)) throw badRequest(`workflow already exists: ${targetId}`);
+    assertUniqueName('workflow', targetName, existing, targetId);
     const workflow = this.validateForWrite({
       ...source,
       id: targetId,
-      name: targetId === id ? source.name : `${source.name} (copy)`,
+      name: targetName,
       revision: 1,
     });
-    const exists = await fs.access(this.fileFor(targetId)).then(() => true).catch(() => false);
-    if (exists) throw badRequest(`workflow already exists: ${targetId}`);
     await atomicWrite(this.fileFor(targetId), toYaml(workflow));
     return workflow;
   }

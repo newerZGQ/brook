@@ -4,6 +4,14 @@ import YAML from 'yaml';
 import { blueprintSchema, type Blueprint } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { badRequest, notFound } from './errors.js';
+import {
+  assertUniqueName,
+  generateLibraryId,
+  matchesLibraryIdPattern,
+  nextCopyName,
+  trimNameInput,
+  withGeneratedId,
+} from './library-ids.js';
 
 const BLUEPRINT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -20,6 +28,10 @@ export class BlueprintLibrary {
 
   private fileFor(id: string): string {
     return path.join(this.dir, `${id}.yaml`);
+  }
+
+  private async exists(id: string): Promise<boolean> {
+    return fs.access(this.fileFor(id)).then(() => true).catch(() => false);
   }
 
   async init(): Promise<void> {
@@ -69,40 +81,54 @@ export class BlueprintLibrary {
   }
 
   async create(input: unknown): Promise<Blueprint> {
-    const blueprint = this.validateForWrite(input);
-    const exists = await fs
-      .access(this.fileFor(blueprint.id))
-      .then(() => true)
-      .catch(() => false);
-    if (exists) throw badRequest(`blueprint already exists: ${blueprint.id}`);
+    const prepared = await withGeneratedId(input, {
+      prefix: 'blueprint',
+      exists: (id) => this.exists(id),
+    });
+    const blueprint = this.validateForWrite(prepared);
+    assertUniqueName('blueprint', blueprint.name, await this.list(), blueprint.id);
+    if (await this.exists(blueprint.id)) {
+      throw badRequest(`blueprint already exists: ${blueprint.id}`);
+    }
     await atomicWrite(this.fileFor(blueprint.id), toYaml(blueprint));
     return blueprint;
   }
 
   async update(id: string, input: unknown): Promise<Blueprint> {
     await this.get(id);
-    const incoming = input as Partial<Blueprint>;
+    const incoming = trimNameInput(input) as Partial<Blueprint>;
     const blueprint = this.validateForWrite({ ...incoming, id });
+    assertUniqueName('blueprint', blueprint.name, await this.list(), id);
     await atomicWrite(this.fileFor(id), toYaml(blueprint));
     return blueprint;
   }
 
-  async duplicate(id: string, newId?: string): Promise<Blueprint> {
+  async duplicate(id: string, newId?: string, name?: string): Promise<Blueprint> {
     const source = await this.get(id);
-    const targetId = newId ?? `${id}-copy`;
-    if (!BLUEPRINT_ID_PATTERN.test(targetId)) {
+    const existing = await this.list();
+    const targetName =
+      typeof name === 'string' && name.trim()
+        ? name.trim()
+        : nextCopyName(source.name, existing.map((item) => item.name));
+    const targetId =
+      (typeof newId === 'string' ? newId.trim() : '') ||
+      (await generateLibraryId({
+        prefix: 'blueprint',
+        name: targetName,
+        exists: (candidate) => this.exists(candidate),
+      }));
+    if (!matchesLibraryIdPattern(targetId)) {
       throw badRequest('blueprint id must match ^[a-z0-9][a-z0-9-]*$');
     }
+    if (await this.exists(targetId)) {
+      throw badRequest(`blueprint already exists: ${targetId}`);
+    }
+    assertUniqueName('blueprint', targetName, existing, targetId);
     const blueprint = this.validateForWrite({
       ...source,
       id: targetId,
-      name: targetId === id ? source.name : `${source.name} (copy)`,
+      name: targetName,
     });
-    const exists = await fs
-      .access(this.fileFor(targetId))
-      .then(() => true)
-      .catch(() => false);
-    if (exists) throw badRequest(`blueprint already exists: ${targetId}`);
     await atomicWrite(this.fileFor(targetId), toYaml(blueprint));
     return blueprint;
   }

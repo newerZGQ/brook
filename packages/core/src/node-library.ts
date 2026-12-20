@@ -10,6 +10,14 @@ import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
 import { nodeToSummary, validateNode } from './node-definition.js';
 import { BUILTIN_NODES } from './builtin-nodes.js';
+import {
+  assertUniqueName,
+  generateLibraryId,
+  matchesLibraryIdPattern,
+  nextCopyName,
+  trimNameInput,
+  withGeneratedId,
+} from './library-ids.js';
 
 const NODE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -29,6 +37,10 @@ export class NodeLibrary {
 
   private fileFor(id: string): string {
     return path.join(this.dir, `${id}.yaml`);
+  }
+
+  private async exists(id: string): Promise<boolean> {
+    return fs.access(this.fileFor(id)).then(() => true).catch(() => false);
   }
 
   private deletedBuiltinsFile(): string {
@@ -152,12 +164,13 @@ export class NodeLibrary {
   }
 
   async create(input: unknown): Promise<NodeDefinition> {
-    const node = this.validateForWrite(input);
-    const existing = await fs
-      .access(this.fileFor(node.id))
-      .then(() => true)
-      .catch(() => false);
-    if (existing) throw badRequest(`node already exists: ${node.id}`);
+    const prepared = await withGeneratedId(input, {
+      prefix: 'node',
+      exists: (id) => this.exists(id),
+    });
+    const node = this.validateForWrite(prepared);
+    assertUniqueName('node', node.name, await this.list(), node.id);
+    if (await this.exists(node.id)) throw badRequest(`node already exists: ${node.id}`);
     await atomicWrite(this.fileFor(node.id), toYaml(node));
     return node;
   }
@@ -170,33 +183,42 @@ export class NodeLibrary {
         actual: current.revision,
       });
     }
-    const incoming = input as Partial<NodeDefinition>;
+    const incoming = trimNameInput(input) as Partial<NodeDefinition>;
     const node = this.validateForWrite({
       ...incoming,
       id,
       revision: current.revision + 1,
     });
+    assertUniqueName('node', node.name, await this.list(), id);
     await atomicWrite(this.fileFor(id), toYaml(node));
     return node;
   }
 
-  async duplicate(id: string, newId?: string): Promise<NodeDefinition> {
+  async duplicate(id: string, newId?: string, name?: string): Promise<NodeDefinition> {
     const source = await this.get(id);
-    const targetId = newId ?? `${id}-copy`;
-    if (!NODE_ID_PATTERN.test(targetId)) {
+    const existing = await this.list();
+    const targetName =
+      typeof name === 'string' && name.trim()
+        ? name.trim()
+        : nextCopyName(source.name, existing.map((item) => item.name));
+    const targetId =
+      (typeof newId === 'string' ? newId.trim() : '') ||
+      (await generateLibraryId({
+        prefix: 'node',
+        name: targetName,
+        exists: (candidate) => this.exists(candidate),
+      }));
+    if (!matchesLibraryIdPattern(targetId)) {
       throw badRequest('node id must match ^[a-z0-9][a-z0-9-]*$');
     }
+    if (await this.exists(targetId)) throw badRequest(`node already exists: ${targetId}`);
+    assertUniqueName('node', targetName, existing, targetId);
     const node = this.validateForWrite({
       ...source,
       id: targetId,
-      name: targetId === id ? source.name : `${source.name} (copy)`,
+      name: targetName,
       revision: 1,
     });
-    const exists = await fs
-      .access(this.fileFor(targetId))
-      .then(() => true)
-      .catch(() => false);
-    if (exists) throw badRequest(`node already exists: ${targetId}`);
     await atomicWrite(this.fileFor(targetId), toYaml(node));
     return node;
   }

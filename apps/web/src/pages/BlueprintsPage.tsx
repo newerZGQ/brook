@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { Blueprint, WorkflowDefinition } from '@brook/contracts';
+import { nextCopyName, type Blueprint, type WorkflowDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useBlueprints, useWorkflows } from '../hooks';
 import {
@@ -15,13 +15,11 @@ import {
 import type { BlueprintSummary } from '../types';
 
 function starterBlueprint(
-  id: string,
   name: string,
   workflow: WorkflowDefinition,
-): Blueprint {
+): Omit<Blueprint, 'id'> {
   return {
     schema: 'blueprint/v1',
-    id,
     name,
     description: '',
     segments: [
@@ -44,10 +42,9 @@ export function BlueprintsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [showDuplicate, setShowDuplicate] = useState<BlueprintSummary | null>(null);
   const [showDelete, setShowDelete] = useState<BlueprintSummary | null>(null);
-  const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [initialWorkflowId, setInitialWorkflowId] = useState('');
-  const [duplicateId, setDuplicateId] = useState('');
+  const [duplicateName, setDuplicateName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const workflowList = workflows.data ?? [];
 
@@ -58,7 +55,7 @@ export function BlueprintsPage() {
       );
       return api<Blueprint>('/api/blueprints', {
         method: 'POST',
-        body: { blueprint: starterBlueprint(newId.trim(), newName.trim(), workflow) },
+        body: { blueprint: starterBlueprint(newName.trim(), workflow) },
       });
     },
     onSuccess: (blueprint) => {
@@ -73,7 +70,7 @@ export function BlueprintsPage() {
     mutationFn: () =>
       api<Blueprint>(`/api/blueprints/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
-        body: { newId: duplicateId.trim() },
+        body: { name: duplicateName.trim() },
       }),
     onSuccess: (blueprint) => {
       void queryClient.invalidateQueries({ queryKey: ['blueprints'] });
@@ -107,7 +104,6 @@ export function BlueprintsPage() {
             className="button primary"
             onClick={() => {
               setError(null);
-              setNewId('');
               setNewName('');
               setInitialWorkflowId(workflowList[0]?.id ?? '');
               setShowCreate(true);
@@ -163,7 +159,12 @@ export function BlueprintsPage() {
                   className="button ghost"
                   onClick={() => {
                     setError(null);
-                    setDuplicateId(`${blueprint.id}-copy`);
+                    setDuplicateName(
+                      nextCopyName(
+                        blueprint.name,
+                        (blueprints.data ?? []).map((item) => item.name),
+                      ),
+                    );
                     setShowDuplicate(blueprint);
                   }}
                 >
@@ -198,7 +199,6 @@ export function BlueprintsPage() {
                 type="button"
                 className="button primary"
                 disabled={
-                  !newId.trim() ||
                   !newName.trim() ||
                   !initialWorkflowId ||
                   create.isPending
@@ -211,19 +211,12 @@ export function BlueprintsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Blueprint id" hint="Lowercase letters, digits, and hyphens.">
-            <input
-              value={newId}
-              onChange={(event) => setNewId(event.target.value)}
-              placeholder="delivery-blueprint"
-              autoFocus
-            />
-          </Field>
-          <Field label="Name">
+          <Field label="Name" hint="Names must be unique in the blueprint library.">
             <input
               value={newName}
               onChange={(event) => setNewName(event.target.value)}
               placeholder="Delivery Blueprint"
+              autoFocus
             />
           </Field>
           <Field label="Starting workflow" hint="A snapshot of its current revision is copied into the blueprint.">
@@ -253,7 +246,7 @@ export function BlueprintsPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!duplicateId.trim() || duplicate.isPending}
+                disabled={!duplicateName.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
                 {duplicate.isPending ? 'Duplicating…' : 'Duplicate blueprint'}
@@ -262,13 +255,14 @@ export function BlueprintsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="New blueprint id">
+          <Field label="Name" hint="Names must be unique in the blueprint library.">
             <input
-              value={duplicateId}
-              onChange={(event) => setDuplicateId(event.target.value)}
+              value={duplicateName}
+              onChange={(event) => setDuplicateName(event.target.value)}
               autoFocus
             />
           </Field>
+          <p className="muted small">Creates an independent copy with a generated id.</p>
         </Modal>
       )}
 

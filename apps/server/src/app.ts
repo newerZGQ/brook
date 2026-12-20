@@ -190,8 +190,12 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.post('/api/nodes/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
-    const body = (req.body ?? {}) as { newId?: string };
-    return service.duplicateNode(id, typeof body.newId === 'string' ? body.newId : undefined);
+    const body = (req.body ?? {}) as { newId?: string; name?: string };
+    return service.duplicateNode(
+      id,
+      typeof body.newId === 'string' ? body.newId : undefined,
+      typeof body.name === 'string' ? body.name : undefined,
+    );
   });
 
   app.delete('/api/nodes/:id', async (req) => {
@@ -230,8 +234,12 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.post('/api/workflows/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
-    const body = (req.body ?? {}) as { newId?: string };
-    return service.duplicateWorkflow(id, typeof body.newId === 'string' ? body.newId : undefined);
+    const body = (req.body ?? {}) as { newId?: string; name?: string };
+    return service.duplicateWorkflow(
+      id,
+      typeof body.newId === 'string' ? body.newId : undefined,
+      typeof body.name === 'string' ? body.name : undefined,
+    );
   });
 
   app.delete('/api/workflows/:id', async (req) => {
@@ -272,8 +280,12 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.post('/api/blueprints/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
-    const body = (req.body ?? {}) as { newId?: string };
-    return service.duplicateBlueprint(id, typeof body.newId === 'string' ? body.newId : undefined);
+    const body = (req.body ?? {}) as { newId?: string; name?: string };
+    return service.duplicateBlueprint(
+      id,
+      typeof body.newId === 'string' ? body.newId : undefined,
+      typeof body.name === 'string' ? body.name : undefined,
+    );
   });
 
   app.delete('/api/blueprints/:id', async (req) => {
@@ -296,7 +308,39 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.get('/api/agent-runtimes', async () => ({ runtimes: await service.runtimeInfos() }));
   app.get('/api/agent-profiles', async () => ({ profiles: service.profileInfos() }));
-  app.get('/api/workers', async () => ({ workers: service.workers.list() }));
+  const listWorkerPresets = async () => ({
+    presets: await service.listWorkerPresets(),
+  });
+  const createWorkerPreset = async (req: FastifyRequest) => {
+    const body = (req.body ?? {}) as {
+      name?: unknown;
+      preset?: { name?: unknown };
+      worker?: { name?: unknown };
+    };
+    const input =
+      body && typeof body === 'object' && 'preset' in body && body.preset !== undefined
+        ? body.preset
+        : body && typeof body === 'object' && 'worker' in body && body.worker !== undefined
+          ? body.worker
+          : body;
+    return service.createWorkerPreset(input);
+  };
+  const deleteWorkerPreset = async (req: FastifyRequest) => {
+    const { name } = req.params as { name: string };
+    await service.deleteWorkerPreset(name);
+    return { ok: true };
+  };
+  app.get('/api/workers', async () => ({
+    workers: service.workers.list(),
+    presets: await service.listWorkerPresets(),
+  }));
+  app.get('/api/worker-presets', listWorkerPresets);
+  app.get('/api/workers/presets', listWorkerPresets);
+  app.post('/api/worker-presets', createWorkerPreset);
+  app.post('/api/workers/presets', createWorkerPreset);
+  app.post('/api/workers', createWorkerPreset);
+  app.delete('/api/worker-presets/:name', deleteWorkerPreset);
+  app.delete('/api/workers/presets/:name', deleteWorkerPreset);
   app.get('/api/agent-settings', async () => buildAgentSettings(service));
   app.put('/api/agent-settings', async (req) => {
     const body = agentSettingsUpdateSchema.parse(req.body ?? {});

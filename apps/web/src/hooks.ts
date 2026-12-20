@@ -18,6 +18,7 @@ import type {
   NodeSummary,
   BlueprintSummary,
   WorkerInfo,
+  WorkerPreset,
   ProjectResponse,
   ProjectSummary,
   RuntimeInfo,
@@ -141,6 +142,14 @@ export function useWorkers() {
   return useQuery({
     queryKey: ['workers'],
     queryFn: async () => (await api<{ workers: WorkerInfo[] }>('/api/workers')).workers,
+  });
+}
+
+export function useWorkerPresets() {
+  return useQuery({
+    queryKey: ['worker-presets'],
+    queryFn: async () =>
+      (await api<{ presets: WorkerPreset[] }>('/api/worker-presets')).presets,
   });
 }
 

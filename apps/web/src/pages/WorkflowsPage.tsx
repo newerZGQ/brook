@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { WorkflowDefinition } from '@brook/contracts';
+import { nextCopyName, type WorkflowDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useWorkflows } from '../hooks';
 import {
@@ -14,10 +14,9 @@ import {
 } from '../components';
 import type { WorkflowSummary } from '../types';
 
-function starterWorkflow(id: string, name: string): WorkflowDefinition {
+function starterWorkflow(name: string): Omit<WorkflowDefinition, 'id'> {
   return {
     schema: 'workflow-definition/v1',
-    id,
     name,
     revision: 1,
     description: '',
@@ -52,9 +51,8 @@ export function WorkflowsPage() {
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [showDuplicate, setShowDuplicate] = useState<WorkflowSummary | null>(null);
-  const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
-  const [duplicateId, setDuplicateId] = useState('');
+  const [duplicateName, setDuplicateName] = useState('');
   const [showDelete, setShowDelete] = useState<WorkflowSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +60,7 @@ export function WorkflowsPage() {
     mutationFn: () =>
       api<WorkflowDefinition>('/api/workflows', {
         method: 'POST',
-        body: { workflow: starterWorkflow(newId.trim(), newName.trim()) },
+        body: { workflow: starterWorkflow(newName.trim()) },
       }),
     onSuccess: (workflow) => {
       void queryClient.invalidateQueries({ queryKey: ['workflows'] });
@@ -76,7 +74,7 @@ export function WorkflowsPage() {
     mutationFn: () =>
       api<WorkflowDefinition>(`/api/workflows/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
-        body: { newId: duplicateId.trim() },
+        body: { name: duplicateName.trim() },
       }),
     onSuccess: (workflow) => {
       void queryClient.invalidateQueries({ queryKey: ['workflows'] });
@@ -111,7 +109,6 @@ export function WorkflowsPage() {
             className="button primary"
             onClick={() => {
               setError(null);
-              setNewId('');
               setNewName('');
               setShowCreate(true);
             }}
@@ -160,7 +157,12 @@ export function WorkflowsPage() {
                   className="button ghost"
                   onClick={() => {
                     setError(null);
-                    setDuplicateId(`${workflow.id}-copy`);
+                    setDuplicateName(
+                      nextCopyName(
+                        workflow.name,
+                        (workflows.data ?? []).map((item) => item.name),
+                      ),
+                    );
                     setShowDuplicate(workflow);
                   }}
                 >
@@ -194,7 +196,7 @@ export function WorkflowsPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!newId.trim() || !newName.trim() || create.isPending}
+                disabled={!newName.trim() || create.isPending}
                 onClick={() => create.mutate()}
               >
                 {create.isPending ? 'Creating…' : 'Create workflow'}
@@ -203,11 +205,8 @@ export function WorkflowsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Workflow id" hint="Lowercase letters, digits, and hyphens.">
-            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="my-workflow" autoFocus />
-          </Field>
-          <Field label="Name">
-            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
+          <Field label="Name" hint="Names must be unique in the workflow library.">
+            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" autoFocus />
           </Field>
           <p className="muted small">Starts with one owner-submit node and one initial input.</p>
         </Modal>
@@ -225,7 +224,7 @@ export function WorkflowsPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!duplicateId.trim() || duplicate.isPending}
+                disabled={!duplicateName.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
                 {duplicate.isPending ? 'Duplicating…' : 'Duplicate workflow'}
@@ -234,10 +233,14 @@ export function WorkflowsPage() {
           }
         >
           <ErrorBanner message={error} />
-          <Field label="New workflow id">
-            <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
+          <Field label="Name" hint="Names must be unique in the workflow library.">
+            <input
+              value={duplicateName}
+              onChange={(event) => setDuplicateName(event.target.value)}
+              autoFocus
+            />
           </Field>
-          <p className="muted small">Creates an independent copy.</p>
+          <p className="muted small">Creates an independent copy with a generated id.</p>
         </Modal>
       )}
 
