@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 export const workerInfoSchema = z.object({
+  id: z.string().min(1),
   name: z.string().min(1),
+  registeredAt: z.string(),
   online: z.boolean(),
   local: z.boolean().default(false),
   runtimes: z.array(z.string()).default([]),

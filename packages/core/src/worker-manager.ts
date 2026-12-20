@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type {
   WorkerInfo,
@@ -9,12 +10,14 @@ import type {
   ResolvedAgentProfile,
   TaskPackage,
 } from '@brook/agent-runtime';
-import { AppError, badRequest, notFound } from './errors.js';
+import { badRequest, notFound } from './errors.js';
 
 export const WORKER_PROTOCOL_VERSION = 3;
 export const LOCAL_WORKER_NAME = 'local';
 
 export interface WorkerRegistration {
+  /** Stable per worker process. Re-registering with the same id keeps the same registration. */
+  instanceId?: string;
   name: string;
   protocolVersion: number;
   version?: string;
@@ -76,13 +79,17 @@ export interface RemoteDispatchJob {
 }
 
 export interface WorkerReservation {
+  /** Execution target name (kept for compatibility with older callers). */
   readonly worker: string;
+  readonly name: string;
+  readonly workerId: string;
   release(): void;
 }
 
 interface PendingJob {
   attemptId: string;
   worker: string;
+  workerKey: string;
   payload: WorkerJobPayload;
   onAccepted?: () => void;
   resolve: (result: AttemptResult) => void;
@@ -109,7 +116,10 @@ interface Waiter {
 }
 
 interface WorkerState {
+  id: string;
   name: string;
+  registeredAt: string;
+  registrationSeq: number;
   online: boolean;
   local: boolean;
   protocolVersion: number;
@@ -190,10 +200,14 @@ export class WorkerManager {
   private readonly jobs = new Map<string, PendingJob>();
   private readonly sweepTimer: NodeJS.Timeout;
   private disposed = false;
+  private nextRegistrationSeq = 0;
 
   constructor(private readonly options: WorkerManagerOptions = {}) {
-    this.workers.set(LOCAL_WORKER_NAME, {
+    this.workers.set(this.workerKey(LOCAL_WORKER_NAME, LOCAL_WORKER_NAME), {
+      id: LOCAL_WORKER_NAME,
       name: LOCAL_WORKER_NAME,
+      registeredAt: this.now().toISOString(),
+      registrationSeq: 0,
       online: true,
       local: true,
       protocolVersion: WORKER_PROTOCOL_VERSION,
@@ -216,6 +230,55 @@ export class WorkerManager {
     return this.options.now ? this.options.now() : new Date();
   }
 
+  private workerKey(name: string, id: string): string {
+    return `${name}\u0000${id}`;
+  }
+
+  private localKey(): string {
+    return this.workerKey(LOCAL_WORKER_NAME, LOCAL_WORKER_NAME);
+  }
+
+  private statesForName(name: string): WorkerState[] {
+    return [...this.workers.values()].filter((worker) => worker.name === name);
+  }
+
+  private onlineForName(name: string): WorkerState[] {
+    return this.statesForName(name)
+      .filter((worker) => worker.online)
+      .sort((a, b) => b.registrationSeq - a.registrationSeq);
+  }
+
+  private resolveWorker(name: string, id?: string): WorkerState | undefined {
+    if (name === LOCAL_WORKER_NAME) return this.workers.get(this.localKey());
+    if (id) return this.workers.get(this.workerKey(name, id));
+    // Older callers that do not identify a registration keep targeting the
+    // most recently registered online worker for the name.
+    const states = this.statesForName(name).sort(
+      (a, b) => b.registrationSeq - a.registrationSeq,
+    );
+    return states.find((worker) => worker.online) ?? states[0];
+  }
+
+  private hasCapacity(worker: WorkerState): boolean {
+    return worker.active.size + worker.pending.length + worker.reserved < worker.concurrency;
+  }
+
+  private info(worker: WorkerState): WorkerInfo {
+    return {
+      id: worker.id,
+      name: worker.name,
+      registeredAt: worker.registeredAt,
+      online: worker.online,
+      local: worker.local,
+      runtimes: [...worker.runtimes],
+      concurrency: worker.concurrency,
+      activeAttempts: worker.local ? 0 : worker.active.size,
+      lastSeen: worker.lastSeen,
+      ...(worker.version ? { version: worker.version } : {}),
+      ...(!worker.local ? { protocolVersion: worker.protocolVersion } : {}),
+    };
+  }
+
   private changed(): void {
     try {
       this.options.onChange?.();
@@ -227,40 +290,32 @@ export class WorkerManager {
   }
 
   setLocalRuntimes(runtimes: string[]): void {
-    const local = this.workers.get(LOCAL_WORKER_NAME);
+    const local = this.workers.get(this.localKey());
     if (local) local.runtimes = [...runtimes];
     this.changed();
   }
 
   list(): WorkerInfo[] {
     return [...this.workers.values()]
-      .map((worker) => ({
-        name: worker.name,
-        online: worker.online,
-        local: worker.local,
-        runtimes: [...worker.runtimes],
-        concurrency: worker.concurrency,
-        activeAttempts: worker.local ? 0 : worker.active.size,
-        lastSeen: worker.lastSeen,
-        ...(worker.version ? { version: worker.version } : {}),
-        ...(!worker.local ? { protocolVersion: worker.protocolVersion } : {}),
-      }))
-      .sort((a, b) => (a.local ? -1 : b.local ? 1 : a.name.localeCompare(b.name)));
+      .sort((a, b) => {
+        if (a.local !== b.local) return a.local ? -1 : 1;
+        const byName = a.name.localeCompare(b.name);
+        if (byName !== 0) return byName;
+        return b.registrationSeq - a.registrationSeq;
+      })
+      .map((worker) => this.info(worker));
   }
 
   isAvailable(name: string): boolean {
     if (name === LOCAL_WORKER_NAME) return true;
-    const worker = this.workers.get(name);
-    if (!worker || !worker.online) return false;
     // A worker with free capacity can accept work. Pending deliveries count so
     // several projects cannot all reserve the same slot.
-    return worker.active.size + worker.pending.length + worker.reserved < worker.concurrency;
+    return this.onlineForName(name).some((worker) => this.hasCapacity(worker));
   }
 
   canRun(name: string, runtimeId: string): boolean {
     if (name === LOCAL_WORKER_NAME) return true;
-    const worker = this.workers.get(name);
-    return Boolean(worker && worker.online && worker.runtimes.includes(runtimeId));
+    return this.onlineForName(name).some((worker) => worker.runtimes.includes(runtimeId));
   }
 
   register(input: WorkerRegistration): WorkerInfo {
@@ -279,17 +334,41 @@ export class WorkerManager {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) {
       throw badRequest('worker concurrency must be an integer between 1 and 64');
     }
-    const existing = this.workers.get(name);
-    if (existing?.online) {
-      throw new AppError(
-        'state_conflict',
-        `worker name is already online: ${name}`,
-        undefined,
-        409,
+    const rawInstanceId =
+      typeof input.instanceId === 'string' ? input.instanceId.trim() : '';
+    if (
+      rawInstanceId &&
+      (rawInstanceId.length > 120 || !/^[A-Za-z0-9._-]+$/.test(rawInstanceId))
+    ) {
+      throw badRequest(
+        'worker instance id must be at most 120 characters and match ^[A-Za-z0-9._-]+$',
       );
     }
+    const instanceId = rawInstanceId || randomUUID();
+    const key = this.workerKey(name, instanceId);
+    const existing = this.workers.get(key);
+    const registeredAt = this.now().toISOString();
+    const registrationSeq = ++this.nextRegistrationSeq;
+    if (existing) {
+      existing.online = true;
+      existing.protocolVersion = WORKER_PROTOCOL_VERSION;
+      if (typeof input.version === 'string') existing.version = input.version;
+      else delete existing.version;
+      existing.runtimes = Array.isArray(input.runtimes)
+        ? input.runtimes.filter((item): item is string => typeof item === 'string')
+        : [];
+      existing.concurrency = concurrency;
+      existing.lastSeen = registeredAt;
+      existing.registeredAt = registeredAt;
+      existing.registrationSeq = registrationSeq;
+      this.changed();
+      return this.info(existing);
+    }
     const worker: WorkerState = {
+      id: instanceId,
       name,
+      registeredAt,
+      registrationSeq,
       online: true,
       local: false,
       protocolVersion: WORKER_PROTOCOL_VERSION,
@@ -304,19 +383,19 @@ export class WorkerManager {
       waiters: [],
       reserved: 0,
     };
-    this.workers.set(name, worker);
+    this.workers.set(key, worker);
     this.changed();
-    return this.list().find((item) => item.name === name)!;
+    return this.info(worker);
   }
 
-  heartbeat(name: string): WorkerInfo {
-    const worker = this.workerOrThrow(name);
+  heartbeat(name: string, workerId?: string): WorkerInfo {
+    const worker = this.workerOrThrow(name, workerId);
     worker.lastSeen = this.now().toISOString();
-    return this.list().find((item) => item.name === name)!;
+    return this.info(worker);
   }
 
-  private workerOrThrow(name: string): WorkerState {
-    const worker = this.workers.get(name);
+  private workerOrThrow(name: string, workerId?: string): WorkerState {
+    const worker = this.resolveWorker(name, workerId);
     if (!worker || worker.local) throw notFound(`worker not registered: ${name}`);
     return worker;
   }
@@ -325,20 +404,25 @@ export class WorkerManager {
    * Reserve one execution slot before an attempt is prepared. This keeps two
    * projects from taking the same worker slot during a scheduler race.
    */
-  reserve(name: string): WorkerReservation | null {
-    const worker = this.workers.get(name);
-    if (!worker || worker.local || !worker.online) return null;
-    if (worker.active.size + worker.pending.length + worker.reserved >= worker.concurrency) {
-      return null;
-    }
+  reserve(name: string, runtimeId?: string): WorkerReservation | null {
+    if (name === LOCAL_WORKER_NAME) return null;
+    const worker = this.onlineForName(name).find(
+      (candidate) =>
+        this.hasCapacity(candidate) &&
+        (!runtimeId || candidate.runtimes.includes(runtimeId)),
+    );
+    if (!worker) return null;
+    const key = this.workerKey(name, worker.id);
     worker.reserved += 1;
     let released = false;
     return {
       worker: name,
+      name,
+      workerId: worker.id,
       release: () => {
         if (released) return;
         released = true;
-        const current = this.workers.get(name);
+        const current = this.workers.get(key);
         if (!current || current !== worker) return;
         current.reserved = Math.max(0, current.reserved - 1);
         this.changed();
@@ -346,8 +430,12 @@ export class WorkerManager {
     };
   }
 
-  async poll(name: string, waitMs = 25000): Promise<WorkerJobPayload | null> {
-    const worker = this.workerOrThrow(name);
+  async poll(
+    name: string,
+    waitMs = 25000,
+    workerId?: string,
+  ): Promise<WorkerJobPayload | null> {
+    const worker = this.workerOrThrow(name, workerId);
     if (!worker.online) throw notFound(`worker is offline: ${name}`);
     worker.lastSeen = this.now().toISOString();
     if (worker.pending.length > 0 && worker.active.size < worker.concurrency) {
@@ -418,23 +506,64 @@ export class WorkerManager {
   }
 
   dispatch(job: RemoteDispatchJob): Promise<AttemptResult> {
-    const worker = this.workers.get(job.worker);
+    const runtimeId = job.request.profile.runtimeId;
+    let worker: WorkerState | undefined;
+    let reservation = job.reservation;
+    if (reservation) {
+      const reserved = this.workers.get(
+        this.workerKey(reservation.name, reservation.workerId),
+      );
+      if (
+        reserved &&
+        reservation.name === job.worker &&
+        reserved.online &&
+        (reserved.local || reserved.runtimes.includes(runtimeId))
+      ) {
+        worker = reserved;
+      } else {
+        // The pre-reserved worker cannot run this attempt (for example its
+        // runtime is missing). Re-select among workers sharing the name.
+        reservation.release();
+        reservation = undefined;
+      }
+    }
+    if (!worker) {
+      if (job.worker === LOCAL_WORKER_NAME) {
+        worker = this.workers.get(this.localKey());
+      } else {
+        const acquired = this.reserve(job.worker, runtimeId);
+        if (!acquired) {
+          return Promise.resolve({
+            status: 'failed',
+            code: 'worker_unavailable',
+            message: `worker is not available: ${job.worker}`,
+          });
+        }
+        reservation = acquired;
+        worker = this.workers.get(
+          this.workerKey(acquired.name, acquired.workerId),
+        );
+      }
+    }
     if (!worker || !worker.online) {
+      reservation?.release();
       return Promise.resolve({
         status: 'failed',
         code: 'worker_unavailable',
         message: `worker is not available: ${job.worker}`,
       });
     }
-    if (!worker.local && !worker.runtimes.includes(job.request.profile.runtimeId)) {
+    if (!worker.local && !worker.runtimes.includes(runtimeId)) {
+      reservation?.release();
       return Promise.resolve({
         status: 'failed',
         code: 'agent_unavailable',
-        message: `worker ${job.worker} does not advertise runtime ${job.request.profile.runtimeId}`,
+        message: `worker ${worker.name} does not advertise runtime ${runtimeId}`,
       });
     }
     return new Promise<AttemptResult>((resolve) => {
-      void this.createPendingJob(job, worker, resolve).catch((err) => {
+      void this.createPendingJob(job, worker!, resolve, reservation).catch((err) => {
+        reservation?.release();
         resolve({
           status: 'failed',
           code: 'worker_dispatch_failed',
@@ -448,6 +577,7 @@ export class WorkerManager {
     job: RemoteDispatchJob,
     worker: WorkerState,
     resolve: (result: AttemptResult) => void,
+    reservation?: WorkerReservation,
   ): Promise<void> {
     const { materials, ...request } = job.request;
     const files = [
@@ -456,10 +586,11 @@ export class WorkerManager {
     ];
     const pending: PendingJob = {
       attemptId: job.attemptId,
-      worker: job.worker,
+      worker: worker.name,
+      workerKey: this.workerKey(worker.name, worker.id),
       payload: {
         schema: 'worker-job/v1',
-        worker: job.worker,
+        worker: worker.name,
         attemptId: job.attemptId,
         token: job.token,
         request: request as WorkerJobRequest,
@@ -477,18 +608,18 @@ export class WorkerManager {
         outputPaths: new Set(job.request.task.outputs.map((output) => output.path)),
       },
     };
-    if (!worker.online || this.workers.get(job.worker) !== worker) {
+    if (!worker.online || this.workers.get(pending.workerKey) !== worker) {
       pending.resolve({
         status: 'failed',
         code: 'worker_unavailable',
         message: `worker is not available: ${job.worker}`,
       });
-      job.reservation?.release();
+      reservation?.release();
       return;
     }
     this.jobs.set(job.attemptId, pending);
     worker.pending.push(pending);
-    job.reservation?.release();
+    reservation?.release();
     if (job.signal) {
       if (job.signal.aborted) this.cancelJob(pending);
       else job.signal.addEventListener('abort', () => this.cancelJob(pending), { once: true });
@@ -500,7 +631,7 @@ export class WorkerManager {
     if (pending.cancelled) return;
     pending.cancelled = true;
     if (!pending.accepted) {
-      const worker = this.workers.get(pending.worker);
+      const worker = this.workers.get(pending.workerKey);
       if (worker) {
         const index = worker.pending.indexOf(pending);
         if (index >= 0) worker.pending.splice(index, 1);
@@ -521,14 +652,33 @@ export class WorkerManager {
     if (index >= 0) worker.pending.splice(index, 1);
   }
 
+  private findDelivered(
+    name: string,
+    attemptId: string,
+    workerId?: string,
+  ): { worker: WorkerState; delivered: DeliveredJob } | null {
+    if (workerId) {
+      const worker = this.workers.get(this.workerKey(name, workerId));
+      const delivered = worker?.active.get(attemptId);
+      if (worker && delivered) return { worker, delivered };
+    }
+    for (const worker of this.statesForName(name)) {
+      if (worker.local) continue;
+      const delivered = worker.active.get(attemptId);
+      if (delivered) return { worker, delivered };
+    }
+    return null;
+  }
+
   async complete(
     name: string,
     attemptId: string,
     payload: WorkerCompletionPayload,
+    workerId?: string,
   ): Promise<void> {
-    const worker = this.workerOrThrow(name);
-    const delivered = worker.active.get(attemptId);
-    if (!delivered) throw notFound(`attempt is not active on worker: ${attemptId}`);
+    const found = this.findDelivered(name, attemptId, workerId);
+    if (!found) throw notFound(`attempt is not active on worker: ${attemptId}`);
+    const { worker, delivered } = found;
     if (payload.token !== delivered.pending.payload.token) {
       throw badRequest('attempt credential mismatch');
     }
@@ -564,10 +714,15 @@ export class WorkerManager {
     this.changed();
   }
 
-  jobStatus(name: string, attemptId: string, token: string): { cancel: boolean } {
-    const worker = this.workerOrThrow(name);
-    const delivered = worker.active.get(attemptId);
-    if (!delivered) return { cancel: true };
+  jobStatus(
+    name: string,
+    attemptId: string,
+    token: string,
+    workerId?: string,
+  ): { cancel: boolean } {
+    const found = this.findDelivered(name, attemptId, workerId);
+    if (!found) return { cancel: true };
+    const { worker, delivered } = found;
     if (delivered.pending.payload.token !== token) throw badRequest('attempt credential mismatch');
     worker.lastSeen = this.now().toISOString();
     return { cancel: delivered.pending.cancelled };

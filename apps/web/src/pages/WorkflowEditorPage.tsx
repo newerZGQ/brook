@@ -269,6 +269,7 @@ export function WorkflowEditorPage() {
     }));
   };
   const workerList = workersQuery.data ?? [];
+  const workerNames = [...new Set(workerList.map((worker) => worker.name))];
 
   const updateNode = (nodeId: string, patch: Partial<WorkflowNode>) => {
     updateDraft((prev) => ({
@@ -853,98 +854,106 @@ export function WorkflowEditorPage() {
         </div>
         {!configCollapsed && (
           <>
-        <div className="workflow-config-fields">
-          <Field label="Name">
-            <input
-              value={draft.name}
-              onChange={(event) =>
-                updateDraft((prev) => ({ ...prev, name: event.target.value }))
-              }
-            />
-          </Field>
-          <Field label="Description">
-            <textarea
-              rows={2}
-              value={draft.description ?? ''}
-              onChange={(event) =>
-                updateDraft((prev) => ({ ...prev, description: event.target.value }))
-              }
-            />
-          </Field>
-          <Field label="Default max rounds">
-            <input
-              type="number"
-              min={1}
-              value={draft.defaults?.max_rounds ?? 3}
-              onChange={(event) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  defaults: {
-                    max_rounds: Number(event.target.value) || 1,
-                    ai_retries: prev.defaults?.ai_retries ?? 2,
-                    ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
-                  },
-                }))
-              }
-            />
-          </Field>
-          <Field label="Default AI retries">
-            <input
-              type="number"
-              min={0}
-              value={draft.defaults?.ai_retries ?? 2}
-              onChange={(event) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  defaults: {
-                    max_rounds: prev.defaults?.max_rounds ?? 3,
-                    ai_retries: Number(event.target.value) || 0,
-                    ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
-                  },
-                }))
-              }
-            />
-          </Field>
-          <Field label="Default AI timeout (s)">
-            <input
-              type="number"
-              min={1}
-              value={draft.defaults?.ai_timeout_seconds ?? 1800}
-              onChange={(event) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  defaults: {
-                    max_rounds: prev.defaults?.max_rounds ?? 3,
-                    ai_retries: prev.defaults?.ai_retries ?? 2,
-                    ai_timeout_seconds: Number(event.target.value) || 1800,
-                  },
-                }))
-              }
-            />
-          </Field>
-          <Field
-            label="Default execution worker"
-            hint="Automated nodes run on this execution worker unless they override it. Leave empty for local."
-          >
-            <input
-              list="workflow-worker-options"
-              value={draft.worker ?? ''}
-              placeholder="local"
-              onChange={(event) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  worker: event.target.value.trim() || undefined,
-                }))
-              }
-            />
-            <datalist id="workflow-worker-options">
-              <option value="local" />
-              {workerList.map((worker) => (
-                <option key={worker.name} value={worker.name} />
-              ))}
-            </datalist>
-          </Field>
-        </div>
+            <div className="workflow-config-body">
+              <section className="workflow-config-group">
+                <h3 className="workflow-config-group-title">General</h3>
+                <Field label="Name">
+                  <input
+                    value={draft.name}
+                    onChange={(event) =>
+                      updateDraft((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Description">
+                  <textarea
+                    rows={2}
+                    value={draft.description ?? ''}
+                    onChange={(event) =>
+                      updateDraft((prev) => ({ ...prev, description: event.target.value }))
+                    }
+                  />
+                </Field>
+              </section>
+              <section className="workflow-config-group">
+                <h3 className="workflow-config-group-title">Defaults</h3>
+                <div className="workflow-default-grid">
+                  <Field label="Max rounds">
+                    <input
+                      type="number"
+                      min={1}
+                      value={draft.defaults?.max_rounds ?? 3}
+                      onChange={(event) =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          defaults: {
+                            max_rounds: Number(event.target.value) || 1,
+                            ai_retries: prev.defaults?.ai_retries ?? 2,
+                            ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
+                          },
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="AI retries">
+                    <input
+                      type="number"
+                      min={0}
+                      value={draft.defaults?.ai_retries ?? 2}
+                      onChange={(event) =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          defaults: {
+                            max_rounds: prev.defaults?.max_rounds ?? 3,
+                            ai_retries: Number(event.target.value) || 0,
+                            ai_timeout_seconds: prev.defaults?.ai_timeout_seconds ?? 1800,
+                          },
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="AI timeout (s)">
+                    <input
+                      type="number"
+                      min={1}
+                      value={draft.defaults?.ai_timeout_seconds ?? 1800}
+                      onChange={(event) =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          defaults: {
+                            max_rounds: prev.defaults?.max_rounds ?? 3,
+                            ai_retries: prev.defaults?.ai_retries ?? 2,
+                            ai_timeout_seconds: Number(event.target.value) || 1800,
+                          },
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Field
+                  label="Execution worker"
+                  hint="Automated nodes run on this execution worker unless they override it. Leave empty for local."
+                >
+                  <input
+                    list="workflow-worker-options"
+                    value={draft.worker ?? ''}
+                    placeholder="local"
+                    onChange={(event) =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        worker: event.target.value.trim() || undefined,
+                      }))
+                    }
+                  />
+                  <datalist id="workflow-worker-options">
+                    <option value="local" />
+                    {workerNames.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                </Field>
+              </section>
+            </div>
         <div className="sidebar-section">
           <div className="card-head">
             <h3>Return paths</h3>
@@ -1332,8 +1341,8 @@ export function WorkflowEditorPage() {
                   />
                   <datalist id="workflow-node-worker-options">
                     <option value="local" />
-                    {workerList.map((worker) => (
-                      <option key={worker.name} value={worker.name} />
+                    {workerNames.map((name) => (
+                      <option key={name} value={name} />
                     ))}
                   </datalist>
                 </Field>

@@ -50,6 +50,16 @@ function parseIfMatch(req: FastifyRequest): number {
   return Number(stripped);
 }
 
+function workerRegistrationId(req: FastifyRequest): string | undefined {
+  const header = req.headers['x-brook-worker-id'];
+  const fromHeader = Array.isArray(header) ? header[0] : header;
+  if (typeof fromHeader === 'string' && fromHeader.trim()) return fromHeader.trim();
+  const query = req.query as { workerId?: unknown } | undefined;
+  return typeof query?.workerId === 'string' && query.workerId.trim()
+    ? query.workerId.trim()
+    : undefined;
+}
+
 function projectResponse(snapshot: ProjectSnapshot) {
   return {
     project: snapshot.project,
@@ -566,26 +576,41 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.post('/internal/workers/:name/heartbeat', async (req) => {
     const { name } = req.params as { name: string };
-    return { ok: true, worker: service.workers.heartbeat(name) };
+    return {
+      ok: true,
+      worker: service.workers.heartbeat(name, workerRegistrationId(req)),
+    };
   });
 
   app.get('/internal/workers/:name/jobs', async (req) => {
     const { name } = req.params as { name: string };
     const query = req.query as { wait?: string };
     const wait = Math.min(30000, Math.max(0, Number(query.wait ?? 25000) || 0));
-    return { job: await service.workers.poll(name, wait) };
+    return {
+      job: await service.workers.poll(name, wait, workerRegistrationId(req)),
+    };
   });
 
   app.get('/internal/workers/:name/jobs/:attemptId/status', async (req) => {
     const { name, attemptId } = req.params as { name: string; attemptId: string };
     const auth = String(req.headers.authorization ?? '');
     const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
-    return service.workers.jobStatus(name, attemptId, token);
+    return service.workers.jobStatus(
+      name,
+      attemptId,
+      token,
+      workerRegistrationId(req),
+    );
   });
 
   app.post('/internal/workers/:name/jobs/:attemptId/complete', async (req) => {
     const { name, attemptId } = req.params as { name: string; attemptId: string };
-    await service.workers.complete(name, attemptId, req.body as never);
+    await service.workers.complete(
+      name,
+      attemptId,
+      req.body as never,
+      workerRegistrationId(req),
+    );
     return { ok: true };
   });
 

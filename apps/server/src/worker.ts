@@ -1,6 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import {
   AGENT_PROTOCOL_VERSION,
@@ -231,6 +232,7 @@ async function collectDirectory(
 
 export async function runWorker(): Promise<void> {
   const name = workerName();
+  const instanceId = randomUUID();
   const coordinator = coordinatorUrl();
   const concurrency = workerConcurrency();
   const appDataDir = path.resolve(
@@ -327,6 +329,7 @@ export async function runWorker(): Promise<void> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        instanceId,
         name,
         protocolVersion: WORKER_PROTOCOL_VERSION,
         version: '0.6.0',
@@ -341,7 +344,12 @@ export async function runWorker(): Promise<void> {
       throw new Error(payload.error?.message ?? `worker registration failed (${response.status})`);
     }
     registered = true;
-    log('registered with coordinator', { name, coordinator, runtimes: runtimeIds });
+    log('registered with coordinator', {
+      name,
+      instanceId,
+      coordinator,
+      runtimes: runtimeIds,
+    });
   };
   const ensureRegistered = async (): Promise<void> => {
     if (registered) return;
@@ -356,6 +364,7 @@ export async function runWorker(): Promise<void> {
   const pollJob = async (): Promise<WorkerJobPayload | null> => {
     const response = await fetch(
       `${coordinator}/internal/workers/${encodeURIComponent(name)}/jobs?wait=25000`,
+      { headers: { 'x-brook-worker-id': instanceId } },
     );
     if (response.status === 404) {
       registered = false;
@@ -372,7 +381,12 @@ export async function runWorker(): Promise<void> {
         `${coordinator}/internal/workers/${encodeURIComponent(name)}/jobs/${encodeURIComponent(
           job.attemptId,
         )}/status`,
-        { headers: { authorization: `Bearer ${bearer(job.token)}` } },
+        {
+          headers: {
+            authorization: `Bearer ${bearer(job.token)}`,
+            'x-brook-worker-id': instanceId,
+          },
+        },
       );
       if (response.status === 404) {
         return true;
@@ -523,7 +537,10 @@ export async function runWorker(): Promise<void> {
         )}/complete`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            'x-brook-worker-id': instanceId,
+          },
           body: JSON.stringify(payload),
         },
       )
@@ -545,7 +562,10 @@ export async function runWorker(): Promise<void> {
           )}/complete`,
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-brook-worker-id': instanceId,
+            },
             body: JSON.stringify({
               schema: 'worker-completion/v1',
               attemptId: job.attemptId,
@@ -583,7 +603,10 @@ export async function runWorker(): Promise<void> {
     if (!registered) return;
     void fetch(`${coordinator}/internal/workers/${encodeURIComponent(name)}/heartbeat`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        'x-brook-worker-id': instanceId,
+      },
       body: '{}',
     })
       .then((response) => {
@@ -595,6 +618,7 @@ export async function runWorker(): Promise<void> {
 
   log('starting worker mode', {
     name,
+    instanceId,
     coordinator,
     concurrency,
     runtimes: runtimeIds,

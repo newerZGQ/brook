@@ -1194,14 +1194,47 @@ textarea:focus {
   top: 84px;
 }
 
-.workflow-config-fields {
+.workflow-config-body {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) minmax(220px, 1.5fr) repeat(3, minmax(110px, 140px));
-  gap: 12px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 24px;
 }
 
-.workflow-config-fields .field {
+.workflow-config-group {
+  min-width: 0;
+}
+
+.workflow-config-group + .workflow-config-group {
+  border-left: 1px solid var(--border);
+  padding-left: 24px;
+}
+
+.workflow-config-group-title {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workflow-config-group .field:last-child {
+  margin-bottom: 0;
+}
+
+.workflow-config-group input,
+.workflow-config-group textarea {
+  min-height: 36px;
+}
+
+.workflow-default-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin-bottom: 13px;
+}
+
+.workflow-default-grid .field {
   margin-bottom: 0;
 }
 
@@ -1580,9 +1613,19 @@ textarea:focus {
   .blueprint-flow-canvas {
     height: 560px;
   }
+}
 
-  .workflow-config-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 900px) {
+  .workflow-config-body {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
+  .workflow-config-group + .workflow-config-group {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+    padding-top: 18px;
+    padding-left: 0;
   }
 }
 
@@ -1607,10 +1650,6 @@ textarea:focus {
 
   .io-row,
   .initial-input-row {
-    grid-template-columns: 1fr;
-  }
-
-  .workflow-config-fields {
     grid-template-columns: 1fr;
   }
 }

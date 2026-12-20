@@ -4,7 +4,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ENV_SECRET_MASK, type AgentSettings, type ReworkImpact } from '@brook/contracts';
-import { loadAppConfig, toYaml, type ProductService, type ProjectSnapshot } from '@brook/core';
+import {
+  WORKER_PROTOCOL_VERSION,
+  loadAppConfig,
+  toYaml,
+  type ProductService,
+  type ProjectSnapshot,
+} from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
 import { SseHub } from '../src/sse.js';
@@ -2523,7 +2529,7 @@ describe('execution workers', () => {
       url: '/internal/workers/register',
       payload: {
         name: 'worker-a',
-        protocolVersion: 3,
+        protocolVersion: WORKER_PROTOCOL_VERSION,
         version: 'test',
         runtimes: ['fake'],
         concurrency: 1,
@@ -2535,18 +2541,24 @@ describe('execution workers', () => {
       url: '/internal/workers/register',
       payload: {
         name: 'worker-a',
-        protocolVersion: 3,
+        protocolVersion: WORKER_PROTOCOL_VERSION,
         runtimes: ['fake'],
         concurrency: 1,
       },
     });
-    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.statusCode).toBe(200);
+    const registrations = await app.inject({ method: 'GET', url: '/api/workers' });
+    expect(
+      (registrations.json().workers as Array<{ name: string }>).filter(
+        (worker) => worker.name === 'worker-a',
+      ),
+    ).toHaveLength(2);
     const localName = await app.inject({
       method: 'POST',
       url: '/internal/workers/register',
       payload: {
         name: 'local',
-        protocolVersion: 3,
+        protocolVersion: WORKER_PROTOCOL_VERSION,
         runtimes: ['fake'],
         concurrency: 1,
       },
@@ -2630,6 +2642,122 @@ describe('execution workers', () => {
         expect.objectContaining({ name: 'local', local: true, online: true }),
         expect.objectContaining({ name: 'worker-a', online: true }),
       ]),
+    );
+  });
+
+  it('prefers the most recently registered worker among workers sharing a name', async () => {
+    const { app, service } = await setup();
+    const register = (instanceId: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/internal/workers/register',
+        payload: {
+          instanceId,
+          name: 'android',
+          protocolVersion: WORKER_PROTOCOL_VERSION,
+          version: 'test',
+          runtimes: ['fake'],
+          concurrency: 1,
+        },
+      });
+    expect((await register('android-old')).statusCode).toBe(200);
+    expect((await register('android-new')).statusCode).toBe(200);
+
+    const workflowRes = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v1',
+          id: 'shared-worker-name-test',
+          name: 'Shared Worker Name Test',
+          revision: 1,
+          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
+          nodes: [
+            {
+              id: 'draft',
+              title: 'Draft',
+              pass_method: 'ai_ready',
+              worker: 'android',
+              inputs: [],
+              outputs: [{ path: 'artifacts/android.md', required: true }],
+              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
+            },
+          ],
+          edges: [],
+          rework: {},
+        },
+      },
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Shared worker project', workflowId: 'shared-worker-name-test' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+
+    let job: {
+      attemptId: string;
+      token: string;
+      worker: string;
+      request: { nodeId: string };
+    } | null = null;
+    for (let index = 0; index < 20 && !job; index += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/android/jobs?wait=500',
+        headers: { 'x-brook-worker-id': 'android-new' },
+      });
+      expect(poll.statusCode).toBe(200);
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    expect(job!.worker).toBe('android');
+
+    const olderPoll = await app.inject({
+      method: 'GET',
+      url: '/internal/workers/android/jobs?wait=0',
+      headers: { 'x-brook-worker-id': 'android-old' },
+    });
+    expect(olderPoll.statusCode).toBe(200);
+    expect(olderPoll.json().job).toBeNull();
+
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/android/jobs/${job!.attemptId}/complete`,
+      headers: { 'x-brook-worker-id': 'android-new' },
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'android draft' },
+        files: [
+          {
+            path: 'artifacts/android.md',
+            data: Buffer.from('# Created on the newest android worker\n').toString('base64'),
+          },
+        ],
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    await waitFor(service, projectId, (state) => state.nodes.draft?.status === 'passed');
+
+    const workerList = await app.inject({ method: 'GET', url: '/api/workers' });
+    const androidWorkers = (
+      workerList.json().workers as Array<{ id: string; name: string }>
+    ).filter((worker) => worker.name === 'android');
+    expect(androidWorkers).toHaveLength(2);
+    expect(androidWorkers.map((worker) => worker.id)).toEqual(
+      expect.arrayContaining(['android-old', 'android-new']),
     );
   });
 
@@ -2746,7 +2874,7 @@ describe('execution workers', () => {
       url: '/internal/workers/register',
       payload: {
         name: 'worker-a',
-        protocolVersion: 3,
+        protocolVersion: WORKER_PROTOCOL_VERSION,
         version: 'test',
         runtimes: ['fake'],
         concurrency: 1,

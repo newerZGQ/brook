@@ -45,7 +45,7 @@ Useful environment variables:
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
 | `BROOK_ROLE` | `coordinator` | Process role: `coordinator` or `worker` |
-| `BROOK_WORKER_NAME` | required in worker mode | Unique worker name; `local` is reserved |
+| `BROOK_WORKER_NAME` | required in worker mode | Execution target name; multiple workers may share a name; `local` is reserved |
 | `BROOK_COORDINATOR_URL` | required in worker mode | Coordinator URL the worker connects to |
 | `BROOK_WORKER_CONCURRENCY` | `1` | Maximum attempts a worker executes concurrently |
 
@@ -62,18 +62,26 @@ BROOK_APP_DATA=/path/to/worker-config \
 node apps/server/dist/main.js
 ```
 
-Workers connect outbound to the coordinator, register by name, advertise their local
-agent runtimes and slot count, and poll for attempts. A worker has no UI and does not hold
-project state. Runtime installations and provider credentials live on the worker; project
-content required for an assigned attempt is sent to it. The v0.6 trust boundary is a
-trusted private network with no worker authentication or pairing.
+Workers connect outbound to the coordinator, register under a name, advertise their local
+agent runtimes and slot count, and poll for attempts. A worker name is a predefined
+execution target, not a unique machine identity: any number of workers may register under
+the same name. A node targeting that name is dispatched to the most recently registered
+online worker that advertises the required runtime and has a free slot. Earlier
+registrations stay eligible and are used when the newest one is busy, offline, or missing
+the runtime. Each worker process has its own registration instance id, so heartbeats and
+job polling stay scoped to that process; re-registering with the same instance id updates
+its existing registration. A worker has no UI and does not hold project state. Runtime
+installations and provider credentials live on the worker; project content required for
+an assigned attempt is sent to it. The v0.6 trust boundary is a trusted private network
+with no worker authentication or pairing.
 
 Workflows have a default execution worker and workflow nodes may override it.
 An automated node with no explicit target runs on the built-in `local` worker. A worker
 that is offline or full leaves the node in `waiting_for_worker` without creating an
 attempt or starting its execution timeout. The owner can cancel that wait. An attempt
-lost mid-flight fails with `worker_lost`; retries stay on the same worker name and never
-fail over to another machine. Q&A, owner actions, and all project writes remain on the
+lost mid-flight fails with `worker_lost`; retries keep the same target name, so another
+registration sharing that name may accept the retry. Dispatch never falls back to a
+different worker name. Q&A, owner actions, and all project writes remain on the
 coordinator.
 
 Task material and returned files travel as JSON bodies. They are subject to the
@@ -168,7 +176,8 @@ Deleted built-in entries are not recreated on restart.
 
 A workflow node can select an execution worker, either through the workflow default or a
 node override. The editor lists registered workers and still permits typing a name that has
-not registered yet. A workflow-level return list chooses extra paths sent back by
+not registered yet, which predefines the target for workers that later register under that
+name. A workflow-level return list chooses extra paths sent back by
 remote attempts. The UI offers concrete paths rather than abstract category
 toggles. Required outputs, the result, execution logs, and session
 records always return; selected extra paths are committed with the successful attempt.
@@ -573,8 +582,9 @@ Main endpoints (all JSON except SSE):
   `DELETE /api/blueprints/:id`, `POST /api/blueprints/:id/duplicate`,
   `POST /api/blueprints/validate`, and
   `POST /api/blueprints/:id/segments/:segmentKey/update`
-- Workers: `GET /api/workers` lists registered execution workers and the built-in local
-  worker.
+- Workers: `GET /api/workers` lists execution worker registrations (including multiple
+  registrations sharing a name, each with its instance id and registration time) and the
+  built-in local worker.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
