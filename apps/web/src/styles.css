@@ -640,6 +640,22 @@ textarea:focus {
   white-space: nowrap;
 }
 
+.skill-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skill-checklist-row {
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.skill-checklist-row input {
+  margin-top: 2px;
+}
+
 .button-row {
   display: flex;
   flex-wrap: wrap;

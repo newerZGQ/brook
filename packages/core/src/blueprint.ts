@@ -23,6 +23,12 @@ export interface BlueprintCompilation {
   source: ProjectSource;
 }
 
+export interface ResolvedBlueprintSegment {
+  key: string;
+  name: string;
+  workflow: WorkflowDefinition;
+}
+
 export function sourceFromWorkflow(workflow: WorkflowDefinition): ProjectSource {
   return {
     segments: [
@@ -69,12 +75,13 @@ function error(
 }
 
 /**
- * Validate a blueprint and compile its segment snapshots into one project
- * workflow. Compilation is deterministic and does not read workflow libraries:
- * the blueprint contains all source definitions it needs.
+ * Validate a blueprint and compile its referenced workflow segments into one
+ * project workflow. The caller resolves each `workflow_id` against the live
+ * workflow and node libraries before calling this function.
  */
 export function compileBlueprint(
   input: Blueprint,
+  segments: ResolvedBlueprintSegment[],
   options: ValidateWorkflowOptions = {},
 ): BlueprintCompilation {
   const parsed = blueprintSchema.safeParse(input);
@@ -85,9 +92,9 @@ export function compileBlueprint(
           key: segment.key,
           name: segment.name,
           workflow: {
-            id: segment.workflow.id,
-            name: segment.workflow.name,
-            revision: segment.workflow.revision,
+            id: segment.workflow_id,
+            name: segment.workflow_id,
+            revision: 1,
           },
         }))
       : [],
@@ -119,6 +126,7 @@ export function compileBlueprint(
   const compiledEdges = [];
   const compiledRework: Record<string, string> = {};
   const segmentIndexes = new Map<string, number>();
+  const resolvedByKey = new Map(segments.map((segment) => [segment.key, segment]));
   const nodeIds = new Map<string, string>();
   const refKey = (endpoint: BlueprintEndpoint): string => `${endpoint.segment}\0${endpoint.node}`;
 
@@ -128,15 +136,24 @@ export function compileBlueprint(
       continue;
     }
     segmentIndexes.set(segment.key, index);
+    const resolved = resolvedByKey.get(segment.key);
+    if (!resolved) {
+      error(
+        errors,
+        'workflow_ref_missing',
+        `segment "${segment.key}" references missing workflow "${segment.workflow_id}"`,
+      );
+      continue;
+    }
 
     let normalized;
     try {
-      normalized = normalizeWorkflowDefinition(segment.workflow);
+      normalized = normalizeWorkflowDefinition(resolved.workflow);
     } catch (err) {
       error(
         errors,
         'workflow_invalid',
-        `segment "${segment.key}" (${segment.workflow.id}): ${String((err as Error).message ?? err)}`,
+        `segment "${segment.key}" (${segment.workflow_id}): ${String((err as Error).message ?? err)}`,
       );
       continue;
     }
@@ -190,7 +207,7 @@ export function compileBlueprint(
       compiledRework[from] = to;
     }
 
-    for (const item of segment.workflow.initial_inputs) {
+    for (const item of resolved.workflow.initial_inputs) {
       const path = item.path ?? '';
       const label = `segment "${segment.key}" initial input${path ? ` ${path}` : ''}`;
       if (!path) {
@@ -226,6 +243,14 @@ export function compileBlueprint(
       if (previousPath === inputSignature(item)) continue;
       initialInputPaths.set(path, inputSignature(item));
       initialInputs.push(item);
+    }
+    const sourceSegment = source.segments.find((item) => item.key === segment.key);
+    if (sourceSegment) {
+      sourceSegment.workflow = {
+        id: resolved.workflow.id,
+        name: resolved.workflow.name,
+        revision: resolved.workflow.revision,
+      };
     }
   }
 

@@ -3,7 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { blueprintSchema, type Blueprint } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
-import { badRequest, notFound } from './errors.js';
+import { badRequest, notFound, revisionConflict } from './errors.js';
 import {
   assertUniqueName,
   generateLibraryId,
@@ -19,6 +19,11 @@ export interface BlueprintLibraryOptions {
   dir: string;
 }
 
+/**
+ * Storage for application-level blueprints. Segments reference workflows by
+ * id; workflow and node definitions are resolved by the service when the
+ * blueprint is validated or compiled into a project.
+ */
 export class BlueprintLibrary {
   constructor(private readonly options: BlueprintLibraryOptions) {}
 
@@ -43,9 +48,10 @@ export class BlueprintLibrary {
     const files = (await fs.readdir(this.dir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
     const out: Blueprint[] = [];
     for (const file of files.sort()) {
-      const raw = await fs.readFile(path.join(this.dir, file), 'utf8');
       try {
-        const parsed = blueprintSchema.safeParse(YAML.parse(raw));
+        const parsed = blueprintSchema.safeParse(
+          YAML.parse(await fs.readFile(path.join(this.dir, file), 'utf8')),
+        );
         if (parsed.success) out.push(parsed.data);
       } catch {
         // A malformed library entry is skipped by the list and remains on disk.
@@ -94,10 +100,20 @@ export class BlueprintLibrary {
     return blueprint;
   }
 
-  async update(id: string, input: unknown): Promise<Blueprint> {
-    await this.get(id);
+  async update(id: string, input: unknown, expectedRevision?: number): Promise<Blueprint> {
+    const current = await this.get(id);
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+      throw revisionConflict('blueprint revision mismatch', {
+        expected: expectedRevision,
+        actual: current.revision,
+      });
+    }
     const incoming = trimNameInput(input) as Partial<Blueprint>;
-    const blueprint = this.validateForWrite({ ...incoming, id });
+    const blueprint = this.validateForWrite({
+      ...incoming,
+      id,
+      revision: current.revision + 1,
+    });
     assertUniqueName('blueprint', blueprint.name, await this.list(), id);
     await atomicWrite(this.fileFor(id), toYaml(blueprint));
     return blueprint;
@@ -128,13 +144,20 @@ export class BlueprintLibrary {
       ...source,
       id: targetId,
       name: targetName,
+      revision: 1,
     });
     await atomicWrite(this.fileFor(targetId), toYaml(blueprint));
     return blueprint;
   }
 
-  async delete(id: string): Promise<void> {
-    await this.get(id);
+  async delete(id: string, expectedRevision?: number): Promise<void> {
+    const current = await this.get(id);
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+      throw revisionConflict('blueprint revision mismatch', {
+        expected: expectedRevision,
+        actual: current.revision,
+      });
+    }
     await fs.unlink(this.fileFor(id)).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw notFound(`blueprint not found: ${id}`);
       throw err;

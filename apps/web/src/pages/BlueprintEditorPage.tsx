@@ -19,11 +19,12 @@ import type {
   BlueprintEndpoint,
   ValidationIssue,
   ValidationResult,
-  WorkflowDefinition,
+  WorkflowDetail,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useBlueprint, useBlueprints, useWorkflows } from '../hooks';
-import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
+import { useBlueprint, useWorkflows } from '../hooks';
+import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
+import type { ResolvedBlueprintSegmentView } from '../types';
 
 type ConnectionKind = 'handoffs' | 'rework';
 
@@ -97,12 +98,14 @@ function parseWorkflowNodeFlowId(id: string): BlueprintEndpoint | null {
   return { segment: rest.slice(0, separator), node: rest.slice(separator + 1) };
 }
 
-function workflowNodePositions(workflow: WorkflowDefinition): Record<string, { x: number; y: number }> {
-  const ids = workflow.nodes.map((node) => node.id);
+function workflowNodePositions(
+  view: ResolvedBlueprintSegmentView,
+): Record<string, { x: number; y: number }> {
+  const ids = view.nodes.map((node) => node.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-  for (let index = 0; index < workflow.nodes.length; index += 1) {
+  for (let index = 0; index < view.nodes.length; index += 1) {
     let changed = false;
-    for (const edge of workflow.edges) {
+    for (const edge of view.workflow.edges) {
       if (!layer.has(edge.from) || !layer.has(edge.to)) continue;
       const next = (layer.get(edge.from) ?? 0) + 1;
       if (next > (layer.get(edge.to) ?? 0)) {
@@ -131,8 +134,8 @@ function workflowNodePositions(workflow: WorkflowDefinition): Record<string, { x
   return positions;
 }
 
-function segmentLayout(workflow: WorkflowDefinition): SegmentLayout {
-  const positions = workflowNodePositions(workflow);
+function segmentLayout(view: ResolvedBlueprintSegmentView): SegmentLayout {
+  const positions = workflowNodePositions(view);
   let width = INNER_NODE_WIDTH;
   let height = INNER_NODE_HEIGHT;
   for (const position of Object.values(positions)) {
@@ -196,32 +199,21 @@ const nodeTypes = {
   blueprintWorkflowNode: BlueprintWorkflowNode,
 };
 
-function endpointLabel(blueprint: Blueprint, endpoint: BlueprintEndpoint): string {
+function endpointLabel(
+  blueprint: Blueprint,
+  views: Map<string, ResolvedBlueprintSegmentView>,
+  endpoint: BlueprintEndpoint,
+): string {
   const segment = blueprint.segments.find((item) => item.key === endpoint.segment);
-  const node = segment?.workflow.nodes.find((item) => item.id === endpoint.node);
+  const view = views.get(endpoint.segment);
+  const node = view?.nodes.find((item) => item.id === endpoint.node);
   if (!segment) return `${endpoint.segment} / ${endpoint.node}`;
-  return `${segment.name} / ${node?.title ?? endpoint.node}`;
-}
-
-function nodeChanges(before: WorkflowDefinition, after: WorkflowDefinition) {
-  const beforeById = new Map(before.nodes.map((node) => [node.id, node]));
-  const afterById = new Map(after.nodes.map((node) => [node.id, node]));
-  const added = after.nodes.filter((node) => !beforeById.has(node.id)).map((node) => node.id);
-  const removed = before.nodes.filter((node) => !afterById.has(node.id)).map((node) => node.id);
-  const changed = after.nodes
-    .filter(
-      (node) =>
-        beforeById.has(node.id) &&
-        JSON.stringify(beforeById.get(node.id)) !== JSON.stringify(node),
-    )
-    .map((node) => node.id);
-  return { added, removed, changed };
+  return `${segment.name} / ${node?.name ?? endpoint.node}`;
 }
 
 export function BlueprintEditorPage() {
   const { blueprintId = '' } = useParams();
   const blueprintQuery = useBlueprint(blueprintId);
-  const blueprintsQuery = useBlueprints();
   const workflowsQuery = useWorkflows();
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<Blueprint | null>(null);
@@ -236,32 +228,49 @@ export function BlueprintEditorPage() {
   const [connectKind, setConnectKind] = useState<ConnectionKind>('handoffs');
   const [groupPositions, setGroupPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [flowKey, setFlowKey] = useState(0);
-  const [updatePreview, setUpdatePreview] = useState<{
-    segmentKey: string;
-    workflow: WorkflowDefinition;
-  } | null>(null);
-  const [previewLoading, setPreviewLoading] = useState<string | null>(null);
+  const [localViews, setLocalViews] = useState<Record<string, ResolvedBlueprintSegmentView>>({});
 
   useEffect(() => {
     if (blueprintQuery.data && !dirty) {
-      setDraft(structuredClone(blueprintQuery.data));
+      setDraft(structuredClone(blueprintQuery.data.blueprint));
     }
   }, [blueprintQuery.data, dirty]);
 
+  useEffect(() => {
+    const data = blueprintQuery.data;
+    if (!data) return;
+    setLocalViews((previous) => {
+      const next = { ...previous };
+      let changed = false;
+      for (const segment of data.segments) {
+        if (next[segment.key]) {
+          delete next[segment.key];
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [blueprintQuery.data]);
+
   const workflows = workflowsQuery.data ?? [];
-  const summaries = blueprintsQuery.data ?? [];
-  const summary = summaries.find((item) => item.id === blueprintId);
-  const updates = useMemo(
-    () => new Map((summary?.availableUpdates ?? []).map((item) => [item.segment, item])),
-    [summary],
-  );
+  const views = useMemo(() => {
+    const next = new Map<string, ResolvedBlueprintSegmentView>();
+    for (const segment of blueprintQuery.data?.segments ?? []) {
+      next.set(segment.key, segment);
+    }
+    for (const [key, view] of Object.entries(localViews)) {
+      next.set(key, view);
+    }
+    return next;
+  }, [blueprintQuery.data, localViews]);
   const segmentLayouts = useMemo(() => {
     const next = new Map<string, SegmentLayout>();
     for (const segment of draft?.segments ?? []) {
-      next.set(segment.key, segmentLayout(segment.workflow));
+      const view = views.get(segment.key);
+      if (view) next.set(segment.key, segmentLayout(view));
     }
     return next;
-  }, [draft]);
+  }, [draft, views]);
 
   useEffect(() => {
     if (!draft) return;
@@ -269,12 +278,12 @@ export function BlueprintEditorPage() {
       setSelectedSegmentKey(draft.segments[0]?.key ?? null);
     }
     if (selectedNode) {
-      const segment = draft.segments.find((item) => item.key === selectedNode.segment);
-      if (!segment?.workflow.nodes.some((node) => node.id === selectedNode.node)) {
+      const view = views.get(selectedNode.segment);
+      if (!view?.nodes.some((node) => node.id === selectedNode.node)) {
         setSelectedNode(null);
       }
     }
-  }, [draft, selectedSegmentKey, selectedNode]);
+  }, [draft, segmentLayouts, selectedNode, selectedSegmentKey, views]);
 
   useEffect(() => {
     if (!draft) return;
@@ -325,6 +334,7 @@ export function BlueprintEditorPage() {
       return api<Blueprint>(`/api/blueprints/${encodeURIComponent(blueprintId)}`, {
         method: 'PUT',
         body: { blueprint: draft },
+        ifMatch: blueprintQuery.data?.blueprint.revision ?? draft.revision,
       });
     },
     onSuccess: (saved) => {
@@ -337,43 +347,35 @@ export function BlueprintEditorPage() {
     onError: (err) => setFormError(errorMessage(err)),
   });
 
-  const updateSegment = useMutation({
-    mutationFn: (segmentKey: string) =>
-      api<Blueprint>(
-        `/api/blueprints/${encodeURIComponent(blueprintId)}/segments/${encodeURIComponent(segmentKey)}/update`,
-        { method: 'POST', body: {} },
-      ),
-    onSuccess: (saved) => {
-      setDirty(false);
-      setDraft(structuredClone(saved));
-      setUpdatePreview(null);
-      setFeedback('Segment updated to the workflow’s current revision.');
-      void queryClient.invalidateQueries({ queryKey: ['blueprints'] });
-      void queryClient.invalidateQueries({ queryKey: ['blueprint', blueprintId] });
-    },
-    onError: (err) => setFormError(errorMessage(err)),
-  });
-
   const addSegment = async () => {
     if (!draft || !workflowToAdd) return;
     setAdding(true);
     setFormError(null);
     try {
-      const workflow = await api<WorkflowDefinition>(
+      const detail = await api<WorkflowDetail>(
         `/api/workflows/${encodeURIComponent(workflowToAdd)}`,
       );
       const key = uniqueSegmentKey(
-        workflow.id,
+        detail.workflow.id,
         new Set(draft.segments.map((item) => item.key)),
       );
+      setLocalViews((previous) => ({
+        ...previous,
+        [key]: {
+          key,
+          name: detail.workflow.name,
+          workflow: detail.workflow,
+          nodes: detail.nodes,
+        },
+      }));
       updateDraft((previous) => ({
         ...previous,
         segments: [
           ...previous.segments,
           {
             key,
-            name: workflow.name,
-            workflow,
+            name: detail.workflow.name,
+            workflow_id: detail.workflow.id,
           },
         ],
       }));
@@ -386,22 +388,12 @@ export function BlueprintEditorPage() {
     }
   };
 
-  const openUpdatePreview = async (segmentKey: string, workflowId: string) => {
-    setFormError(null);
-    setPreviewLoading(segmentKey);
-    try {
-      const current = await api<WorkflowDefinition>(
-        `/api/workflows/${encodeURIComponent(workflowId)}`,
-      );
-      setUpdatePreview({ segmentKey, workflow: current });
-    } catch (err) {
-      setFormError(errorMessage(err));
-    } finally {
-      setPreviewLoading(null);
-    }
-  };
-
   const removeSegment = (key: string) => {
+    setLocalViews((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
     updateDraft((previous) => {
       if (previous.segments.length <= 1) return previous;
       const segments = previous.segments.filter((segment) => segment.key !== key);
@@ -480,9 +472,10 @@ export function BlueprintEditorPage() {
   const selectedNodeInfo = useMemo(() => {
     if (!draft || !selectedNode) return null;
     const segment = draft.segments.find((item) => item.key === selectedNode.segment);
-    const node = segment?.workflow.nodes.find((item) => item.id === selectedNode.node);
-    return segment && node ? { segment, node } : null;
-  }, [draft, selectedNode]);
+    const view = views.get(selectedNode.segment);
+    const node = view?.nodes.find((item) => item.id === selectedNode.node);
+    return segment && view && node ? { segment, view, node } : null;
+  }, [draft, selectedNode, views]);
 
   const fallbackPositions = useMemo(
     () => autoSegmentPositions(draft?.segments ?? [], segmentLayouts),
@@ -493,8 +486,9 @@ export function BlueprintEditorPage() {
     if (!draft) return [];
     const nodes: Node[] = [];
     for (const segment of draft.segments) {
+      const view = views.get(segment.key);
       const layout = segmentLayouts.get(segment.key);
-      if (!layout) continue;
+      if (!layout || !view) continue;
       const position = groupPositions[segment.key] ?? fallbackPositions[segment.key] ?? { x: 0, y: 0 };
       nodes.push({
         id: segmentFlowId(segment.key),
@@ -503,9 +497,9 @@ export function BlueprintEditorPage() {
         data: {
           name: segment.name,
           key: segment.key,
-          workflowName: segment.workflow.name,
-          revision: segment.workflow.revision,
-          nodeCount: segment.workflow.nodes.length,
+          workflowName: view.workflow.name,
+          revision: view.workflow.revision,
+          nodeCount: view.nodes.length,
           selected: selectedSegmentKey === segment.key,
         } satisfies SegmentFlowData,
         style: { width: layout.width, height: layout.height },
@@ -517,9 +511,10 @@ export function BlueprintEditorPage() {
       });
     }
     for (const segment of draft.segments) {
+      const view = views.get(segment.key);
       const layout = segmentLayouts.get(segment.key);
-      if (!layout) continue;
-      for (const node of segment.workflow.nodes) {
+      if (!layout || !view) continue;
+      for (const node of view.nodes) {
         const inner = layout.positions[node.id] ?? { x: 0, y: 0 };
         nodes.push({
           id: workflowNodeFlowId(segment.key, node.id),
@@ -531,9 +526,9 @@ export function BlueprintEditorPage() {
             y: SEGMENT_HEADER_HEIGHT + SEGMENT_PADDING + inner.y,
           },
           data: {
-            title: node.title,
+            title: node.name,
             passMethod: passMethodLabel(node.pass_method),
-            worker: node.worker ?? segment.workflow.worker ?? 'local',
+            worker: node.worker ?? view.workflow.worker ?? 'local',
             selected:
               selectedNode?.segment === segment.key && selectedNode.node === node.id,
           } satisfies WorkflowNodeFlowData,
@@ -553,18 +548,19 @@ export function BlueprintEditorPage() {
     fallbackPositions,
     selectedSegmentKey,
     selectedNode,
+    views,
   ]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
     const edges: Edge[] = [];
     const segmentHasNode = (segmentKey: string, nodeId: string) =>
-      !!draft.segments
-        .find((segment) => segment.key === segmentKey)
-        ?.workflow.nodes.some((node) => node.id === nodeId);
+      !!views.get(segmentKey)?.nodes.some((node) => node.id === nodeId);
 
     for (const segment of draft.segments) {
-      for (const edge of segment.workflow.edges) {
+      const view = views.get(segment.key);
+      if (!view) continue;
+      for (const edge of view.workflow.edges) {
         if (
           !segmentHasNode(segment.key, edge.from) ||
           !segmentHasNode(segment.key, edge.to)
@@ -619,36 +615,18 @@ export function BlueprintEditorPage() {
     });
 
     return edges;
-  }, [draft]);
+  }, [draft, views]);
 
   if (blueprintQuery.isLoading) return <Loading label="Loading blueprint…" />;
   if (blueprintQuery.error) return <ErrorBanner message={errorMessage(blueprintQuery.error)} />;
   if (!draft) return null;
-
-  const previewSegment = updatePreview
-    ? draft.segments.find((segment) => segment.key === updatePreview.segmentKey)
-    : undefined;
-  const previewChanges =
-    updatePreview && previewSegment
-      ? nodeChanges(previewSegment.workflow, updatePreview.workflow)
-      : null;
-  const removedNodeIds = new Set(previewChanges?.removed ?? []);
-  const affectedLinks = updatePreview
-    ? [...draft.handoffs, ...draft.rework].filter(
-        (edge) =>
-          (edge.from.segment === updatePreview.segmentKey &&
-            removedNodeIds.has(edge.from.node)) ||
-          (edge.to.segment === updatePreview.segmentKey &&
-            removedNodeIds.has(edge.to.node)),
-      )
-    : [];
 
   return (
     <div>
       <PageHeader
         breadcrumb={<Link to="/blueprints">← Blueprints</Link>}
         title={draft.name}
-        subtitle="Assemble workflow snapshots. Existing projects are never changed by blueprint edits."
+        subtitle="Assemble referenced workflows. Workflow edits apply here automatically; existing projects keep their own snapshot."
         actions={
           <button
             type="button"
@@ -670,9 +648,9 @@ export function BlueprintEditorPage() {
         </div>
       )}
       <InfoBanner>
-        Each segment owns a full snapshot of one workflow at a chosen revision. Drag a workflow
-        header to move the whole workflow. Drag between workflow nodes on the canvas to add a
-        handoff or cross-segment rework.
+        Each segment references a workflow from the Workflow Library. Drag a workflow header to
+        move the whole workflow. Drag between workflow nodes on the canvas to add a handoff or
+        cross-segment rework. Edit nodes and workflows in their own library pages.
       </InfoBanner>
 
       <div className="card">
@@ -781,7 +759,7 @@ export function BlueprintEditorPage() {
               </span>
             </div>
             {draft.segments.map((segment) => {
-              const update = updates.get(segment.key);
+              const view = views.get(segment.key);
               return (
                 <div
                   className={`blueprint-segment-row ${selectedSegmentKey === segment.key ? 'selected' : ''}`}
@@ -809,34 +787,16 @@ export function BlueprintEditorPage() {
                     <code>{segment.key}</code>
                   </div>
                   <div className="muted small">
-                    {segment.workflow.id} · rev {segment.workflow.revision} ·{' '}
-                    {segment.workflow.nodes.length} workflow node
-                    {segment.workflow.nodes.length === 1 ? '' : 's'}
+                    {segment.workflow_id}
+                    {view
+                      ? ` · rev ${view.workflow.revision} · ${view.nodes.length} workflow node${
+                          view.nodes.length === 1 ? '' : 's'
+                        }`
+                      : ' · missing workflow'}
                   </div>
                   <div className="button-row">
-                    {update && (
-                      <button
-                        type="button"
-                        className="button small"
-                        disabled={
-                          dirty ||
-                          updateSegment.isPending ||
-                          previewLoading === segment.key
-                        }
-                        title={
-                          dirty ? 'Save or discard changes before updating a segment.' : undefined
-                        }
-                        onClick={() =>
-                          void openUpdatePreview(segment.key, segment.workflow.id)
-                        }
-                      >
-                        {previewLoading === segment.key
-                          ? 'Loading…'
-                          : `Preview rev ${update.currentRevision}`}
-                      </button>
-                    )}
                     <Link
-                      to={`/workflows/${encodeURIComponent(segment.workflow.id)}`}
+                      to={`/workflows/${encodeURIComponent(segment.workflow_id)}`}
                       className="button small"
                     >
                       Open workflow
@@ -901,7 +861,8 @@ export function BlueprintEditorPage() {
                   draft[kind].map((edge, index) => (
                     <div className="blueprint-connection-row" key={`${kind}-${index}`}>
                       <span>
-                        {endpointLabel(draft, edge.from)} → {endpointLabel(draft, edge.to)}
+                        {endpointLabel(draft, views, edge.from)} →{' '}
+                        {endpointLabel(draft, views, edge.to)}
                       </span>
                       <button
                         type="button"
@@ -922,10 +883,10 @@ export function BlueprintEditorPage() {
               <div className="card-head">
                 <h2>Workflow node</h2>
               </div>
-              <h3>{selectedNodeInfo.node.title}</h3>
+              <h3>{selectedNodeInfo.node.name}</h3>
               <p className="muted small">
-                {selectedNodeInfo.segment.name} · {selectedNodeInfo.segment.workflow.name} · rev{' '}
-                {selectedNodeInfo.segment.workflow.revision}
+                {selectedNodeInfo.segment.name} · {selectedNodeInfo.view.workflow.name} · rev{' '}
+                {selectedNodeInfo.view.workflow.revision}
               </p>
               <dl className="definition-list">
                 <dt>Pass method</dt>
@@ -933,7 +894,7 @@ export function BlueprintEditorPage() {
                 <dt>Worker</dt>
                 <dd>
                   {selectedNodeInfo.node.worker ??
-                    selectedNodeInfo.segment.workflow.worker ??
+                    selectedNodeInfo.view.workflow.worker ??
                     'local'}
                 </dd>
                 <dt>Inputs</dt>
@@ -946,99 +907,34 @@ export function BlueprintEditorPage() {
                 </dd>
                 <dt>Return paths</dt>
                 <dd>
-                  {(selectedNodeInfo.node.return_paths ??
-                    selectedNodeInfo.segment.workflow.return_paths)
+                  {selectedNodeInfo.view.workflow.return_paths
                     .map((item) => `${item.path}${item.required ? ' (required)' : ''}`)
                     .join(', ') ||
                     'Required outputs and run records only'}
                 </dd>
               </dl>
               <p className="muted small">
-                Workflow node editing remains in the workflow editor. Blueprint snapshots stay
-                fixed until you explicitly update a segment.
+                Node configuration is owned by the Node Library. Workflow edges and workflow
+                settings are owned by the Workflow Library.
               </p>
-              <Link
-                to={`/workflows/${encodeURIComponent(selectedNodeInfo.segment.workflow.id)}`}
-                className="button small"
-              >
-                Open workflow
-              </Link>
+              <div className="button-row">
+                <Link
+                  to={`/nodes/${encodeURIComponent(selectedNodeInfo.node.id)}`}
+                  className="button small"
+                >
+                  Edit node
+                </Link>
+                <Link
+                  to={`/workflows/${encodeURIComponent(selectedNodeInfo.view.workflow.id)}`}
+                  className="button small"
+                >
+                  Open workflow
+                </Link>
+              </div>
             </div>
           )}
         </div>
       </div>
-
-      {updatePreview && previewSegment && previewChanges && (
-        <Modal
-          title={`Update “${previewSegment.name}” to revision ${updatePreview.workflow.revision}`}
-          onClose={() => setUpdatePreview(null)}
-          footer={
-            <>
-              <button
-                type="button"
-                className="button"
-                onClick={() => setUpdatePreview(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                disabled={updateSegment.isPending || affectedLinks.length > 0}
-                title={
-                  affectedLinks.length > 0
-                    ? 'Remove connections to deleted nodes before updating.'
-                    : undefined
-                }
-                onClick={() => updateSegment.mutate(previewSegment.key)}
-              >
-                {updateSegment.isPending ? 'Updating…' : 'Apply update'}
-              </button>
-            </>
-          }
-        >
-          <ErrorBanner message={formError} />
-          <p className="muted small">
-            This replaces only the workflow snapshot of one segment. Existing projects stay
-            unchanged.
-          </p>
-          <dl className="definition-list">
-            <dt>Added nodes</dt>
-            <dd>{previewChanges.added.join(', ') || 'None'}</dd>
-            <dt>Removed nodes</dt>
-            <dd>{previewChanges.removed.join(', ') || 'None'}</dd>
-            <dt>Changed nodes</dt>
-            <dd>{previewChanges.changed.join(', ') || 'None'}</dd>
-            <dt>Internal edges</dt>
-            <dd>
-              {previewSegment.workflow.edges.length} → {updatePreview.workflow.edges.length}
-            </dd>
-            <dt>Default worker</dt>
-            <dd>
-              {previewSegment.workflow.worker ?? 'local'} → {updatePreview.workflow.worker ?? 'local'}
-            </dd>
-            <dt>Initial inputs</dt>
-            <dd>
-              {previewSegment.workflow.initial_inputs.length} →{' '}
-              {updatePreview.workflow.initial_inputs.length}
-            </dd>
-            <dt>Return paths</dt>
-            <dd>
-              {JSON.stringify(previewSegment.workflow.return_paths ?? []) ===
-              JSON.stringify(updatePreview.workflow.return_paths ?? [])
-                ? 'Unchanged'
-                : 'Changed'}
-            </dd>
-          </dl>
-          {affectedLinks.length > 0 && (
-            <div className="banner error">
-              {affectedLinks.length} cross-segment connection
-              {affectedLinks.length === 1 ? '' : 's'} point to nodes deleted by this revision.
-              Remove those connections before updating.
-            </div>
-          )}
-        </Modal>
-      )}
     </div>
   );
 }

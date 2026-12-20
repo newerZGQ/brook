@@ -7,6 +7,7 @@ import type {
   Comment,
   InboxItem,
   NodeState,
+  NodeDefinition,
   Owner,
   ProjectMeta,
   NodeSummary,
@@ -14,6 +15,10 @@ import type {
   ValidationResult,
   ProjectWorkflow,
   WorkflowDefinition,
+  WorkflowDetail,
+  WorkflowLibraryEntry,
+  Skill,
+  SkillSummary,
   WorkerInfo,
   WorkerPreset,
 } from '@brook/contracts';
@@ -118,11 +123,33 @@ export interface WorkflowSummary {
   revision: number;
   description?: string;
   nodeCount: number;
+  nodeIds: string[];
   initialInputCount: number;
+  usedByBlueprints: number;
   validation: ValidationResult;
 }
 
-export type { Blueprint, BlueprintSummary };
+export interface ResolvedBlueprintSegmentView {
+  key: string;
+  name: string;
+  workflow: WorkflowLibraryEntry;
+  nodes: NodeDefinition[];
+}
+
+export interface BlueprintDetail {
+  blueprint: Blueprint;
+  segments: ResolvedBlueprintSegmentView[];
+  validation: ValidationResult;
+}
+
+export type {
+  Blueprint,
+  BlueprintSummary,
+  WorkflowDetail,
+  WorkflowLibraryEntry,
+  Skill,
+  SkillSummary,
+};
 
 export interface RuntimeInfo {
   id: string;
@@ -167,6 +194,7 @@ export interface SystemInfo {
   workflowsDir: string;
   nodesDir: string;
   blueprintsDir: string;
+  skillsDir: string;
   projectsDir: string;
   aiConcurrency: number;
   server: { host: string; port: number };

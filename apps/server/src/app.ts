@@ -211,6 +211,51 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.validateNode(input);
   });
 
+  // Skills are application-level instruction blocks referenced by AI nodes.
+  app.get('/api/skills', async () => ({ skills: await service.listSkills() }));
+
+  app.post('/api/skills', async (req) => {
+    const body = req.body as { skill?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'skill' in body ? body.skill : body;
+    return service.createSkill(input);
+  });
+
+  app.get('/api/skills/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getSkill(id);
+  });
+
+  app.put('/api/skills/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    const body = req.body as { skill?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'skill' in body ? body.skill : body;
+    return service.updateSkill(id, input, revision);
+  });
+
+  app.post('/api/skills/:id/duplicate', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { newId?: string; name?: string };
+    return service.duplicateSkill(
+      id,
+      typeof body.newId === 'string' ? body.newId : undefined,
+      typeof body.name === 'string' ? body.name : undefined,
+    );
+  });
+
+  app.delete('/api/skills/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    await service.deleteSkill(id, revision);
+    return { ok: true };
+  });
+
+  app.post('/api/skills/validate', async (req) => {
+    const body = req.body as { skill?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'skill' in body ? body.skill : body;
+    return service.validateSkill(input);
+  });
+
   app.get('/api/workflows', async () => ({ workflows: await service.listWorkflows() }));
 
   app.post('/api/workflows', async (req) => {
@@ -255,7 +300,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.validateWorkflow(input);
   });
 
-  // Blueprints assemble workflow snapshots into a reusable project flow.
+  // Blueprints reference workflows from the application libraries.
   app.get('/api/blueprints', async () => ({ blueprints: await service.listBlueprints() }));
 
   app.post('/api/blueprints', async (req) => {
@@ -272,10 +317,11 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.put('/api/blueprints/:id', async (req) => {
     const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
     const body = req.body as { blueprint?: unknown } | undefined;
     const input =
       body && typeof body === 'object' && 'blueprint' in body ? body.blueprint : body;
-    return service.updateBlueprint(id, input);
+    return service.updateBlueprint(id, input, revision);
   });
 
   app.post('/api/blueprints/:id/duplicate', async (req) => {
@@ -290,7 +336,8 @@ export async function buildApp(options: BuildAppOptions): Promise<{
 
   app.delete('/api/blueprints/:id', async (req) => {
     const { id } = req.params as { id: string };
-    await service.deleteBlueprint(id);
+    const revision = parseIfMatch(req);
+    await service.deleteBlueprint(id, revision);
     return { ok: true };
   });
 
@@ -299,11 +346,6 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const input =
       body && typeof body === 'object' && 'blueprint' in body ? body.blueprint : body;
     return service.validateBlueprint(input);
-  });
-
-  app.post('/api/blueprints/:id/segments/:segmentKey/update', async (req) => {
-    const { id, segmentKey } = req.params as { id: string; segmentKey: string };
-    return service.updateBlueprintSegment(id, segmentKey);
   });
 
   app.get('/api/agent-runtimes', async () => ({ runtimes: await service.runtimeInfos() }));

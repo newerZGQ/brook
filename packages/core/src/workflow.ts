@@ -1,21 +1,27 @@
 import {
+  workflowLibraryEntrySchema,
   workflowDefinitionSchema,
   workflowDefaultsSchema,
   type EdgeDefinition,
   type WorkflowNode,
+  type NodeDefinition,
   type IoSpec,
   type ReturnPathSpec,
   type ValidationIssue,
   type ValidationResult,
   type ProjectWorkflow,
+  type WorkflowLibraryEntry,
   type WorkflowDefinition,
 } from '@brook/contracts';
 import path from 'node:path';
+import { workflowNodeFromNode } from './node-definition.js';
 
 export interface ValidateWorkflowOptions {
   runtimeIds?: string[];
   /** Legacy logical agent profile ids. */
   profileIds?: string[];
+  /** Known application-level skill ids. */
+  skillIds?: string[];
 }
 
 export interface WorkflowValidationOutcome {
@@ -68,6 +74,7 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
             ...(node.ai.ask_user_level
               ? { ask_user_level: node.ai.ask_user_level }
               : {}),
+            skills: [...(node.ai.skills ?? [])],
           },
         }
       : {}),
@@ -95,6 +102,75 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
 
 export function projectWorkflowFromWorkflow(workflow: WorkflowDefinition): ProjectWorkflow {
   return normalizeWorkflowDefinition(workflow);
+}
+
+/**
+ * Expand a workflow-library entry by resolving its node references. This is
+ * the only place where the authoring workflow shape becomes a full workflow
+ * definition; project creation and validation use this resolved result.
+ */
+export function resolveWorkflowEntry(
+  input: unknown,
+  nodes: Map<string, NodeDefinition>,
+  options: ValidateWorkflowOptions = {},
+): WorkflowValidationOutcome {
+  const errors: ValidationIssue[] = [];
+  const parsed = workflowLibraryEntrySchema.safeParse(input);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      errors.push({
+        code: 'schema',
+        message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+        path: issue.path.join('.'),
+        severity: 'error',
+      });
+    }
+    return { result: { valid: false, errors, warnings: [] } };
+  }
+  const entry: WorkflowLibraryEntry = parsed.data;
+  const seen = new Set<string>();
+  const resolvedNodes: WorkflowNode[] = [];
+  for (const id of entry.nodes) {
+    if (seen.has(id)) {
+      errors.push({
+        code: 'duplicate_node_ref',
+        message: `node "${id}" is referenced more than once`,
+        nodeId: id,
+        severity: 'error',
+      });
+      continue;
+    }
+    seen.add(id);
+    const node = nodes.get(id);
+    if (!node) {
+      errors.push({
+        code: 'node_ref_missing',
+        message: `node "${id}" does not exist in the node library`,
+        nodeId: id,
+        severity: 'error',
+      });
+      continue;
+    }
+    resolvedNodes.push(workflowNodeFromNode(node));
+  }
+  if (errors.length > 0) {
+    return { result: { valid: false, errors, warnings: [] } };
+  }
+  const workflow: WorkflowDefinition = {
+    schema: 'workflow-definition/v1',
+    id: entry.id,
+    name: entry.name,
+    revision: entry.revision,
+    ...(entry.description ? { description: entry.description } : {}),
+    initial_inputs: entry.initial_inputs,
+    ...(entry.worker ? { worker: entry.worker } : {}),
+    return_paths: entry.return_paths,
+    ...(entry.defaults ? { defaults: entry.defaults } : {}),
+    nodes: resolvedNodes,
+    edges: entry.edges,
+    rework: entry.rework,
+  };
+  return validateWorkflowDefinition(workflow, options);
 }
 
 /**
@@ -492,6 +568,27 @@ export function validateWorkflowDefinition(
           nodeId: node.id,
           severity: 'warning',
         });
+      }
+      const skillIds = node.ai.skills;
+      const seenSkills = new Set<string>();
+      for (const skillId of skillIds) {
+        if (seenSkills.has(skillId)) {
+          errors.push({
+            code: 'duplicate_skill',
+            message: `node "${node.id}" selects skill "${skillId}" more than once`,
+            nodeId: node.id,
+            severity: 'error',
+          });
+        }
+        seenSkills.add(skillId);
+        if (options.skillIds && !options.skillIds.includes(skillId)) {
+          errors.push({
+            code: 'unknown_skill',
+            message: `node "${node.id}" references unknown skill "${skillId}"`,
+            nodeId: node.id,
+            severity: 'error',
+          });
+        }
       }
     }
     if (node.pass_method === 'ai_ready') {

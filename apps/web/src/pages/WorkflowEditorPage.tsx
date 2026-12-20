@@ -16,12 +16,10 @@ import ReactFlow, {
 } from 'reactflow';
 import type {
   InitialInputDocument,
-  IoSpec,
   NodeSummary,
-  WorkflowNode,
   ValidationIssue,
   ValidationResult,
-  WorkflowDefinition,
+  WorkflowLibraryEntry,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
@@ -34,7 +32,6 @@ import {
 } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
 import { ProjectFilePicker, type PickedProjectFile } from '../ProjectFilePicker';
-import { WorkerEditor } from '../worker-editor';
 
 interface WorkflowFlowData {
   title: string;
@@ -57,8 +54,8 @@ function WorkflowFlowNode({ data }: NodeProps<WorkflowFlowData>) {
 
 const nodeTypes = { workflow: WorkflowFlowNode };
 
-function autoLayout(workflow: WorkflowDefinition): Record<string, { x: number; y: number }> {
-  const ids = workflow.nodes.map((n) => n.id);
+function autoLayout(workflow: WorkflowLibraryEntry): Record<string, { x: number; y: number }> {
+  const ids = workflow.nodes;
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
   for (let i = 0; i < workflow.nodes.length; i += 1) {
     let changed = false;
@@ -88,7 +85,7 @@ function autoLayout(workflow: WorkflowDefinition): Record<string, { x: number; y
   return positions;
 }
 
-const passMethods: Array<{ value: WorkflowNode['pass_method']; label: string }> = [
+const passMethods: Array<{ value: NodeSummary['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
   { value: 'ai_ready', label: 'Automation ready' },
   { value: 'review', label: 'Review' },
@@ -98,7 +95,7 @@ function returnPathKey(value: string): string {
   return value.replace(/\/+$/, '');
 }
 
-function passMethodLabel(method: WorkflowNode['pass_method']): string {
+function passMethodLabel(method: NodeSummary['pass_method']): string {
   return passMethods.find((entry) => entry.value === method)?.label ?? method;
 }
 
@@ -167,10 +164,9 @@ export function WorkflowEditorPage() {
   const workerPresetsQuery = useWorkerPresets();
   const queryClient = useQueryClient();
 
-  const [draft, setDraft] = useState<WorkflowDefinition | null>(null);
+  const [draft, setDraft] = useState<WorkflowLibraryEntry | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [idInput, setIdInput] = useState('');
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -198,34 +194,33 @@ export function WorkflowEditorPage() {
   useEffect(() => {
     const data = workflowQuery.data;
     if (!data) return;
-    if (loadedRevisionRef.current === data.revision && draft) return;
-    loadedRevisionRef.current = data.revision;
-    const clone = structuredClone(data);
+    if (loadedRevisionRef.current === data.workflow.revision && draft) return;
+    loadedRevisionRef.current = data.workflow.revision;
+    const clone = structuredClone(data.workflow);
     setDraft(clone);
     setPositions(autoLayout(clone));
-    setSelectedId(clone.nodes[0]?.id ?? null);
-    setIdInput(clone.nodes[0]?.id ?? '');
+    setSelectedId(clone.nodes[0] ?? null);
     setIssues([]);
     setFeedback(null);
     setFormError(null);
     setDirty(false);
   }, [workflowQuery.data, draft]);
 
-  useEffect(() => {
-    setIdInput(selectedId ?? '');
-  }, [selectedId]);
-
-  const selectedNode = draft?.nodes.find((n) => n.id === selectedId) ?? null;
+  const runtimeList = runtimes.data ?? [];
+  const nodeList = nodesQuery.data ?? [];
+  const nodeById = useMemo(
+    () => new Map(nodeList.map((node) => [node.id, node])),
+    [nodeList],
+  );
+  const selectedNode = selectedId ? nodeById.get(selectedId) ?? null : null;
   const selectedEdge =
     draft?.edges.find((edge) => transitionId(edge) === selectedEdgeId) ?? null;
   const selectedEdgeSource = selectedEdge
-    ? draft?.nodes.find((node) => node.id === selectedEdge.from) ?? null
+    ? nodeById.get(selectedEdge.from) ?? null
     : null;
   const selectedEdgeTarget = selectedEdge
-    ? draft?.nodes.find((node) => node.id === selectedEdge.to) ?? null
+    ? nodeById.get(selectedEdge.to) ?? null
     : null;
-  const runtimeList = runtimes.data ?? [];
-  const nodeList = nodesQuery.data ?? [];
   const runtimeName = (id: string | null | undefined): string => {
     if (!id) return 'Agent';
     const runtime = runtimeList.find((entry) => entry.id === id);
@@ -238,7 +233,7 @@ export function WorkflowEditorPage() {
     setFormError(null);
   };
 
-  const updateDraft = (updater: (prev: WorkflowDefinition) => WorkflowDefinition) => {
+  const updateDraft = (updater: (prev: WorkflowLibraryEntry) => WorkflowLibraryEntry) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
   };
@@ -291,17 +286,6 @@ export function WorkflowEditorPage() {
     draft?.worker && !availableWorkerTargets.includes(draft.worker)
       ? [...availableWorkerTargets, draft.worker]
       : availableWorkerTargets;
-  const nodeWorkerOptions =
-    selectedNode?.worker && !availableWorkerTargets.includes(selectedNode.worker)
-      ? [...availableWorkerTargets, selectedNode.worker]
-      : availableWorkerTargets;
-
-  const updateNode = (nodeId: string, patch: Partial<WorkflowNode>) => {
-    updateDraft((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((node) => (node.id === nodeId ? { ...node, ...patch } : node)),
-    }));
-  };
 
   const nextInputPath = (kind: 'file' | 'string') => {
     let index = (draft?.initial_inputs.length ?? 0) + 1;
@@ -514,93 +498,6 @@ export function WorkflowEditorPage() {
     });
   };
 
-  const setPassMethod = (nodeId: string, method: WorkflowNode['pass_method']) => {
-    updateDraft((prev) => {
-      const rework = { ...prev.rework };
-      if (method !== 'review') delete rework[nodeId];
-      return {
-        ...prev,
-        nodes: prev.nodes.map((node) =>
-          node.id === nodeId ? { ...node, pass_method: method } : node,
-        ),
-        rework,
-      };
-    });
-  };
-
-  const commitRename = () => {
-    if (!draft || !selectedId) return;
-    const newId = idInput.trim();
-    if (!newId || newId === selectedId) {
-      setIdInput(selectedId);
-      return;
-    }
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(newId)) {
-      setFormError('Use lowercase letters, numbers, and hyphens, starting with a letter or number.');
-      setIdInput(selectedId);
-      return;
-    }
-    if (draft.nodes.some((n) => n.id === newId)) {
-      setFormError(`Node id already exists: ${newId}`);
-      setIdInput(selectedId);
-      return;
-    }
-    const oldId = selectedId;
-    updateDraft((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((node) => (node.id === oldId ? { ...node, id: newId } : node)),
-      edges: prev.edges.map((edge) => ({
-        from: edge.from === oldId ? newId : edge.from,
-        to: edge.to === oldId ? newId : edge.to,
-      })),
-      rework: Object.fromEntries(
-        Object.entries(prev.rework).map(([key, value]) => [
-          key === oldId ? newId : key,
-          value === oldId ? newId : value,
-        ]),
-      ),
-    }));
-    setPositions((prev) => {
-      const next = { ...prev };
-      const oldPosition = next[oldId] ?? { x: 0, y: 0 };
-      delete next[oldId];
-      next[newId] = oldPosition;
-      return next;
-    });
-    setSelectedId(newId);
-    setSelectedEdgeId(null);
-    setFormError(null);
-  };
-
-  const addBlankNode = () => {
-    if (!draft) return;
-    let index = draft.nodes.length + 1;
-    let id = `step-${index}`;
-    while (draft.nodes.some((n) => n.id === id)) {
-      index += 1;
-      id = `step-${index}`;
-    }
-    const workflowNode: WorkflowNode = {
-      id,
-      title: `Step ${index}`,
-      pass_method: 'owner_submit',
-      inputs: [],
-      outputs: [],
-    };
-    const maxX = Math.max(0, ...Object.values(positions).map((p) => p.x));
-    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, workflowNode] }));
-    setPositions((prev) => ({ ...prev, [id]: { x: maxX + 260, y: 0 } }));
-    setSelectedId(id);
-  };
-
-  const uniqueNodeId = (base: string): string => {
-    const normalized = /^[a-z0-9][a-z0-9-]*$/.test(base) ? base : 'node';
-    if (!draft?.nodes.some((node) => node.id === normalized)) return normalized;
-    let index = 2;
-    while (draft.nodes.some((node) => node.id === `${normalized}-${index}`)) index += 1;
-    return `${normalized}-${index}`;
-  };
-
   const nextNodePosition = (): { x: number; y: number } => {
     const existing = Object.values(positions);
     const maxX = Math.max(0, ...existing.map((p) => p.x));
@@ -614,47 +511,14 @@ export function WorkflowEditorPage() {
 
   const addNode = (node: NodeSummary) => {
     if (!draft) return;
-    const id = uniqueNodeId(node.id);
-    const defaultAgent = node.ai
-      ? runtimeList.some((runtime) => runtime.id === node.ai!.agent)
-        ? node.ai!.agent
-        : runtimeList[0]?.id ?? node.ai!.agent
-      : undefined;
-    const workflowNode: WorkflowNode = {
-      id,
-      title: node.name,
-      pass_method: node.pass_method,
-      inputs: node.inputs.map((io) => ({ ...io })),
-      outputs: node.outputs.map((io) => ({ ...io })),
-      ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
-      ...(node.ai
-        ? {
-            ai: {
-              agent: defaultAgent ?? defaultAgentId(),
-              ...(node.ai.model ? { model: node.ai.model } : {}),
-              ...(node.ai.provider ? { provider: node.ai.provider } : {}),
-              ...(node.ai.reasoningEffort
-                ? { reasoningEffort: node.ai.reasoningEffort }
-                : {}),
-              ...(node.ai.maxTokens !== undefined ? { maxTokens: node.ai.maxTokens } : {}),
-              prompt: node.ai.prompt,
-              ...(node.ai.retries !== undefined ? { retries: node.ai.retries } : {}),
-              ...(node.ai.timeout_seconds !== undefined
-                ? { timeout_seconds: node.ai.timeout_seconds }
-                : {}),
-              ...(node.ai.ask_user_level !== undefined
-                ? { ask_user_level: node.ai.ask_user_level }
-                : {}),
-            },
-          }
-        : {}),
-      ...(node.script ? { script: structuredClone(node.script) } : {}),
-      node_ref: { id: node.id, name: node.name, revision: node.revision },
-    };
+    if (draft.nodes.includes(node.id)) {
+      setFormError(`Node "${node.name}" is already in this workflow.`);
+      return;
+    }
     const position = nextNodePosition();
-    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, workflowNode] }));
-    setPositions((prev) => ({ ...prev, [id]: position }));
-    setSelectedId(id);
+    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node.id] }));
+    setPositions((prev) => ({ ...prev, [node.id]: position }));
+    setSelectedId(node.id);
     setFormError(null);
   };
 
@@ -669,7 +533,7 @@ export function WorkflowEditorPage() {
       }
       return {
         ...prev,
-        nodes: prev.nodes.filter((node) => node.id !== id),
+        nodes: prev.nodes.filter((nodeId) => nodeId !== id),
         edges: prev.edges.filter((edge) => edge.from !== id && edge.to !== id),
         rework,
       };
@@ -679,8 +543,8 @@ export function WorkflowEditorPage() {
       delete next[id];
       return next;
     });
-    const remaining = draft.nodes.filter((node) => node.id !== id);
-    setSelectedId(remaining[0]?.id ?? null);
+    const remaining = draft.nodes.filter((nodeId) => nodeId !== id);
+    setSelectedId(remaining[0] ?? null);
     setSelectedEdgeId(null);
   };
 
@@ -692,15 +556,6 @@ export function WorkflowEditorPage() {
     }));
     setSelectedEdgeId(null);
     setFormError(null);
-  };
-
-  const defaultAgentId = (): string =>
-    runtimeList.find((runtime) => runtime.adapter === 'builtin:codex')?.id ??
-    runtimeList[0]?.id ??
-    'fake';
-
-  const setIo = (node: WorkflowNode, field: 'inputs' | 'outputs', list: IoSpec[]) => {
-    updateNode(node.id, { [field]: list } as Partial<WorkflowNode>);
   };
 
   const save = async () => {
@@ -718,12 +573,12 @@ export function WorkflowEditorPage() {
           setFeedback('Validation failed — workflow was not saved.');
           return;
       }
-      const saved = await api<WorkflowDefinition>(
+      const saved = await api<WorkflowLibraryEntry>(
         `/api/workflows/${encodeURIComponent(workflowId)}`,
         {
           method: 'PUT',
           body: draft,
-          ifMatch: workflowQuery.data?.revision ?? draft.revision,
+          ifMatch: workflowQuery.data?.workflow.revision ?? draft.revision,
         },
       );
       setDirty(false);
@@ -732,7 +587,11 @@ export function WorkflowEditorPage() {
       // response without triggering the reset-on-reload effect below.
       loadedRevisionRef.current = saved.revision;
       setDraft((prev) => (prev ? { ...prev, revision: saved.revision } : prev));
-      queryClient.setQueryData(['workflow', workflowId], saved);
+      queryClient.setQueryData(
+        ['workflow', workflowId],
+        (previous: { workflow: WorkflowLibraryEntry; nodes: NodeSummary[] } | undefined) =>
+          previous ? { ...previous, workflow: saved } : previous,
+      );
       await queryClient.invalidateQueries({ queryKey: ['workflows'] });
     } catch (err) {
       setFormError(errorMessage(err));
@@ -745,21 +604,24 @@ export function WorkflowEditorPage() {
 
   const rfNodes: Node<WorkflowFlowData>[] = useMemo(() => {
     if (!draft) return [];
-    return draft.nodes.map((node) => ({
-      id: node.id,
+    return draft.nodes.map((nodeId) => {
+      const node = nodeById.get(nodeId);
+      return {
+      id: nodeId,
       type: 'workflow',
-      position: positions[node.id] ?? { x: 0, y: 0 },
+      position: positions[nodeId] ?? { x: 0, y: 0 },
       data: {
-        title: node.title,
-        passMethod: passMethodLabel(node.pass_method),
-        automation: node.ai ? runtimeName(node.ai.agent) : node.script ? 'Script' : null,
-        selected: node.id === selectedId,
+        title: node?.name ?? nodeId,
+        passMethod: node ? passMethodLabel(node.pass_method) : 'Missing node',
+        automation: node?.ai ? runtimeName(node.ai.agent) : node?.script ? 'Script' : null,
+        selected: nodeId === selectedId,
       },
-      selected: node.id === selectedId,
+      selected: nodeId === selectedId,
       draggable: true,
       connectable: true,
-    }));
-  }, [draft, positions, selectedId, runtimes.data]);
+      };
+    });
+  }, [draft, positions, selectedId, nodeById, runtimes.data]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
@@ -783,7 +645,7 @@ export function WorkflowEditorPage() {
       };
     });
     for (const [reviewId, targetId] of Object.entries(draft.rework)) {
-      if (!draft.nodes.some((n) => n.id === reviewId) || !draft.nodes.some((n) => n.id === targetId)) {
+      if (!draft.nodes.includes(reviewId) || !draft.nodes.includes(targetId)) {
         continue;
       }
       edges.push({
@@ -859,7 +721,8 @@ export function WorkflowEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        Changes only apply to new projects.
+        Workflows reference shared nodes from the Node Library. Editing a node changes every
+        workflow that uses it; existing projects keep their own workflow snapshot.
       </InfoBanner>
 
       <div className="card workflow-config-card">
@@ -1210,6 +1073,7 @@ export function WorkflowEditorPage() {
                     key={node.id}
                     type="button"
                     className="node-palette-button"
+                    disabled={draft.nodes.includes(node.id)}
                     title={node.description || `Add node from ${node.name}`}
                     onClick={() => addNode(node)}
                   >
@@ -1238,25 +1102,25 @@ export function WorkflowEditorPage() {
               </span>
             </div>
             <div className="node-chip-row">
-              {draft.nodes.map((node) => (
+              {draft.nodes.map((nodeId) => {
+                const node = nodeById.get(nodeId);
+                return (
                 <button
-                  key={node.id}
+                  key={nodeId}
                   type="button"
-                  className={`node-chip ${node.id === selectedId ? 'selected' : ''}`}
+                  className={`node-chip ${nodeId === selectedId ? 'selected' : ''}`}
                   onClick={() => {
-                    setSelectedId(node.id);
+                    setSelectedId(nodeId);
                     setSelectedEdgeId(null);
                   }}
                 >
-                  <span className="node-chip-title">{node.title}</span>
-                  <span className="muted small">{passMethodLabel(node.pass_method)}</span>
+                  <span className="node-chip-title">{node?.name ?? nodeId}</span>
+                  <span className="muted small">
+                    {node ? passMethodLabel(node.pass_method) : 'Missing node'}
+                  </span>
                 </button>
-              ))}
-            </div>
-            <div className="button-row quick-node-actions">
-              <button type="button" className="button small" onClick={addBlankNode}>
-                + Add node
-              </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1274,17 +1138,17 @@ export function WorkflowEditorPage() {
               </div>
               <p>
                 <span className="muted small">From</span>{' '}
-                <strong>{selectedEdgeSource?.title ?? selectedEdge.from}</strong>
+                <strong>{selectedEdgeSource?.name ?? selectedEdge.from}</strong>
               </p>
               <p>
                 <span className="muted small">To</span>{' '}
-                <strong>{selectedEdgeTarget?.title ?? selectedEdge.to}</strong>
+                <strong>{selectedEdgeTarget?.name ?? selectedEdge.to}</strong>
               </p>
             </div>
           ) : selectedNode ? (
             <div className="card">
               <div className="card-head">
-                <h2>Node: {selectedNode.title}</h2>
+                <h2>Node: {selectedNode.name}</h2>
                 <button
                   type="button"
                   className="button small danger"
@@ -1295,85 +1159,34 @@ export function WorkflowEditorPage() {
                   Delete node
                 </button>
               </div>
-              <details className="prompt-details">
-                <summary>Advanced</summary>
-                <Field label="Node id" hint="Renaming updates edges and rework targets.">
-                  <input
-                    value={idInput}
-                    onChange={(event) => setIdInput(event.target.value)}
-                    onBlur={commitRename}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        commitRename();
-                      }
-                      if (event.key === 'Escape') setIdInput(selectedId ?? '');
-                    }}
-                  />
-                </Field>
-              </details>
-              <Field label="Title">
-                <input
-                  value={selectedNode.title}
-                  onChange={(event) => updateNode(selectedNode.id, { title: event.target.value })}
-                />
-              </Field>
-              {selectedNode.node_ref && (
-                <p className="muted small">
-                  From node “{selectedNode.node_ref.name}”. Changes to the node do not modify existing workflow nodes.
-                </p>
-              )}
-              <Field label="Pass method" hint="How this node becomes passed.">
-                <select
-                  value={selectedNode.pass_method}
-                  onChange={(event) =>
-                    setPassMethod(selectedNode.id, event.target.value as WorkflowNode['pass_method'])
-                  }
-                >
-                  {passMethods.map((method) => (
-                    <option key={method.value} value={method.value}>
-                      {method.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Max rounds" hint="Manual Retry explicitly overrides this limit.">
-                <input
-                  type="number"
-                  min={1}
-                  value={selectedNode.max_rounds ?? ''}
-                  placeholder={String(draft.defaults?.max_rounds ?? 3)}
-                  onChange={(event) =>
-                    updateNode(selectedNode.id, {
-                      max_rounds: event.target.value === '' ? undefined : Number(event.target.value),
-                    })
-                  }
-                />
-              </Field>
-              {(selectedNode.ai || selectedNode.script) && (
-                <Field
-                  label="Execution worker"
-                  hint={`Choose the workflow default (${draft.worker ?? 'local'}) or a predefined worker.`}
-                >
-                  <select
-                    value={selectedNode.worker ?? ''}
-                    onChange={(event) =>
-                      updateNode(selectedNode.id, {
-                        worker: event.target.value || undefined,
-                      })
-                    }
-                  >
-                    <option value="">
-                      Use workflow default ({draft.worker ?? 'local'})
-                    </option>
-                    {nodeWorkerOptions.map((name) => (
-                      <option key={name} value={name}>
-                        {name === 'local' ? 'Local (coordinator)' : name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
+              <p className="muted small">
+                This workflow references the shared node “{selectedNode.name}”. Node
+                configuration is owned by the Node Library.
+              </p>
+              <Link
+                to={`/nodes/${encodeURIComponent(selectedNode.id)}`}
+                className="button small"
+              >
+                Edit node
+              </Link>
+              <dl className="definition-list">
+                <dt>Pass method</dt>
+                <dd>{passMethodLabel(selectedNode.pass_method)}</dd>
+                <dt>Inputs</dt>
+                <dd>{selectedNode.inputs.map((input) => input.path).join(', ') || 'None'}</dd>
+                <dt>Outputs</dt>
+                <dd>{selectedNode.outputs.map((output) => output.path).join(', ') || 'None'}</dd>
+                <dt>Automation</dt>
+                <dd>
+                  {selectedNode.ai
+                    ? `AI (${selectedNode.ai.agent})`
+                    : selectedNode.script
+                      ? 'TypeScript script'
+                      : 'None (manual)'}
+                </dd>
+                <dt>Skills</dt>
+                <dd>{selectedNode.ai?.skills?.join(', ') || 'None'}</dd>
+              </dl>
               {selectedNode.pass_method === 'review' && (
                 <Field label="Rework target" hint="Required for review nodes; must be an ancestor.">
                   <select
@@ -1382,172 +1195,15 @@ export function WorkflowEditorPage() {
                   >
                     <option value="">(select target)</option>
                     {draft.nodes
-                      .filter((node) => node.id !== selectedNode.id)
-                      .map((node) => (
-                        <option key={node.id} value={node.id}>
-                          {node.title}
+                      .filter((nodeId) => nodeId !== selectedNode.id)
+                      .map((nodeId) => (
+                        <option key={nodeId} value={nodeId}>
+                          {nodeById.get(nodeId)?.name ?? nodeId}
                         </option>
                       ))}
                   </select>
                 </Field>
               )}
-
-              <div className="sidebar-section">
-                <div className="card-head">
-                  <h3>Inputs</h3>
-                  <button
-                    type="button"
-                    className="button small"
-                    onClick={() => setIo(selectedNode, 'inputs', [...selectedNode.inputs, { path: '', required: true }])}
-                  >
-                    + Input
-                  </button>
-                </div>
-                {selectedNode.inputs.length === 0 && <p className="muted small">No declared inputs.</p>}
-                {selectedNode.inputs.map((io, index) => (
-                  <div className="io-row" key={index}>
-                    <input
-                      value={io.path}
-                      placeholder="team-a/notes.md or team-a/"
-                      onChange={(event) =>
-                        setIo(
-                          selectedNode,
-                          'inputs',
-                          selectedNode.inputs.map((item, i) =>
-                            i === index ? { ...item, path: event.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                    <label className="checkbox">
-                      <input
-                        type="checkbox"
-                        checked={io.required}
-                        onChange={(event) =>
-                          setIo(
-                            selectedNode,
-                            'inputs',
-                            selectedNode.inputs.map((item, i) =>
-                              i === index ? { ...item, required: event.target.checked } : item,
-                            ),
-                          )
-                        }
-                      />
-                      Required
-                    </label>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label="Remove input"
-                      onClick={() =>
-                        setIo(
-                          selectedNode,
-                          'inputs',
-                          selectedNode.inputs.filter((_item, i) => i !== index),
-                        )
-                      }
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="sidebar-section">
-                <div className="card-head">
-                  <h3>Outputs</h3>
-                  <button
-                    type="button"
-                    className="button small"
-                    onClick={() => setIo(selectedNode, 'outputs', [...selectedNode.outputs, { path: '', required: true }])}
-                  >
-                    + Output
-                  </button>
-                </div>
-                <p className="muted small">
-                  Mark an output as rework material to send its current snapshot to an upstream node when this
-                  node requests rework.
-                </p>
-                {selectedNode.outputs.length === 0 && <p className="muted small">No declared outputs.</p>}
-                {selectedNode.outputs.map((io, index) => (
-                  <div className="io-row" key={index}>
-                    <input
-                      value={io.path}
-                      placeholder="team-b/prd.md"
-                      onChange={(event) =>
-                        setIo(
-                          selectedNode,
-                          'outputs',
-                          selectedNode.outputs.map((item, i) =>
-                            i === index ? { ...item, path: event.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                    <label className="checkbox">
-                      <input
-                        type="checkbox"
-                        checked={io.required}
-                        onChange={(event) =>
-                          setIo(
-                            selectedNode,
-                            'outputs',
-                            selectedNode.outputs.map((item, i) =>
-                              i === index ? { ...item, required: event.target.checked } : item,
-                            ),
-                          )
-                        }
-                      />
-                      Required
-                    </label>
-                    <label className="checkbox" title="Send this output snapshot to an upstream target when this node requests rework">
-                      <input
-                        type="checkbox"
-                        checked={!!io.rework_carry}
-                        onChange={(event) =>
-                          setIo(
-                            selectedNode,
-                            'outputs',
-                            selectedNode.outputs.map((item, i) =>
-                              i === index ? { ...item, rework_carry: event.target.checked } : item,
-                            ),
-                          )
-                        }
-                      />
-                      Carry on rework
-                    </label>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label="Remove output"
-                      onClick={() =>
-                        setIo(
-                          selectedNode,
-                          'outputs',
-                          selectedNode.outputs.filter((_item, i) => i !== index),
-                        )
-                      }
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <WorkerEditor
-                ai={selectedNode.ai}
-                script={selectedNode.script}
-                runtimeList={runtimeList}
-                defaultAgent={defaultAgentId()}
-                defaultRetries={draft?.defaults?.ai_retries ?? 2}
-                defaultTimeoutSeconds={draft?.defaults?.ai_timeout_seconds ?? 1800}
-                onChange={(next) =>
-                  updateNode(selectedNode.id, {
-                    ai: next.ai,
-                    script: next.script,
-                  })
-                }
-              />
             </div>
           ) : (
             <div className="card">

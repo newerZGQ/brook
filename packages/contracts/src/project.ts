@@ -30,6 +30,16 @@ export const projectSourceSchema = z.object({
 });
 export type ProjectSource = z.infer<typeof projectSourceSchema>;
 
+export const projectSkillSnapshotSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  revision: z.number().int().positive(),
+  sha256: z.string(),
+  /** Project-relative path of the freed skill snapshot. */
+  path: z.string().min(1),
+});
+export type ProjectSkillSnapshot = z.infer<typeof projectSkillSnapshotSchema>;
+
 export const projectSchema = z.object({
   schema: z.literal('project/v1'),
   id: z.string().min(1),
@@ -55,6 +65,8 @@ export const projectSchema = z.object({
     .default([]),
   /** Workflow initial inputs copied or created for this project. */
   initial_inputs: z.array(projectInitialInputSchema).default([]),
+  /** Application-level skills resolved and copied when the project was created. */
+  skill_snapshots: z.array(projectSkillSnapshotSchema).default([]),
 });
 export type ProjectMeta = z.infer<typeof projectSchema>;
 

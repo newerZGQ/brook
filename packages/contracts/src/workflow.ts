@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { askUserLevelSchema } from './question.js';
+import { skillIdSchema } from './skill.js';
 
 export const passMethodSchema = z.enum(['owner_submit', 'ai_ready', 'review']);
 export type PassMethod = z.infer<typeof passMethodSchema>;
@@ -68,6 +69,8 @@ export const aiSpecSchema = z.object({
    * legacy definitions; new definitions use an explicit level.
    */
   ask_user_level: askUserLevelSchema.optional(),
+  /** Application-level skills selected for this node. */
+  skills: z.array(skillIdSchema).default([]),
 });
 export type AiSpec = z.infer<typeof aiSpecSchema>;
 
@@ -194,8 +197,40 @@ export const nodeSchema = z.object({
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
+  /** Execution worker override. Absent uses the workflow default. */
+  worker: workerTargetSchema.optional(),
 });
 export type NodeDefinition = z.infer<typeof nodeSchema>;
+
+/**
+ * Application-level workflow definition. It stores only references to nodes
+ * from the node library; node definitions are resolved when validating,
+ * compiling, or creating a project.
+ */
+export const workflowLibraryEntrySchema = z.object({
+  schema: z.literal('workflow-definition/v2'),
+  id: z.string().min(1).max(100),
+  name: z.string().min(1),
+  revision: z.number().int().positive().default(1),
+  description: z.string().optional(),
+  initial_inputs: z.array(initialInputDocumentSchema).default([]),
+  /** Default execution worker for automated nodes. `local` when absent. */
+  worker: workerTargetSchema.optional(),
+  /** Extra paths returned from remote attempts. Required outputs always return. */
+  return_paths: z.array(returnPathValueSchema).default([]),
+  defaults: workflowDefaultsSchema.optional(),
+  /** Node-library ids in this workflow. Each node may appear at most once. */
+  nodes: z.array(workflowNodeIdSchema).min(1),
+  edges: z.array(edgeSchema).default([]),
+  rework: z.record(z.string(), z.string()).default({}),
+});
+export type WorkflowLibraryEntry = z.infer<typeof workflowLibraryEntrySchema>;
+
+export const workflowDetailSchema = z.object({
+  workflow: workflowLibraryEntrySchema,
+  nodes: z.array(nodeSchema),
+});
+export type WorkflowDetail = z.infer<typeof workflowDetailSchema>;
 
 
 export const projectWorkflowSchema = z.object({
@@ -236,9 +271,12 @@ export const nodeSummarySchema = z.object({
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
+  worker: workerTargetSchema.optional(),
   hasAi: z.boolean(),
   hasScript: z.boolean(),
   defaultAgent: z.string().optional(),
+  /** Number of workflow-library entries currently referencing this node. */
+  usedByWorkflows: z.number().int().nonnegative().optional(),
   validation: validationResultSchema,
 });
 export type NodeSummary = z.infer<typeof nodeSummarySchema>;

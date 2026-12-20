@@ -38,6 +38,7 @@ export const appConfigSchema = z.object({
       workflows: z.string().optional(),
       nodes: z.string().optional(),
       blueprints: z.string().optional(),
+      skills: z.string().optional(),
       projects: z.string().optional(),
     })
     .default({}),

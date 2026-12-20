@@ -1,4 +1,5 @@
-import type { AiSpec, ScriptSpec } from '@brook/contracts';
+import type { AiSpec, ScriptSpec, SkillSummary } from '@brook/contracts';
+import { Link } from 'react-router-dom';
 import type { RuntimeInfo } from './types';
 import { agentAdapterLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
@@ -32,6 +33,7 @@ export function WorkerEditor({
   script,
   runtimeList,
   defaultAgent,
+  skills,
   defaultRetries,
   defaultTimeoutSeconds,
   onChange,
@@ -40,6 +42,7 @@ export function WorkerEditor({
   script?: ScriptSpec;
   runtimeList: RuntimeInfo[];
   defaultAgent: string;
+  skills: SkillSummary[];
   defaultRetries: number;
   defaultTimeoutSeconds: number;
   onChange: (next: WorkerValue) => void;
@@ -56,6 +59,7 @@ export function WorkerEditor({
         ai: ai ?? {
           agent: defaultAgent,
           prompt: '',
+          skills: [],
           retries: defaultRetries,
           timeout_seconds: defaultTimeoutSeconds,
           ask_user_level: 'medium',
@@ -184,6 +188,51 @@ export function WorkerEditor({
               onChange={(event) => updateAi({ prompt: event.target.value })}
             />
           </Field>
+          <Field
+            label="Skills"
+            hint="Shared instructions from the Skill Library. Changes to a selected skill apply to every node using it."
+          >
+            {skills.length === 0 ? (
+              <p className="muted small">
+                No skills yet. Create shared instructions in the Skill Library.
+              </p>
+            ) : (
+              <div className="skill-checklist">
+                {skills.map((skill) => {
+                  const checked = ai.skills.includes(skill.id);
+                  return (
+                    <label className="checkbox skill-checklist-row" key={skill.id}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) => {
+                          if (event.target.checked) {
+                            updateAi({ skills: [...ai.skills, skill.id] });
+                          } else {
+                            updateAi({
+                              skills: ai.skills.filter((id) => id !== skill.id),
+                            });
+                          }
+                        }}
+                      />
+                      <span>
+                        <strong>{skill.name}</strong>{' '}
+                        <span className="muted small">
+                          ({skill.id}, rev {skill.revision})
+                        </span>
+                        {skill.description ? (
+                          <span className="muted small"> — {skill.description}</span>
+                        ) : null}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </Field>
+          <p className="muted small">
+            <Link to="/skills">Manage skills</Link> to edit shared instructions.
+          </p>
           <AskUserLevelField
             value={ai.ask_user_level}
             onChange={(level) => updateAi({ ask_user_level: level })}

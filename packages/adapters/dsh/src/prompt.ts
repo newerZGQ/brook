@@ -2,6 +2,7 @@ import {
   answeredQuestionsLines,
   questionPolicyLines,
   reworkDocumentLines,
+  skillLines,
   taskHeaderLines,
 } from '@brook/agent-adapter-kit';
 import type { AttemptRequest } from '@brook/agent-runtime';
@@ -14,6 +15,7 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   lines.push('');
   lines.push(task.prompt);
   lines.push('');
+  lines.push(...skillLines(task));
   lines.push('## Declared inputs (read-only snapshots)');
   lines.push('');
   if (task.inputs.length === 0) {

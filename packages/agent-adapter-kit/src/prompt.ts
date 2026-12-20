@@ -14,6 +14,26 @@ export function taskHeaderLines(task: TaskPackage): string[] {
   ];
 }
 
+/** Reusable instruction skills selected by the node definition. */
+export function skillLines(task: TaskPackage): string[] {
+  if (!task.skills || task.skills.length === 0) return [];
+  const lines: string[] = [
+    '## Skills',
+    '',
+    'The project owner selected these reusable instruction skills for this node. Follow them together with the stage task.',
+    '',
+  ];
+  for (const skill of task.skills) {
+    lines.push(
+      `### ${skill.name} (${skill.id}, revision ${skill.revision}, SHA-256 ${skill.sha256})`,
+    );
+    lines.push('');
+    lines.push(skill.instructions);
+    lines.push('');
+  }
+  return lines;
+}
+
 /**
  * Owner-question policy section. `toolReference` is adapter-specific text such
  * as `workflow_ask_user(question)`; the budget and behavior policy stay shared.

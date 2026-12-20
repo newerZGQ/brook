@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { nextCopyName, type WorkflowDefinition } from '@brook/contracts';
+import { nextCopyName, type WorkflowLibraryEntry } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useWorkflows } from '../hooks';
 import {
@@ -14,9 +14,9 @@ import {
 } from '../components';
 import type { WorkflowSummary } from '../types';
 
-function starterWorkflow(name: string): Omit<WorkflowDefinition, 'id'> {
+function starterWorkflow(name: string): Omit<WorkflowLibraryEntry, 'id'> {
   return {
-    schema: 'workflow-definition/v1',
+    schema: 'workflow-definition/v2',
     name,
     revision: 1,
     description: '',
@@ -31,15 +31,7 @@ function starterWorkflow(name: string): Omit<WorkflowDefinition, 'id'> {
       },
     ],
     defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
-    nodes: [
-      {
-        id: 'step-1',
-        title: 'Step 1',
-        pass_method: 'owner_submit',
-        inputs: [],
-        outputs: [],
-      },
-    ],
+    nodes: ['owner-submit'],
     edges: [],
     rework: {},
   };
@@ -58,7 +50,7 @@ export function WorkflowsPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      api<WorkflowDefinition>('/api/workflows', {
+      api<WorkflowLibraryEntry>('/api/workflows', {
         method: 'POST',
         body: { workflow: starterWorkflow(newName.trim()) },
       }),
@@ -72,7 +64,7 @@ export function WorkflowsPage() {
 
   const duplicate = useMutation({
     mutationFn: () =>
-      api<WorkflowDefinition>(`/api/workflows/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
+      api<WorkflowLibraryEntry>(`/api/workflows/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
         body: { name: duplicateName.trim() },
       }),
@@ -122,7 +114,7 @@ export function WorkflowsPage() {
         <Loading label="Loading workflows…" />
       ) : (workflows.data ?? []).length === 0 ? (
         <EmptyState title="No workflows">
-          <p>Create a workflow to define a fixed workflow before creating projects.</p>
+          <p>Create a workflow from shared nodes before creating projects.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
@@ -136,6 +128,9 @@ export function WorkflowsPage() {
                   <div className="muted small">
                     {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'} ·{' '}
                     {workflow.initialInputCount} initial input{workflow.initialInputCount === 1 ? '' : 's'}
+                    {workflow.usedByBlueprints > 0
+                      ? ` · used by ${workflow.usedByBlueprints} blueprint${workflow.usedByBlueprints === 1 ? '' : 's'}`
+                      : ''}
                   </div>
                 </div>
                 {!workflow.validation.valid && <span className="pill bad">Invalid</span>}
@@ -208,7 +203,10 @@ export function WorkflowsPage() {
           <Field label="Name" hint="Names must be unique in the workflow library.">
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" autoFocus />
           </Field>
-          <p className="muted small">Starts with one owner-submit node and one initial input.</p>
+          <p className="muted small">
+            Starts with the shared “Owner Submit” node and one initial input. Add more nodes from
+            the Node Library in the editor.
+          </p>
         </Modal>
       )}
 

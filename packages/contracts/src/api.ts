@@ -66,6 +66,7 @@ export const sseEventSchema = z.object({
     'attempt.changed',
     'workflow.changed',
     'blueprint.changed',
+    'skill.changed',
     'worker.changed',
   ]),
   projectId: z.string().optional(),

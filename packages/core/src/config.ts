@@ -36,6 +36,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       workflows: path.join(appDataDir, 'workflows'),
       nodes: path.join(appDataDir, 'nodes'),
       blueprints: path.join(appDataDir, 'blueprints'),
+      skills: path.join(appDataDir, 'skills'),
       projects: path.join(appDataDir, 'projects'),
     },
   });
@@ -143,6 +144,7 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
     parsed.paths.blueprints,
     path.join(appDataDir, 'blueprints'),
   );
+  parsed.paths.skills = resolvePath(appDataDir, parsed.paths.skills, path.join(appDataDir, 'skills'));
   parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
   return parsed;
 }

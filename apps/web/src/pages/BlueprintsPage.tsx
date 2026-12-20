@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { nextCopyName, type Blueprint, type WorkflowDefinition } from '@brook/contracts';
+import { nextCopyName, type Blueprint } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useBlueprints, useWorkflows } from '../hooks';
 import {
@@ -12,21 +12,22 @@ import {
   Modal,
   PageHeader,
 } from '../components';
-import type { BlueprintSummary } from '../types';
+import type { BlueprintSummary, WorkflowSummary } from '../types';
 
 function starterBlueprint(
   name: string,
-  workflow: WorkflowDefinition,
+  workflow: WorkflowSummary,
 ): Omit<Blueprint, 'id'> {
   return {
-    schema: 'blueprint/v1',
+    schema: 'blueprint/v2',
     name,
+    revision: 1,
     description: '',
     segments: [
       {
         key: 'main',
         name: workflow.name,
-        workflow,
+        workflow_id: workflow.id,
       },
     ],
     handoffs: [],
@@ -50,9 +51,8 @@ export function BlueprintsPage() {
 
   const create = useMutation({
     mutationFn: async () => {
-      const workflow = await api<WorkflowDefinition>(
-        `/api/workflows/${encodeURIComponent(initialWorkflowId)}`,
-      );
+      const workflow = workflowList.find((item) => item.id === initialWorkflowId);
+      if (!workflow) throw new Error('Select a workflow first');
       return api<Blueprint>('/api/blueprints', {
         method: 'POST',
         body: { blueprint: starterBlueprint(newName.trim(), workflow) },
@@ -85,6 +85,7 @@ export function BlueprintsPage() {
       api<{ ok: boolean }>(`/api/blueprints/${encodeURIComponent(showDelete?.id ?? '')}`, {
         method: 'DELETE',
         body: {},
+        ifMatch: showDelete?.revision,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['blueprints'] });
@@ -97,7 +98,7 @@ export function BlueprintsPage() {
     <div>
       <PageHeader
         title="Blueprints"
-        subtitle="Reusable assemblies of workflows. A project copies one blueprint; updating a blueprint does not change existing projects."
+        subtitle="Reusable assemblies of shared workflows. Changing a referenced workflow changes this blueprint; existing projects keep their own snapshot."
         actions={
           <button
             type="button"
@@ -135,12 +136,6 @@ export function BlueprintsPage() {
                   </div>
                 </div>
                 {!blueprint.validation.valid && <span className="pill bad">Invalid</span>}
-                {blueprint.availableUpdates.length > 0 && (
-                  <span className="pill warn">
-                    {blueprint.availableUpdates.length} update
-                    {blueprint.availableUpdates.length === 1 ? '' : 's'}
-                  </span>
-                )}
               </div>
               {blueprint.description && <p className="muted small">{blueprint.description}</p>}
               {!blueprint.validation.valid && (
@@ -219,7 +214,7 @@ export function BlueprintsPage() {
               autoFocus
             />
           </Field>
-          <Field label="Starting workflow" hint="A snapshot of its current revision is copied into the blueprint.">
+          <Field label="Starting workflow" hint="The blueprint references the workflow; later workflow edits apply automatically.">
             <select
               value={initialWorkflowId}
               onChange={(event) => setInitialWorkflowId(event.target.value)}

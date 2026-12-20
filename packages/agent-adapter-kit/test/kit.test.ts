@@ -6,6 +6,7 @@ import {
   pickEnvironment,
   questionPolicyLines,
   reworkDocumentLines,
+  skillLines,
   taskHeaderLines,
 } from '../src/index.js';
 
@@ -29,6 +30,7 @@ function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
     questionLimit: 3,
     questionsUsed: 1,
     answeredQuestions: [],
+    skills: [],
     rules: [],
     ...overrides,
   };
@@ -81,6 +83,27 @@ describe('agent adapter kit', () => {
     expect(text).toContain('artifacts/review-report.md');
     expect(text).toContain('Issue: retry policy is missing.');
     expect(text).toContain('not declared inputs');
+  });
+
+  it('renders selected skill instructions with provenance', () => {
+    const lines = skillLines(
+      task({
+        skills: [
+          {
+            id: 'review-rubric',
+            name: 'Review Rubric',
+            revision: 2,
+            sha256: 'digest',
+            instructions: 'Always list blocking issues first.',
+          },
+        ],
+      }),
+    );
+    const text = lines.join('\n');
+    expect(text).toContain('Review Rubric');
+    expect(text).toContain('review-rubric');
+    expect(text).toContain('revision 2');
+    expect(text).toContain('Always list blocking issues first.');
   });
 
   it('filters child environments and caches health results', () => {

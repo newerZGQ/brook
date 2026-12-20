@@ -102,7 +102,7 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   await expect(page.getByText('Inbox is empty')).toBeVisible();
 });
 
-test('workflow editor validates and saves a duplicated workflow', async ({ page }) => {
+test('workflow editor opens the shared node editor and saves a duplicated workflow', async ({ page }) => {
   await page.goto('/workflows');
   await expect(page.getByRole('heading', { name: 'Workflow Library', level: 1 })).toBeVisible();
   const entry = page.locator('.card').filter({ hasText: 'Requirements Development' });
@@ -114,12 +114,12 @@ test('workflow editor validates and saves a duplicated workflow', async ({ page 
     page.getByRole('heading', { name: /E2E Workflow/ }),
   ).toBeVisible();
 
-  await page.getByRole('button', { name: '+ Add node' }).click();
-  await page.getByRole('button', { name: 'Save workflow' }).click();
-  await expect(page.getByText('Validation failed — workflow was not saved.')).toBeVisible();
-  await expect(page.getByText(/not reachable/).first()).toBeVisible();
+  await page.locator('.node-chip').filter({ hasText: 'PRD Draft' }).click();
+  await page.getByRole('link', { name: 'Edit node' }).click();
+  await expect(page).toHaveURL(/\/nodes\/prd-draft$/);
 
-  await page.getByRole('button', { name: 'Delete node' }).click();
+  await page.goto('/workflows/e2e-workflow');
+  await page.getByLabel('Name', { exact: true }).fill('E2E Workflow Renamed');
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.getByText('Workflow saved.')).toBeVisible();
 });

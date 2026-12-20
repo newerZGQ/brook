@@ -24,6 +24,15 @@ export interface WorkerToolset {
   writeArtifact(path: string, content: string): Promise<void>;
 }
 
+/** A skill snapshot resolved from the project when the attempt starts. */
+export interface TaskSkill {
+  id: string;
+  name: string;
+  revision: number;
+  sha256: string;
+  instructions: string;
+}
+
 export class WorkerToolError extends Error {
   constructor(
     readonly code: string,
@@ -75,6 +84,8 @@ export interface TaskPackage {
     question: string;
     answer: string;
   }>;
+  /** Skills selected by the node, in the order declared by its definition. */
+  skills: TaskSkill[];
   rules: string[];
 }
 

@@ -26,6 +26,8 @@ export interface NodeLibraryOptions {
   runtimeIds?: () => string[];
   /** Legacy logical profile ids, kept for old workflows/nodes. */
   profileIds?: () => string[];
+  /** Known skill ids, used to validate live references. */
+  skillIds?: () => string[];
 }
 
 export class NodeLibrary {
@@ -113,6 +115,10 @@ export class NodeLibrary {
     return ids && ids.length > 0 ? ids : undefined;
   }
 
+  private skills(): string[] | undefined {
+    return this.options.skillIds?.();
+  }
+
   async list(): Promise<NodeSummary[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
@@ -125,7 +131,11 @@ export class NodeLibrary {
       } catch {
         continue;
       }
-      const outcome = validateNode(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
+      const outcome = validateNode(data, {
+        runtimeIds: this.runtimes(),
+        profileIds: this.profiles(),
+        skillIds: this.skills(),
+      });
       if (!outcome.node) continue;
       out.push(nodeToSummary(outcome.node, outcome.result));
     }
@@ -141,7 +151,11 @@ export class NodeLibrary {
     } catch (err) {
       throw badRequest(`node "${id}" is not valid YAML: ${(err as Error).message}`);
     }
-    const outcome = validateNode(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
+    const outcome = validateNode(data, {
+      runtimeIds: this.runtimes(),
+      profileIds: this.profiles(),
+      skillIds: this.skills(),
+    });
     if (!outcome.node) {
       throw badRequest(`node "${id}" is invalid`, { errors: outcome.result.errors });
     }
@@ -149,11 +163,19 @@ export class NodeLibrary {
   }
 
   validate(input: unknown): ValidationResult {
-    return validateNode(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() }).result;
+    return validateNode(input, {
+      runtimeIds: this.runtimes(),
+      profileIds: this.profiles(),
+      skillIds: this.skills(),
+    }).result;
   }
 
   private validateForWrite(input: unknown): NodeDefinition {
-    const outcome = validateNode(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
+    const outcome = validateNode(input, {
+      runtimeIds: this.runtimes(),
+      profileIds: this.profiles(),
+      skillIds: this.skills(),
+    });
     if (!outcome.node || !outcome.result.valid) {
       throw badRequest('node validation failed', { errors: outcome.result.errors });
     }

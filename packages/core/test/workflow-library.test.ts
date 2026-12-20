@@ -15,7 +15,7 @@ afterEach(async () => {
 async function setupLibrary() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-workflows-'));
   dirs.push(dir);
-  const library = new WorkflowLibrary({ dir, profileIds: () => ['fake'] });
+  const library = new WorkflowLibrary({ dir });
   await library.init();
   return { dir, library };
 }
@@ -29,12 +29,12 @@ describe('workflow library', () => {
     await expect(library.delete('missing-workflow', 1)).rejects.toMatchObject({
       code: 'not_found',
     });
-    await library.delete('requirements-development', 3);
+    await library.delete('requirements-development', 4);
     await expect(library.get('requirements-development')).rejects.toMatchObject({
       code: 'not_found',
     });
 
-    const restarted = new WorkflowLibrary({ dir, profileIds: () => ['fake'] });
+    const restarted = new WorkflowLibrary({ dir });
     await restarted.init();
     const workflows = await restarted.list();
     expect(workflows.some((workflow) => workflow.id === 'requirements-development')).toBe(false);
@@ -49,7 +49,7 @@ describe('workflow library', () => {
       workflow.revision,
     );
 
-    const restarted = new WorkflowLibrary({ dir, profileIds: () => ['fake'] });
+    const restarted = new WorkflowLibrary({ dir });
     await restarted.init();
     const reloaded = await restarted.get('requirements-development');
     expect(reloaded.initial_inputs).toEqual([]);
@@ -58,11 +58,9 @@ describe('workflow library', () => {
   it('generates workflow ids and enforces unique workflow names', async () => {
     const { library } = await setupLibrary();
     const base = {
-      schema: 'workflow-definition/v1',
+      schema: 'workflow-definition/v2',
       name: 'Delivery Flow',
-      nodes: [
-        { id: 'step-1', title: 'Step 1', pass_method: 'owner_submit', inputs: [], outputs: [] },
-      ],
+      nodes: ['owner-submit'],
     };
     const created = await library.create(base);
     expect(created.id).toBe('delivery-flow');

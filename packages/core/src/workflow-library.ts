@@ -1,10 +1,13 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import type { ValidationResult, WorkflowDefinition } from '@brook/contracts';
+import {
+  workflowLibraryEntrySchema,
+  type ValidationResult,
+  type WorkflowLibraryEntry,
+} from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
-import { validateWorkflowDefinition } from './workflow.js';
 import { REQUIREMENTS_DEVELOPMENT_WORKFLOW } from './builtin-workflow.js';
 import {
   assertUniqueName,
@@ -17,23 +20,15 @@ import {
 
 const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
-export interface WorkflowSummary {
-  id: string;
-  name: string;
-  revision: number;
-  description?: string;
-  nodeCount: number;
-  initialInputCount: number;
-  validation: ValidationResult;
-}
-
 export interface WorkflowLibraryOptions {
   dir: string;
-  runtimeIds?: () => string[];
-  /** Legacy logical profile ids, kept for old workflow copies. */
-  profileIds?: () => string[];
 }
 
+/**
+ * Storage for application-level workflow definitions. A workflow stores only
+ * node-library ids; resolution against the node library happens before
+ * validation, project creation, or UI read models.
+ */
 export class WorkflowLibrary {
   constructor(private readonly options: WorkflowLibraryOptions) {}
 
@@ -75,96 +70,78 @@ export class WorkflowLibrary {
 
   async init(): Promise<void> {
     await ensureDir(this.dir);
-    await this.migrateLegacyFiles();
     const deletedBuiltins = await this.readDeletedBuiltins();
     const builtinFiles = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
-    if (!builtinFiles.some((f) => path.parse(f).name === REQUIREMENTS_DEVELOPMENT_WORKFLOW.id)) {
-      if (!deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id)) {
-        await atomicWrite(
-          this.fileFor(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id),
-          toYaml(REQUIREMENTS_DEVELOPMENT_WORKFLOW),
-        );
-      }
-      return;
-    }
-    if (deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id)) {
-      return;
+    const hasBuiltin = builtinFiles.some(
+      (f) => path.parse(f).name === REQUIREMENTS_DEVELOPMENT_WORKFLOW.id,
+    );
+    if (!hasBuiltin && !deletedBuiltins.has(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id)) {
+      await atomicWrite(
+        this.fileFor(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id),
+        toYaml(REQUIREMENTS_DEVELOPMENT_WORKFLOW),
+      );
     }
   }
 
-  /** Legacy workflow-template files adopt the new schema and node provenance key. */
-  private async migrateLegacyFiles(): Promise<void> {
-    const files = (await fs.readdir(this.dir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
-    for (const file of files) {
-      const abs = path.join(this.dir, file);
-      let data: Record<string, unknown> | null;
-      try {
-        const parsed = YAML.parse(await fs.readFile(abs, 'utf8'));
-        data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : null;
-      } catch {
-        continue;
-      }
-      if (!data) continue;
-      let changed = false;
-      if (data.schema === 'workflow-template/v1') {
-        data.schema = 'workflow-definition/v1';
-        changed = true;
-      }
-      if (Array.isArray(data.nodes)) {
-        for (const node of data.nodes) {
-          if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
-          const record = node as Record<string, unknown>;
-          if ('card' in record && record.node_ref === undefined) {
-            record.node_ref = record.card;
-            delete record.card;
-            changed = true;
-          }
-        }
-      }
-      if (changed) await atomicWrite(abs, toYaml(data));
+  private validateForWrite(input: unknown): WorkflowLibraryEntry {
+    const parsed = workflowLibraryEntrySchema.safeParse(input);
+    if (!parsed.success) {
+      throw badRequest('workflow validation failed', { errors: parsed.error.issues });
     }
+    if (!WORKFLOW_ID_PATTERN.test(parsed.data.id)) {
+      throw badRequest('workflow id must match ^[a-z0-9][a-z0-9-]*$');
+    }
+    return parsed.data;
   }
 
-  private profiles(): string[] | undefined {
-    const ids = this.options.profileIds?.();
-    return ids && ids.length > 0 ? ids : undefined;
+  private validate(input: unknown): ValidationResult {
+    const parsed = workflowLibraryEntrySchema.safeParse(input);
+    if (parsed.success && WORKFLOW_ID_PATTERN.test(parsed.data.id)) {
+      return { valid: true, errors: [], warnings: [] };
+    }
+    return {
+      valid: false,
+      errors: parsed.success
+        ? [
+            {
+              code: 'schema',
+              message: 'workflow id must match ^[a-z0-9][a-z0-9-]*$',
+              path: 'id',
+              severity: 'error',
+            },
+          ]
+        : parsed.error.issues.map((issue) => ({
+            code: 'schema',
+            message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+            path: issue.path.join('.'),
+            severity: 'error' as const,
+          })),
+      warnings: [],
+    };
   }
 
-  private runtimes(): string[] | undefined {
-    const ids = this.options.runtimeIds?.();
-    return ids && ids.length > 0 ? ids : undefined;
+  validateEntry(input: unknown): ValidationResult {
+    return this.validate(input);
   }
 
-  async list(): Promise<WorkflowSummary[]> {
+  async list(): Promise<WorkflowLibraryEntry[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
-    const out: WorkflowSummary[] = [];
+    const out: WorkflowLibraryEntry[] = [];
     for (const file of files.sort()) {
-      const raw = await fs.readFile(path.join(this.dir, file), 'utf8');
-      let data: unknown;
       try {
-        data = YAML.parse(raw);
+        const parsed = workflowLibraryEntrySchema.safeParse(
+          YAML.parse(await fs.readFile(path.join(this.dir, file), 'utf8')),
+        );
+        if (parsed.success) out.push(parsed.data);
       } catch {
-        continue;
+        // Malformed entries stay on disk and are skipped by the list.
       }
-      const outcome = validateWorkflowDefinition(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
-      if (!outcome.workflow) continue;
-      out.push({
-        id: outcome.workflow.id,
-        name: outcome.workflow.name,
-        revision: outcome.workflow.revision,
-        description: outcome.workflow.description,
-        nodeCount: outcome.workflow.nodes.length,
-        initialInputCount: outcome.workflow.initial_inputs.length,
-        validation: outcome.result,
-      });
     }
     return out;
   }
 
-  async get(id: string): Promise<WorkflowDefinition> {
+  async get(id: string): Promise<WorkflowLibraryEntry> {
     const raw = await fs.readFile(this.fileFor(id), 'utf8').catch(() => null);
     if (raw === null) throw notFound(`workflow not found: ${id}`);
     let data: unknown;
@@ -173,30 +150,14 @@ export class WorkflowLibrary {
     } catch (err) {
       throw badRequest(`workflow "${id}" is not valid YAML: ${(err as Error).message}`);
     }
-    const outcome = validateWorkflowDefinition(data, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
-    if (!outcome.workflow) {
-      throw badRequest(`workflow "${id}" is invalid`, { errors: outcome.result.errors });
+    const parsed = workflowLibraryEntrySchema.safeParse(data);
+    if (!parsed.success) {
+      throw badRequest(`workflow "${id}" is invalid`, { errors: parsed.error.issues });
     }
-    return outcome.workflow;
+    return parsed.data;
   }
 
-  validate(input: unknown): ValidationResult {
-    return validateWorkflowDefinition(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() }).result;
-  }
-
-  private validateForWrite(input: unknown): WorkflowDefinition {
-    const outcome = validateWorkflowDefinition(input, { runtimeIds: this.runtimes(), profileIds: this.profiles() });
-    if (!outcome.workflow || !outcome.result.valid) {
-      throw badRequest('workflow validation failed', { errors: outcome.result.errors });
-    }
-    if (!WORKFLOW_ID_PATTERN.test(outcome.workflow.id)) {
-      throw badRequest('workflow id must match ^[a-z0-9][a-z0-9-]*$');
-    }
-    // Structural validation must not depend on the id check above.
-    return outcome.workflow;
-  }
-
-  async create(input: unknown): Promise<WorkflowDefinition> {
+  async create(input: unknown): Promise<WorkflowLibraryEntry> {
     const prepared = await withGeneratedId(input, {
       prefix: 'workflow',
       exists: (id) => this.exists(id),
@@ -210,7 +171,11 @@ export class WorkflowLibrary {
     return workflow;
   }
 
-  async update(id: string, input: unknown, expectedRevision?: number): Promise<WorkflowDefinition> {
+  async update(
+    id: string,
+    input: unknown,
+    expectedRevision?: number,
+  ): Promise<WorkflowLibraryEntry> {
     const current = await this.get(id);
     if (expectedRevision !== undefined && expectedRevision !== current.revision) {
       throw revisionConflict('workflow revision mismatch', {
@@ -218,7 +183,7 @@ export class WorkflowLibrary {
         actual: current.revision,
       });
     }
-    const incoming = trimNameInput(input) as Partial<WorkflowDefinition>;
+    const incoming = trimNameInput(input) as Partial<WorkflowLibraryEntry>;
     const workflow = this.validateForWrite({
       ...incoming,
       id,
@@ -229,7 +194,7 @@ export class WorkflowLibrary {
     return workflow;
   }
 
-  async duplicate(id: string, newId?: string, name?: string): Promise<WorkflowDefinition> {
+  async duplicate(id: string, newId?: string, name?: string): Promise<WorkflowLibraryEntry> {
     const source = await this.get(id);
     const existing = await this.list();
     const targetName =

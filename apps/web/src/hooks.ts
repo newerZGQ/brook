@@ -24,6 +24,10 @@ import type {
   RuntimeInfo,
   SystemInfo,
   WorkflowSummary,
+  WorkflowDetail,
+  BlueprintDetail,
+  Skill,
+  SkillSummary,
 } from './types';
 
 export function useProjects() {
@@ -94,7 +98,8 @@ export function useBlueprints() {
 export function useBlueprint(blueprintId: string) {
   return useQuery({
     queryKey: ['blueprint', blueprintId],
-    queryFn: () => api<Blueprint>(`/api/blueprints/${encodeURIComponent(blueprintId)}`),
+    queryFn: () =>
+      api<BlueprintDetail>(`/api/blueprints/${encodeURIComponent(blueprintId)}`),
     enabled: !!blueprintId,
   });
 }
@@ -103,8 +108,24 @@ export function useWorkflow(workflowId: string) {
   return useQuery({
     queryKey: ['workflow', workflowId],
     queryFn: () =>
-      api<WorkflowDefinition>(`/api/workflows/${encodeURIComponent(workflowId)}`),
+      api<WorkflowDetail>(`/api/workflows/${encodeURIComponent(workflowId)}`),
     enabled: !!workflowId,
+  });
+}
+
+export function useSkills() {
+  return useQuery({
+    queryKey: ['skills'],
+    queryFn: async () =>
+      (await api<{ skills: SkillSummary[] }>('/api/skills')).skills,
+  });
+}
+
+export function useSkill(skillId: string) {
+  return useQuery({
+    queryKey: ['library-skill', skillId],
+    queryFn: () => api<Skill>(`/api/skills/${encodeURIComponent(skillId)}`),
+    enabled: !!skillId,
   });
 }
 

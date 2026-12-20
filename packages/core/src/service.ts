@@ -19,11 +19,19 @@ import type {
   SseEvent,
   NodeSummary,
   NodeDefinition,
+  Skill,
+  SkillSummary,
+  ValidationIssue,
   ValidationResult,
   ProjectWorkflow,
   WorkflowDefinition,
+  WorkflowDetail,
+  WorkflowLibraryEntry,
 } from '@brook/contracts';
-import { blueprintSchema } from '@brook/contracts';
+import {
+  blueprintSchema,
+  workflowLibraryEntrySchema,
+} from '@brook/contracts';
 import { WorkerToolError } from '@brook/agent-runtime';
 import type {
   AgentRuntime,
@@ -32,6 +40,7 @@ import type {
 } from '@brook/agent-runtime';
 import {
   AppError,
+  preconditionFailed,
   runtimeUnavailable,
 } from './errors.js';
 import {
@@ -48,16 +57,19 @@ import {
 import { WorkflowLibrary } from './workflow-library.js';
 import { NodeLibrary } from './node-library.js';
 import { BlueprintLibrary } from './blueprint-library.js';
+import { SkillLibrary } from './skill-library.js';
 import {
   analyzeGraph,
-  validateWorkflowDefinition as validateWorkflowInput,
+  resolveWorkflowEntry,
 } from './workflow.js';
 import { saveAgentSettings } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
   compileBlueprint,
   sourceFromWorkflow,
+  type ResolvedBlueprintSegment,
 } from './blueprint.js';
+import type { BlueprintCompilation } from './blueprint.js';
 import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
 import { AttemptRegistry } from './attempt-registry.js';
 import { AttemptScheduler } from './scheduler.js';
@@ -142,6 +154,31 @@ export interface InboxAggregate {
   items: InboxItem[];
 }
 
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+  revision: number;
+  description?: string;
+  nodeCount: number;
+  nodeIds: string[];
+  initialInputCount: number;
+  usedByBlueprints: number;
+  validation: ValidationResult;
+}
+
+export interface ResolvedBlueprintSegmentView {
+  key: string;
+  name: string;
+  workflow: WorkflowLibraryEntry;
+  nodes: NodeDefinition[];
+}
+
+export interface BlueprintDetail {
+  blueprint: Blueprint;
+  segments: ResolvedBlueprintSegmentView[];
+  validation: ValidationResult;
+}
+
 function initialState(nodeId: string, now: string): NodeState {
   return {
     schema: 'node-state/v1',
@@ -164,6 +201,7 @@ function ownerDisplayName(): string {
 }
 
 export class ProductService {
+  readonly skills: SkillLibrary;
   readonly workflows: WorkflowLibrary;
   readonly nodes: NodeLibrary;
   readonly blueprints: BlueprintLibrary;
@@ -177,20 +215,23 @@ export class ProductService {
   private readonly appDataDir: string;
   private readonly projectRoot: string;
   private readonly registryFile: string;
+  private skillIdsCache = new Set<string>();
 
   constructor(private readonly options: ProductServiceOptions) {
     this.appDataDir = options.appDataDir;
     this.projectRoot = options.config.paths.projects ?? path.join(options.appDataDir, 'projects');
     this.registryFile = path.join(options.appDataDir, 'projects.json');
-    this.workflows = new WorkflowLibrary({
-      dir: options.config.paths.workflows ?? path.join(options.appDataDir, 'workflows'),
-      runtimeIds: () => Object.keys(options.config.agentRuntimes),
-      profileIds: () => Object.keys(options.config.agentProfiles),
+    this.skills = new SkillLibrary({
+      dir: options.config.paths.skills ?? path.join(options.appDataDir, 'skills'),
     });
     this.nodes = new NodeLibrary({
       dir: options.config.paths.nodes ?? path.join(options.appDataDir, 'nodes'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
+      skillIds: () => [...this.skillIdsCache],
+    });
+    this.workflows = new WorkflowLibrary({
+      dir: options.config.paths.workflows ?? path.join(options.appDataDir, 'workflows'),
     });
     this.blueprints = new BlueprintLibrary({
       dir: options.config.paths.blueprints ?? path.join(options.appDataDir, 'blueprints'),
@@ -221,8 +262,10 @@ export class ProductService {
   }
 
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
-    await this.workflows.init();
+    await this.skills.init();
+    await this.refreshSkillIds();
     await this.nodes.init();
+    await this.workflows.init();
     await this.blueprints.init();
     await this.workerPresets.init();
     await ensureDir(this.projectRoot);
@@ -247,6 +290,201 @@ export class ProductService {
   async shutdown(): Promise<void> {
     await this.scheduler.stop();
     await this.workers.shutdown();
+  }
+
+  private async refreshSkillIds(): Promise<void> {
+    const skills = await this.skills.list();
+    this.skillIdsCache = new Set(skills.map((skill) => skill.id));
+  }
+
+  private workflowValidationOptions() {
+    return {
+      runtimeIds: Object.keys(this.options.config.agentRuntimes),
+      profileIds: Object.keys(this.options.config.agentProfiles),
+      skillIds: [...this.skillIdsCache],
+    };
+  }
+
+  private async loadNodeMap(ids: string[]): Promise<Map<string, NodeDefinition>> {
+    const map = new Map<string, NodeDefinition>();
+    for (const id of new Set(ids)) {
+      try {
+        map.set(id, await this.nodes.get(id));
+      } catch {
+        // resolveWorkflowEntry reports the missing reference by id.
+      }
+    }
+    return map;
+  }
+
+  private async resolveWorkflowModel(entry: WorkflowLibraryEntry): Promise<{
+    workflow?: WorkflowDefinition;
+    nodes: NodeDefinition[];
+    result: ValidationResult;
+  }> {
+    const nodeMap = await this.loadNodeMap(entry.nodes);
+    const outcome = resolveWorkflowEntry(entry, nodeMap, this.workflowValidationOptions());
+    return {
+      workflow: outcome.workflow,
+      nodes: entry.nodes
+        .map((id) => nodeMap.get(id))
+        .filter((node): node is NodeDefinition => Boolean(node)),
+      result: outcome.result,
+    };
+  }
+
+  private validationError(
+    code: string,
+    message: string,
+    path?: string,
+  ): ValidationIssue {
+    return {
+      code,
+      message,
+      ...(path ? { path } : {}),
+      severity: 'error',
+    };
+  }
+
+  private async compileBlueprintModel(input: Blueprint): Promise<{
+    compilation: BlueprintCompilation;
+    segments: ResolvedBlueprintSegmentView[];
+  }> {
+    const errors: ValidationIssue[] = [];
+    const resolvedSegments: ResolvedBlueprintSegment[] = [];
+    const segments: ResolvedBlueprintSegmentView[] = [];
+    for (const segment of input.segments) {
+      let entry: WorkflowLibraryEntry;
+      try {
+        entry = await this.workflows.get(segment.workflow_id);
+      } catch {
+        errors.push(
+          this.validationError(
+            'workflow_ref_missing',
+            `segment "${segment.name}" references missing workflow "${segment.workflow_id}"`,
+          ),
+        );
+        continue;
+      }
+      const resolution = await this.resolveWorkflowModel(entry);
+      segments.push({
+        key: segment.key,
+        name: segment.name,
+        workflow: entry,
+        nodes: resolution.nodes,
+      });
+      if (!resolution.workflow || !resolution.result.valid) {
+        errors.push(
+          this.validationError(
+            'workflow_invalid',
+            `segment "${segment.name}" workflow "${segment.workflow_id}" is invalid`,
+          ),
+        );
+        for (const issue of resolution.result.errors.slice(0, 20)) {
+          errors.push({
+            ...issue,
+            message: `segment "${segment.name}": ${issue.message}`,
+          });
+        }
+        continue;
+      }
+      resolvedSegments.push({
+        key: segment.key,
+        name: segment.name,
+        workflow: resolution.workflow,
+      });
+    }
+    if (errors.length > 0) {
+      return {
+        compilation: {
+          result: { valid: false, errors, warnings: [] },
+          initialInputs: [],
+          source: {
+            blueprint: { id: input.id, name: input.name },
+            segments: input.segments.map((segment) => ({
+              key: segment.key,
+              name: segment.name,
+              workflow: {
+                id: segment.workflow_id,
+                name: segment.workflow_id,
+                revision: 1,
+              },
+            })),
+          },
+        },
+        segments,
+      };
+    }
+    return {
+      compilation: compileBlueprint(input, resolvedSegments, this.workflowValidationOptions()),
+      segments,
+    };
+  }
+
+  private async assertSkillUnused(id: string): Promise<void> {
+    const nodes = await this.nodes.list();
+    const users = nodes.filter((node) => node.ai?.skills?.includes(id));
+    if (users.length > 0) {
+      throw preconditionFailed(`skill "${id}" is used by nodes`, {
+        nodes: users.map((node) => ({ id: node.id, name: node.name })),
+      });
+    }
+  }
+
+  private async assertNodeUnused(id: string): Promise<void> {
+    const workflows = await this.workflows.list();
+    const users = workflows.filter((workflow) => workflow.nodes.includes(id));
+    if (users.length > 0) {
+      throw preconditionFailed(`node "${id}" is used by workflows`, {
+        workflows: users.map((workflow) => ({ id: workflow.id, name: workflow.name })),
+      });
+    }
+  }
+
+  private async assertWorkflowUnused(id: string): Promise<void> {
+    const blueprints = await this.blueprints.list();
+    const users = blueprints.filter((blueprint) =>
+      blueprint.segments.some((segment) => segment.workflow_id === id),
+    );
+    if (users.length > 0) {
+      throw preconditionFailed(`workflow "${id}" is used by blueprints`, {
+        blueprints: users.map((blueprint) => ({ id: blueprint.id, name: blueprint.name })),
+      });
+    }
+  }
+
+  private async assertWorkflowForWrite(input: unknown): Promise<void> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+    const record = input as Record<string, unknown>;
+    const parsed = workflowLibraryEntrySchema.safeParse({
+      ...record,
+      id: typeof record.id === 'string' && record.id ? record.id : 'draft',
+      revision: typeof record.revision === 'number' && record.revision > 0 ? record.revision : 1,
+    });
+    if (!parsed.success) return;
+    const resolution = await this.resolveWorkflowModel(parsed.data);
+    if (!resolution.result.valid) {
+      throw preconditionFailed('workflow validation failed', {
+        errors: resolution.result.errors,
+      });
+    }
+  }
+
+  private async assertBlueprintForWrite(input: unknown): Promise<void> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+    const record = input as Record<string, unknown>;
+    const parsed = blueprintSchema.safeParse({
+      ...record,
+      id: typeof record.id === 'string' && record.id ? record.id : 'draft',
+      revision: typeof record.revision === 'number' && record.revision > 0 ? record.revision : 1,
+    });
+    if (!parsed.success) return;
+    const { compilation } = await this.compileBlueprintModel(parsed.data);
+    if (!compilation.result.valid) {
+      throw preconditionFailed('blueprint validation failed', {
+        errors: compilation.result.errors,
+      });
+    }
   }
 
   private async loadRegistry(): Promise<void> {
@@ -452,22 +690,59 @@ export class ProductService {
   // Workflows
   // ---------------------------------------------------------------------------
 
-  async listWorkflows() {
-    return this.workflows.list();
+  async listWorkflows(): Promise<WorkflowSummary[]> {
+    const workflows = await this.workflows.list();
+    const blueprints = await this.blueprints.list();
+    const out: WorkflowSummary[] = [];
+    for (const workflow of workflows) {
+      const resolution = await this.resolveWorkflowModel(workflow);
+      out.push({
+        id: workflow.id,
+        name: workflow.name,
+        revision: workflow.revision,
+        ...(workflow.description ? { description: workflow.description } : {}),
+        nodeCount: workflow.nodes.length,
+        nodeIds: workflow.nodes,
+        initialInputCount: workflow.initial_inputs.length,
+        usedByBlueprints: blueprints.filter((blueprint) =>
+          blueprint.segments.some((segment) => segment.workflow_id === workflow.id),
+        ).length,
+        validation: resolution.result,
+      });
+    }
+    return out;
   }
 
-  async getWorkflow(id: string): Promise<WorkflowDefinition> {
-    return this.workflows.get(id);
+  async getWorkflow(id: string): Promise<WorkflowDetail> {
+    const workflow = await this.workflows.get(id);
+    const resolution = await this.resolveWorkflowModel(workflow);
+    if (!resolution.result.valid) {
+      throw preconditionFailed(`workflow "${id}" is invalid`, {
+        errors: resolution.result.errors,
+      });
+    }
+    return { workflow, nodes: resolution.nodes };
   }
 
-  validateWorkflow(input: unknown): ValidationResult {
-    return validateWorkflowInput(input, {
-      runtimeIds: Object.keys(this.options.config.agentRuntimes),
-      profileIds: Object.keys(this.options.config.agentProfiles),
-    }).result;
+  async validateWorkflow(input: unknown): Promise<ValidationResult> {
+    const parsed = workflowLibraryEntrySchema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        valid: false,
+        errors: parsed.error.issues.map((issue) => ({
+          code: 'schema',
+          message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+          path: issue.path.join('.'),
+          severity: 'error' as const,
+        })),
+        warnings: [],
+      };
+    }
+    return (await this.resolveWorkflowModel(parsed.data)).result;
   }
 
-  async createWorkflow(input: unknown): Promise<WorkflowDefinition> {
+  async createWorkflow(input: unknown): Promise<WorkflowLibraryEntry> {
+    await this.assertWorkflowForWrite(input);
     const workflow = await this.workflows.create(input);
     this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
     return workflow;
@@ -477,7 +752,8 @@ export class ProductService {
     id: string,
     input: unknown,
     expectedRevision?: number,
-  ): Promise<WorkflowDefinition> {
+  ): Promise<WorkflowLibraryEntry> {
+    await this.assertWorkflowForWrite(input);
     const workflow = await this.workflows.update(id, input, expectedRevision);
     this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
     return workflow;
@@ -487,13 +763,14 @@ export class ProductService {
     id: string,
     newId?: string,
     name?: string,
-  ): Promise<WorkflowDefinition> {
+  ): Promise<WorkflowLibraryEntry> {
     const workflow = await this.workflows.duplicate(id, newId, name);
     this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
     return workflow;
   }
 
   async deleteWorkflow(id: string, expectedRevision?: number): Promise<void> {
+    await this.assertWorkflowUnused(id);
     await this.workflows.delete(id, expectedRevision);
     this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
   }
@@ -502,14 +779,7 @@ export class ProductService {
   // Blueprints
   // ---------------------------------------------------------------------------
 
-  private blueprintRuntimeOptions() {
-    return {
-      runtimeIds: Object.keys(this.options.config.agentRuntimes),
-      profileIds: Object.keys(this.options.config.agentProfiles),
-    };
-  }
-
-  validateBlueprint(input: unknown): ValidationResult {
+  async validateBlueprint(input: unknown): Promise<ValidationResult> {
     const parsed = blueprintSchema.safeParse(input);
     if (!parsed.success) {
       return {
@@ -523,21 +793,29 @@ export class ProductService {
         warnings: [],
       };
     }
-    return compileBlueprint(parsed.data, this.blueprintRuntimeOptions()).result;
+    return (await this.compileBlueprintModel(parsed.data)).compilation.result;
   }
 
-  async getBlueprint(id: string): Promise<Blueprint> {
-    return this.blueprints.get(id);
+  async getBlueprint(id: string): Promise<BlueprintDetail> {
+    const blueprint = await this.blueprints.get(id);
+    const { compilation, segments } = await this.compileBlueprintModel(blueprint);
+    return { blueprint, segments, validation: compilation.result };
   }
 
   async createBlueprint(input: unknown): Promise<Blueprint> {
+    await this.assertBlueprintForWrite(input);
     const blueprint = await this.blueprints.create(input);
     this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
     return blueprint;
   }
 
-  async updateBlueprint(id: string, input: unknown): Promise<Blueprint> {
-    const blueprint = await this.blueprints.update(id, input);
+  async updateBlueprint(
+    id: string,
+    input: unknown,
+    expectedRevision?: number,
+  ): Promise<Blueprint> {
+    await this.assertBlueprintForWrite(input);
+    const blueprint = await this.blueprints.update(id, input, expectedRevision);
     this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
     return blueprint;
   }
@@ -548,71 +826,27 @@ export class ProductService {
     return blueprint;
   }
 
-  async deleteBlueprint(id: string): Promise<void> {
-    await this.blueprints.delete(id);
+  async deleteBlueprint(id: string, expectedRevision?: number): Promise<void> {
+    await this.blueprints.delete(id, expectedRevision);
     this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
-  }
-
-  async updateBlueprintSegment(id: string, segmentKey: string): Promise<Blueprint> {
-    const blueprint = await this.blueprints.get(id);
-    const segment = blueprint.segments.find((item) => item.key === segmentKey);
-    if (!segment) {
-      throw new AppError('not_found', `blueprint segment not found: ${segmentKey}`, undefined, 404);
-    }
-    let current: WorkflowDefinition;
-    try {
-      current = await this.workflows.get(segment.workflow.id);
-    } catch {
-      throw new AppError(
-        'business_precondition',
-        `source workflow "${segment.workflow.id}" is no longer available`,
-        undefined,
-        422,
-      );
-    }
-    const updated = structuredClone(blueprint);
-    const target = updated.segments.find((item) => item.key === segmentKey)!;
-    target.workflow = current;
-    const result = compileBlueprint(updated, this.blueprintRuntimeOptions());
-    if (!result.workflow || !result.result.valid) {
-      throw new AppError(
-        'business_precondition',
-        'blueprint would become invalid after this update; resolve affected connections first',
-        { errors: result.result.errors },
-        422,
-      );
-    }
-    const saved = await this.blueprints.update(id, updated);
-    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
-    return saved;
   }
 
   async listBlueprints(): Promise<BlueprintSummary[]> {
     const blueprints = await this.blueprints.list();
-    const current = new Map((await this.workflows.list()).map((workflow) => [workflow.id, workflow.revision]));
-    return blueprints.map((blueprint) => {
-      const updates = blueprint.segments.flatMap((segment) => {
-        const currentRevision = current.get(segment.workflow.id);
-        if (!currentRevision || currentRevision <= segment.workflow.revision) return [];
-        return [
-          {
-            segment: segment.key,
-            workflowId: segment.workflow.id,
-            savedRevision: segment.workflow.revision,
-            currentRevision,
-          },
-        ];
-      });
-      return {
+    const out: BlueprintSummary[] = [];
+    for (const blueprint of blueprints) {
+      const { compilation } = await this.compileBlueprintModel(blueprint);
+      out.push({
         id: blueprint.id,
         name: blueprint.name,
+        revision: blueprint.revision,
         ...(blueprint.description ? { description: blueprint.description } : {}),
         segmentCount: blueprint.segments.length,
-        workflowCount: new Set(blueprint.segments.map((segment) => segment.workflow.id)).size,
-        availableUpdates: updates,
-        validation: compileBlueprint(blueprint, this.blueprintRuntimeOptions()).result,
-      };
-    });
+        workflowCount: new Set(blueprint.segments.map((segment) => segment.workflow_id)).size,
+        validation: compilation.result,
+      });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------
@@ -620,7 +854,12 @@ export class ProductService {
   // ---------------------------------------------------------------------------
 
   async listNodes(): Promise<NodeSummary[]> {
-    return this.nodes.list();
+    const nodes = await this.nodes.list();
+    const workflows = await this.workflows.list();
+    return nodes.map((node) => {
+      const usedByWorkflows = workflows.filter((workflow) => workflow.nodes.includes(node.id)).length;
+      return { ...node, usedByWorkflows };
+    });
   }
 
   async getNode(id: string): Promise<NodeDefinition> {
@@ -654,8 +893,66 @@ export class ProductService {
   }
 
   async deleteNode(id: string, expectedRevision?: number): Promise<void> {
+    await this.assertNodeUnused(id);
     await this.nodes.delete(id, expectedRevision);
     this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Skills
+  // ---------------------------------------------------------------------------
+
+  async listSkills(): Promise<SkillSummary[]> {
+    const skills = await this.skills.list();
+    const nodes = await this.nodes.list();
+    return skills.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      revision: skill.revision,
+      ...(skill.description ? { description: skill.description } : {}),
+      instructionsBytes: Buffer.byteLength(skill.instructions, 'utf8'),
+      usedByNodes: nodes.filter((node) => node.ai?.skills?.includes(skill.id)).length,
+    }));
+  }
+
+  async getSkill(id: string): Promise<Skill> {
+    return this.skills.get(id);
+  }
+
+  validateSkill(input: unknown): ValidationResult {
+    return this.skills.validateEntry(input);
+  }
+
+  async createSkill(input: unknown): Promise<Skill> {
+    const skill = await this.skills.create(input);
+    await this.refreshSkillIds();
+    this.options.emitSse({ type: 'skill.changed', at: new Date().toISOString() });
+    return skill;
+  }
+
+  async updateSkill(
+    id: string,
+    input: unknown,
+    expectedRevision?: number,
+  ): Promise<Skill> {
+    const skill = await this.skills.update(id, input, expectedRevision);
+    await this.refreshSkillIds();
+    this.options.emitSse({ type: 'skill.changed', at: new Date().toISOString() });
+    return skill;
+  }
+
+  async duplicateSkill(id: string, newId?: string, name?: string): Promise<Skill> {
+    const skill = await this.skills.duplicate(id, newId, name);
+    await this.refreshSkillIds();
+    this.options.emitSse({ type: 'skill.changed', at: new Date().toISOString() });
+    return skill;
+  }
+
+  async deleteSkill(id: string, expectedRevision?: number): Promise<void> {
+    await this.assertSkillUnused(id);
+    await this.skills.delete(id, expectedRevision);
+    await this.refreshSkillIds();
+    this.options.emitSse({ type: 'skill.changed', at: new Date().toISOString() });
   }
 
   // ---------------------------------------------------------------------------
@@ -668,14 +965,10 @@ export class ProductService {
     let workflow: ProjectWorkflow;
     let initialInputs: InitialInputDocument[];
     let source: ProjectSource;
-    const runtimeOptions = {
-      runtimeIds: Object.keys(this.options.config.agentRuntimes),
-      profileIds: Object.keys(this.options.config.agentProfiles),
-    };
 
     if (input.blueprintId) {
       const blueprint = await this.blueprints.get(input.blueprintId);
-      const compiled = compileBlueprint(blueprint, runtimeOptions);
+      const compiled = (await this.compileBlueprintModel(blueprint)).compilation;
       if (!compiled.workflow || !compiled.result.valid) {
         throw new AppError('business_precondition', 'blueprint is invalid', {
           errors: compiled.result.errors,
@@ -685,16 +978,47 @@ export class ProductService {
       initialInputs = compiled.initialInputs;
       source = compiled.source;
     } else {
-      const sourceWorkflow = await this.workflows.get(input.workflowId!);
-      const validation = validateWorkflowInput(sourceWorkflow, runtimeOptions);
-      if (!validation.result.valid) {
+      const entry = await this.workflows.get(input.workflowId!);
+      const resolution = await this.resolveWorkflowModel(entry);
+      if (!resolution.workflow || !resolution.result.valid) {
         throw new AppError('business_precondition', 'workflow is invalid', {
-          errors: validation.result.errors,
+          errors: resolution.result.errors,
         }, 422);
       }
-      workflow = projectWorkflowFromWorkflow(sourceWorkflow);
-      initialInputs = sourceWorkflow.initial_inputs;
-      source = sourceFromWorkflow(sourceWorkflow);
+      workflow = projectWorkflowFromWorkflow(resolution.workflow);
+      initialInputs = entry.initial_inputs;
+      source = sourceFromWorkflow(resolution.workflow);
+    }
+
+    const skillIds = [
+      ...new Set(
+        workflow.nodes.flatMap((node) => node.ai?.skills ?? []),
+      ),
+    ];
+    const skillSnapshots: Array<{
+      id: string;
+      name: string;
+      revision: number;
+      sha256: string;
+      path: string;
+      raw: string;
+    }> = [];
+    for (const skillId of skillIds) {
+      let skill: Skill;
+      try {
+        skill = await this.skills.get(skillId);
+      } catch {
+        throw preconditionFailed(`project workflow references missing skill "${skillId}"`);
+      }
+      const raw = toYaml(skill);
+      skillSnapshots.push({
+        id: skill.id,
+        name: skill.name,
+        revision: skill.revision,
+        sha256: sha256(raw),
+        path: `progress/skills/${skill.id}.yaml`,
+        raw,
+      });
     }
 
     const now = new Date().toISOString();
@@ -725,6 +1049,7 @@ export class ProductService {
       revision: 0,
       string_inputs: stringInputs,
       initial_inputs: initialInputMeta,
+      skill_snapshots: skillSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
@@ -748,6 +1073,10 @@ export class ProductService {
     await ensureDir(path.join(progressDir, 'inbox'));
     await ensureDir(path.join(progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(progressDir, 'runtime', 'attempts'));
+    await ensureDir(path.join(progressDir, 'skills'));
+    for (const snapshot of skillSnapshots) {
+      await atomicWrite(path.join(dir, snapshot.path), snapshot.raw);
+    }
     await atomicWrite(path.join(progressDir, 'workflow.yaml'), workflowRaw);
     await atomicWrite(path.join(progressDir, 'project.yaml'), toYaml(meta));
     const nodes = new Map<string, NodeState>();
@@ -1225,6 +1554,7 @@ export class ProductService {
     workflowsDir: string;
     nodesDir: string;
     blueprintsDir: string;
+    skillsDir: string;
     projectsDir: string;
     aiConcurrency: number;
     server: { host: string; port: number };
@@ -1237,6 +1567,7 @@ export class ProductService {
       workflowsDir: config.paths.workflows ?? path.join(this.appDataDir, 'workflows'),
       nodesDir: config.paths.nodes ?? path.join(this.appDataDir, 'nodes'),
       blueprintsDir: config.paths.blueprints ?? path.join(this.appDataDir, 'blueprints'),
+      skillsDir: config.paths.skills ?? path.join(this.appDataDir, 'skills'),
       projectsDir: this.projectRoot,
       aiConcurrency: config.ai.concurrency,
       server: { host: config.server.host, port: config.server.port },

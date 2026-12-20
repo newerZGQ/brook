@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import {
   validationResultSchema,
-  workflowDefinitionSchema,
   workflowNodeIdSchema,
 } from './workflow.js';
 
@@ -24,8 +23,8 @@ export const blueprintSegmentSchema = z.object({
     .max(80)
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'segment key must match ^[a-z0-9][a-z0-9-]*$'),
   name: z.string().min(1),
-  /** Full snapshot of the source workflow revision. */
-  workflow: workflowDefinitionSchema,
+  /** Live reference to a workflow in the application workflow library. */
+  workflow_id: z.string().min(1).max(100),
 });
 export type BlueprintSegment = z.infer<typeof blueprintSegmentSchema>;
 
@@ -42,12 +41,13 @@ export const blueprintEdgeSchema = z.object({
 export type BlueprintEdge = z.infer<typeof blueprintEdgeSchema>;
 
 export const blueprintSchema = z.object({
-  schema: z.literal('blueprint/v1'),
+  schema: z.literal('blueprint/v2'),
   id: blueprintIdSchema,
   name: z.string().min(1),
+  revision: z.number().int().positive().default(1),
   description: z.string().optional(),
   segments: z.array(blueprintSegmentSchema).min(1),
-  /** Additional edges across segments. Workflow-internal edges stay in snapshots. */
+  /** Additional edges across segments. Workflow-internal edges stay in workflows. */
   handoffs: z.array(blueprintEdgeSchema).default([]),
   /** Cross-segment default rework targets for review nodes. */
   rework: z.array(blueprintEdgeSchema).default([]),
@@ -57,20 +57,10 @@ export type Blueprint = z.infer<typeof blueprintSchema>;
 export const blueprintSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  revision: z.number().int().positive(),
   description: z.string().optional(),
   segmentCount: z.number().int().nonnegative(),
   workflowCount: z.number().int().nonnegative(),
-  /** Segments whose saved workflow snapshot is older than the source workflow. */
-  availableUpdates: z
-    .array(
-      z.object({
-        segment: z.string().min(1),
-        workflowId: z.string().min(1),
-        savedRevision: z.number().int().positive(),
-        currentRevision: z.number().int().positive(),
-      }),
-    )
-    .default([]),
   validation: validationResultSchema,
 });
 export type BlueprintSummary = z.infer<typeof blueprintSummarySchema>;

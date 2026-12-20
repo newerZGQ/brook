@@ -104,9 +104,10 @@
 ```text
 <app-data>/
   config.yaml              # 服务配置、runtime 绑定、非敏感环境变量
-  workflows/<id>.yaml      # 应用级工作流库
+  workflows/<id>.yaml      # 应用级工作流库（只引用节点）
   nodes/<id>.yaml          # 应用级节点库
-  blueprints/<id>.yaml     # 应用级蓝图库
+  blueprints/<id>.yaml     # 应用级蓝图库（只引用工作流）
+  skills/<id>.yaml         # 应用级 Skill 库（可复用指令）
   projects.json            # 项目注册表：id、name、path、来源、时间
   projects/<project-id>/   # 各项目
   locks/service.lock       # 单实例锁
@@ -122,7 +123,8 @@
 │   └── records/<node-id>.md           # 系统生成的只读记录
 └── progress/                          # 工作流状态，Service 独占写入
     ├── project.yaml                   # 项目元数据
-    ├── workflow.yaml                  # 创建时复制的流程定义，摘要校验
+    ├── workflow.yaml                  # 创建时解析出的完整流程定义，摘要校验
+    ├── skills/<skill-id>.yaml         # 创建时解析出的 Skill 快照
     ├── nodes/<node-id>/node.yaml      # 节点状态、轮次、阶段、失败原因
     ├── comments/<node-id>.json        # 评论
     ├── change-requests/<id>.json      # 变更请求
@@ -139,8 +141,8 @@
 
 - `workspace/` 与 `progress/` 的分界是“用户内容”与“系统运行状态”。
 - 只有 `workspace/records/` 是系统保留路径；工作流输入/输出可以使用任意工作区相对路径。
-- 项目创建时把工作流流程复制到 `progress/workflow.yaml` 并记录摘要，后续工作流编辑不影响已有项目；外部改动流程副本会被检测为配置损坏。
-- 工作流库、节点库和蓝图库是应用级文件，项目只保留复制后的定义。
+- 编辑库之间只存引用：节点引用 Skill，工作流引用节点，蓝图引用工作流；被引用对象在编辑处共享同一份定义。
+- 项目创建时把引用链解析为完整的 `progress/workflow.yaml`，并把用到的 Skill 复制到 `progress/skills/`，记录摘要；后续库编辑不影响已有项目，外部改动流程副本会被检测为配置损坏。
 
 ---
 

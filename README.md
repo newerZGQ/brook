@@ -40,7 +40,7 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Application-level data root (config, workflow library, node library, blueprint library, worker presets, projects registry, projects) |
+| `BROOK_APP_DATA` | `./app-data` | Application-level data root (config, workflow library, node library, blueprint library, skill library, worker presets, projects registry, projects) |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -141,8 +141,9 @@ live under `.local/local-run/`.
 
 ## First run
 
-1. Create a project from the `Requirements Development` workflow. The project is `not_run`
-   until you click **Start project**.
+1. Create a project from the `Requirements Development` workflow or a blueprint that
+   references it (the UI defaults to a blueprint when one exists). The project is
+   `not_run` until you click **Start project**.
 2. On **Files**, the workflow's initial input document is already present at
    `inputs/requirement-notes.md`. Edit it with your requirement notes (or upload additional
    context files), then create the intake output (`artifacts/requirement-brief.md`).
@@ -164,22 +165,34 @@ Review → Technical Design → Technical Review → Final Approval.
 The Node Library supports **reusable nodes** stored under
 `<app-data>/nodes/` that capture one node's pass method, declared inputs/outputs, automation
 (none, AI, or TypeScript script), AI prompt, agent runtime, model, retries, timeout,
-`ask_user_level`, and max rounds. In the workflow editor,
-click nodes from the **Nodes** palette to add configured nodes, then connect them on
-the canvas to assemble a workflow. Directly editing a node can override any node field,
-including the **Agent** runtime and **Model** used by that node. Runtime credentials and
-endpoints are configured in Settings. Instantiated nodes record the source node id, name,
-and revision; later node edits do not change existing workflows or projects.
+`ask_user_level`, selected skills, and max rounds. Workflows store only node ids; they
+reference the node library instead of copying node definitions. In the workflow editor,
+click nodes from the **Nodes** palette to reference them, then connect them on the canvas.
+Editing a referenced node opens its Node Library page. Node edits apply to every workflow
+that references the node and to future projects; existing projects keep their own frozen
+snapshot. To create a per-workflow variant, duplicate the node in the library first.
+Runtime credentials and endpoints are configured in Settings.
 
-The built-in nodes are `owner-submit`, `ai-draft`, and `review`. Nodes can be created,
+### Skills
+
+The **Skills** page manages reusable instruction blocks under `<app-data>/skills/`. An AI
+node selects skills by id; the selected instructions are included in its attempt prompt.
+Skills contain instructions only (no scripts or tools) and are shared live: editing a
+skill changes every node and workflow that selects it. Creating a project snapshots the
+selected skills under `progress/skills/`, so existing projects keep their original
+instructions. A skill that is still referenced by a node cannot be deleted.
+
+The built-in nodes include `owner-submit`, `ai-draft`, `review`, and the nodes used by
+the built-in Requirements Development workflow. Nodes can be created,
 edited, validated, duplicated, and listed from the **Nodes** page or the API below.
 Node, workflow, and blueprint ids are generated when an entry is created (from a readable
 name slug, or with a short random suffix when that slug is taken), so the UI only asks for
 a name. Names must be unique within each library; ids stay fixed when a name changes.
 Duplicating an entry generates a new id and a unique `(copy)` name.
-Workflows and nodes can also be deleted from their library pages. Deletion only removes
-the library entry; existing projects and instantiated nodes keep their copied definitions.
-Deleted built-in entries are not recreated on restart.
+Workflows and nodes can also be deleted from their library pages. A node referenced by a
+workflow, or a workflow referenced by a blueprint, cannot be deleted until those
+references are removed. Existing projects keep their own compiled workflow and skill
+snapshots. Deleted built-in entries are not recreated on restart.
 
 ## Blueprints and project composition
 
@@ -195,13 +208,13 @@ identified at runtime. Each entry can be marked required; a missing required pat
 the attempt with `return_path_missing`. The list is copied when a project is created; local
 attempts are unaffected.
 
-A **blueprint** composes one or more workflow snapshots into a reusable project flow.
+A **blueprint** composes one or more workflow references into a reusable project flow.
 Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
 Blueprints live under `<app-data>/blueprints/`, can include the same workflow more than
 once, and add cross-segment handoffs and optional cross-segment rework targets. Each
-segment stores the full workflow definition at the revision it was added with, so later
-workflow edits or deletion do not change the blueprint. Project creation compiles the
-segments into project-scoped node ids and one frozen workflow.
+segment references a workflow by id, so workflow and node edits are visible in the
+blueprint immediately. Project creation compiles the segments into project-scoped node
+ids, one frozen workflow, and frozen skill snapshots.
 
 The blueprint editor uses the same drag canvas as the workflow editor. Each workflow is a
 draggable container that shows its workflow nodes and internal edges. Dragging from a node
@@ -209,11 +222,10 @@ to a node in another workflow creates a handoff or cross-segment rework. Workflo
 edited in the workflow editor, not inside the blueprint; the right sidebar manages segments,
 connections, and read-only node information.
 
-Workflows do not automatically flow into blueprints. When a source workflow gets a newer
-revision, the blueprint shows an update and the owner explicitly updates that segment.
-Connections that would point at a removed node block the update until they are removed.
-Existing projects never change. Duplicate a blueprint before updating if the old assembly
-must remain available for future projects.
+When a referenced workflow changes, the blueprint follows it; connections that point at a
+removed node are reported as invalid and block project creation until the owner fixes
+them. Existing projects never change. Duplicate a blueprint if the old assembly must
+remain available for future projects.
 
 ## Workflow initial inputs
 
@@ -393,8 +405,9 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
   every other tool name;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
   credentials from `DSH_HOME/.credentials.yaml`;
-- uses no interactive answerer, subagents, Web search, MCP servers, or skills; the only
-  owner-question channel is `workflow_ask_user`.
+- uses no interactive answerer, subagents, Web search, MCP servers, or native DSH skills;
+  the only owner-question channel is `workflow_ask_user`. Brook skills are injected as
+  prompt sections from the project's frozen skill snapshots.
 
 The default config includes `dsh` and `codex` runtime entries so built-in SDKs are
 selectable immediately; runtime credentials and endpoints are edited in the Settings page or
@@ -546,9 +559,10 @@ Core rules implemented:
 - File edits never pass/fail/reopen a node. Declared outputs of a node in `ai_drafting`
   are locked for in-app editing (409). Direct workspace edits remain possible and may be
   overwritten by a successful attempt. Records are read-only through the API.
-- Workflow, node, and blueprint libraries live in the application-level data directory.
-  Project creation copies a compiled workflow into `progress/workflow.yaml` and records
-  its SHA-256; later workflow, blueprint, or node edits do not affect existing projects.
+- Workflow, node, blueprint, and skill libraries live in the application-level data
+  directory and reference each other by id. Project creation resolves those references
+  into one frozen `progress/workflow.yaml`, copies selected skills into `progress/skills/`,
+  and records the workflow SHA-256; later library edits do not affect existing projects.
   Tampering with the copied workflow makes the project read-only (digest mismatch).
 - Worker dispatch preserves the single project attempt rule. A node waits for its named
   worker without starting an execution timeout; remote outputs return to the coordinator,
@@ -564,6 +578,7 @@ workspace/
 progress/
   project.yaml
   workflow.yaml
+  skills/<skill-id>.yaml
   nodes/<node-id>/node.yaml
   comments/<node-id>.json
   change-requests/<cr-id>.json
@@ -585,6 +600,9 @@ Main endpoints (all JSON except SSE):
 - Node library: `GET/POST /api/nodes`, `GET/PUT /api/nodes/:id`,
   `DELETE /api/nodes/:id`, `POST /api/nodes/:id/duplicate`,
   `POST /api/nodes/validate`
+- Skill library: `GET/POST /api/skills`, `GET/PUT /api/skills/:id`,
+  `DELETE /api/skills/:id`, `POST /api/skills/:id/duplicate`,
+  `POST /api/skills/validate`
 - Workflows: `GET/POST /api/workflows`, `GET/PUT /api/workflows/:id`,
   `DELETE /api/workflows/:id`, `POST /api/workflows/:id/duplicate`,
   `POST /api/workflows/validate`
@@ -593,8 +611,7 @@ Main endpoints (all JSON except SSE):
   rejects names that collide with another entry in the same library.
 - Blueprints: `GET/POST /api/blueprints`, `GET/PUT /api/blueprints/:id`,
   `DELETE /api/blueprints/:id`, `POST /api/blueprints/:id/duplicate`,
-  `POST /api/blueprints/validate`, and
-  `POST /api/blueprints/:id/segments/:segmentKey/update`
+  `POST /api/blueprints/validate`
 - Workers: `GET /api/workers` lists execution worker registrations (including multiple
   registrations sharing a name, each with its instance id and registration time), the
   built-in local worker, and worker presets.
@@ -622,8 +639,11 @@ Main endpoints (all JSON except SSE):
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 
-State-changing node/project/workflow requests require `If-Match` with the current revision.
-Blueprints are edited as current definitions; projects always keep their own compiled copy.
+State-changing node/workflow/blueprint/skill/project requests require `If-Match` with the
+current revision. `GET /api/workflows/:id` returns the reference entry plus its resolved
+nodes; `GET /api/blueprints/:id` returns the reference entry plus resolved segment
+workflows and nodes. Authoring libraries are edited as current definitions; projects
+always keep their own compiled snapshot.
 
 ## Testing and verification
 
@@ -643,8 +663,9 @@ Implemented test layers:
   return-path inheritance, and rejection of a missing downstream return selection.
 - `packages/core/test/config-migration.test.ts` — legacy library path-key and directory
   migration to `workflows` and `nodes`.
-- `packages/agent-adapter-kit/test/kit.test.ts` — 3 shared adapter-kit tests for prompt
-  sections (including rework documents), environment filtering, and health caching.
+- `packages/agent-adapter-kit/test/kit.test.ts` — shared adapter-kit tests for prompt
+  sections (including rework documents and skills), environment filtering, and health
+  caching.
 - `apps/server/test/integration.test.ts` — service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
@@ -653,7 +674,9 @@ Implemented test layers:
   questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop agent,
   retry context, service-restart recovery), generic rework carrying marked documents to
   any ancestor, agent settings redaction/update/hot-reload, plus the adapter catalog and
-  default SDK profile/runtime health, blueprint assembly/update/validation, worker
+  default SDK profile/runtime health, skill CRUD and project skill snapshots, live
+  node/workflow/blueprint references and reference deletion protection, blueprint
+  assembly/validation, worker
   registration/dispatch/return (including selected return-path commit), and waiting-worker
   cancellation.
 - `packages/adapters/dsh/test/adapter.test.ts` — 6 DSH SDK adapter tests with a stub DSH
@@ -701,6 +724,6 @@ no Run layer, no Office/PDF generation, and no external notifications. Node and
 workflow libraries and blueprints are local to the application data directory. Worker
 execution is supported only on a trusted private network with no worker authentication;
 the coordinator's UI must not be exposed to untrusted networks. Blueprints have no history
-or nested blueprints: projects keep their copied workflow, and duplicating a blueprint is
-the way to preserve an old composition. The long-term multi-user direction remains future
+or nested blueprints: projects keep their own resolved snapshot, and duplicating a
+blueprint is the way to preserve an old composition. The long-term multi-user direction remains future
 work; project/node ids and the Agent Runtime SPI are kept ready for it.

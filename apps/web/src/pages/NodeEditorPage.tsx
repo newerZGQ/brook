@@ -8,7 +8,7 @@ import type {
   ValidationResult,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNode, useRuntimes } from '../hooks';
+import { useNode, useNodes, useRuntimes, useSkills } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
 import { WorkerEditor } from '../worker-editor';
 
@@ -22,6 +22,8 @@ export function NodeEditorPage() {
   const { nodeId = '' } = useParams();
   const nodeQuery = useNode(nodeId);
   const runtimes = useRuntimes();
+  const skills = useSkills();
+  const nodes = useNodes();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState<NodeDefinition | null>(null);
@@ -45,6 +47,7 @@ export function NodeEditorPage() {
   }, [nodeQuery.data, draft]);
 
   const runtimeList = runtimes.data ?? [];
+  const usedBy = nodes.data?.find((node) => node.id === nodeId)?.usedByWorkflows ?? 0;
 
   const markDirty = () => {
     setDirty(true);
@@ -131,7 +134,9 @@ export function NodeEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        Automation settings copy into new nodes; each node can override them.
+        This node is shared by every workflow that references it. Editing it changes those
+        workflows and future projects; existing projects keep their own snapshots.
+        {usedBy > 0 ? ` Currently used by ${usedBy} workflow${usedBy === 1 ? '' : 's'}.` : ''}
       </InfoBanner>
 
       <div className="card">
@@ -299,11 +304,12 @@ export function NodeEditorPage() {
           ))}
         </div>
 
-        <WorkerEditor
-          ai={draft.ai}
-          script={draft.script}
-          runtimeList={runtimeList}
-          defaultAgent={defaultAgentId()}
+              <WorkerEditor
+                ai={draft.ai}
+                script={draft.script}
+                runtimeList={runtimeList}
+                skills={skills.data ?? []}
+                defaultAgent={defaultAgentId()}
           defaultRetries={2}
           defaultTimeoutSeconds={1800}
           onChange={(next) =>

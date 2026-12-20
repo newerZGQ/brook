@@ -12,20 +12,6 @@ afterEach(async () => {
   }
 });
 
-function workflow() {
-  return {
-    schema: 'workflow-definition/v1',
-    id: 'source-workflow',
-    name: 'Source Workflow',
-    revision: 1,
-    nodes: [
-      { id: 'step-1', title: 'Step 1', pass_method: 'owner_submit', inputs: [], outputs: [] },
-    ],
-    edges: [],
-    rework: {},
-  };
-}
-
 async function setupLibrary() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-blueprints-'));
   dirs.push(dir);
@@ -38,9 +24,9 @@ describe('blueprint library', () => {
   it('generates ids, keeps ids stable on rename, and enforces unique names', async () => {
     const library = await setupLibrary();
     const base = {
-      schema: 'blueprint/v1',
+      schema: 'blueprint/v2',
       name: 'Delivery Blueprint',
-      segments: [{ key: 'main', name: 'Source Workflow', workflow: workflow() }],
+      segments: [{ key: 'main', name: 'Source Workflow', workflow_id: 'source-workflow' }],
     };
     const created = await library.create(base);
     expect(created.id).toBe('delivery-blueprint');

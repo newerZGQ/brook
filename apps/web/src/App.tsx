@@ -8,6 +8,7 @@ import { InboxPage } from './pages/InboxPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
 import { WorkflowEditorPage } from './pages/WorkflowEditorPage';
 import { NodesPage } from './pages/NodesPage';
+import { SkillsPage } from './pages/SkillsPage';
 import { NodeEditorPage } from './pages/NodeEditorPage';
 import { BlueprintsPage } from './pages/BlueprintsPage';
 import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
@@ -45,6 +46,9 @@ export default function App() {
           <NavLink to="/nodes" className={navClass}>
             Nodes
           </NavLink>
+          <NavLink to="/skills" className={navClass}>
+            Skills
+          </NavLink>
           <NavLink to="/workers" className={navClass}>
             Workers
           </NavLink>
@@ -67,6 +71,7 @@ export default function App() {
           <Route path="/workflows/:workflowId" element={<WorkflowEditorPage />} />
           <Route path="/nodes" element={<NodesPage />} />
           <Route path="/nodes/:nodeId" element={<NodeEditorPage />} />
+          <Route path="/skills" element={<SkillsPage />} />
           <Route path="/workers" element={<WorkersPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route

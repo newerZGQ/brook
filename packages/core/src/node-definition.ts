@@ -4,6 +4,7 @@ import {
   type NodeDefinition,
   type ValidationIssue,
   type ValidationResult,
+  type WorkflowNode,
 } from '@brook/contracts';
 import { checkIoPath } from './workflow.js';
 
@@ -11,6 +12,8 @@ export interface ValidateNodeOptions {
   runtimeIds?: string[];
   /** Legacy logical agent profile ids. */
   profileIds?: string[];
+  /** Known application-level skill ids. */
+  skillIds?: string[];
 }
 
 export interface NodeValidationOutcome {
@@ -82,6 +85,29 @@ export function validateNode(
       path: 'ai',
       severity: 'error',
     });
+  }
+  if (node.ai) {
+    const skills = node.ai.skills;
+    const seen = new Set<string>();
+    for (const skillId of skills) {
+      if (seen.has(skillId)) {
+        errors.push({
+          code: 'duplicate_skill',
+          message: `node "${node.id}" selects skill "${skillId}" more than once`,
+          path: 'ai.skills',
+          severity: 'error',
+        });
+      }
+      seen.add(skillId);
+      if (options.skillIds && !options.skillIds.includes(skillId)) {
+        errors.push({
+          code: 'unknown_skill',
+          message: `node "${node.id}" references unknown skill "${skillId}"`,
+          path: 'ai.skills',
+          severity: 'error',
+        });
+      }
+    }
   }
   if (node.script) {
     if (!node.script.source.trim()) {
@@ -155,9 +181,26 @@ export function nodeToSummary(
     ...(node.ai ? { ai: node.ai } : {}),
     ...(node.script ? { script: node.script } : {}),
     ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
+    ...(node.worker ? { worker: node.worker } : {}),
     hasAi: Boolean(node.ai),
     hasScript: Boolean(node.script),
     ...(node.ai ? { defaultAgent: node.ai.agent } : {}),
     validation,
+  };
+}
+
+/** Convert a reusable node into the full node shape used by project workflows. */
+export function workflowNodeFromNode(node: NodeDefinition): WorkflowNode {
+  return {
+    id: node.id,
+    title: node.name,
+    pass_method: node.pass_method,
+    inputs: node.inputs.map((io) => ({ ...io })),
+    outputs: node.outputs.map((io) => ({ ...io })),
+    ...(node.ai ? { ai: structuredClone(node.ai) } : {}),
+    ...(node.script ? { script: structuredClone(node.script) } : {}),
+    ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
+    ...(node.worker ? { worker: node.worker } : {}),
+    node_ref: { id: node.id, name: node.name, revision: node.revision },
   };
 }

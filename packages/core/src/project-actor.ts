@@ -18,6 +18,7 @@ import {
   nodeStateSchema,
   projectSchema,
   projectWorkflowSchema,
+  skillSchema,
   type AgentQuestion,
   type AgentQuestionCloseReason,
   type AiSpec,
@@ -40,6 +41,7 @@ import {
   type ReworkNodePlan,
   type SseEvent,
   type ProjectWorkflow,
+  type Skill,
 } from '@brook/contracts';
 import type {
   AttemptRequest,
@@ -144,6 +146,7 @@ interface LoadedProject {
   comments: Map<string, Comment[]>;
   changeRequests: Map<string, ChangeRequest>;
   questions: Map<string, AgentQuestion[]>;
+  skills: Map<string, Skill>;
   lastSeq: number;
   inbox: InboxFile;
   corrupt: boolean;
@@ -616,6 +619,41 @@ export class ProjectActor {
       }
     }
 
+    const skills = new Map<string, Skill>();
+    const skillsDir = path.join(this.progressDir, 'skills');
+    let skillFiles: string[] = [];
+    try {
+      skillFiles = (await fs.readdir(skillsDir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
+    } catch {
+      skillFiles = [];
+    }
+    for (const file of skillFiles) {
+      try {
+        const raw = await fs.readFile(path.join(skillsDir, file), 'utf8');
+        const skill = skillSchema.parse(YAML.parse(raw));
+        skills.set(skill.id, skill);
+      } catch (err) {
+        throw new AppError(
+          'internal_error',
+          `skill snapshot is invalid: ${file}: ${(err as Error).message}`,
+          undefined,
+          500,
+        );
+      }
+    }
+    for (const def of workflow.nodes) {
+      for (const skillId of def.ai?.skills ?? []) {
+        if (!skills.has(skillId)) {
+          throw new AppError(
+            'internal_error',
+            `project skill snapshot is missing: ${skillId}`,
+            undefined,
+            500,
+          );
+        }
+      }
+    }
+
     const lastSeq = await this.readLastSeq();
     const inbox = buildInbox(meta, workflow, nodes, now, questions);
     this.state = {
@@ -626,6 +664,7 @@ export class ProjectActor {
       comments,
       changeRequests,
       questions,
+      skills,
       lastSeq,
       inbox,
       corrupt,
@@ -2023,6 +2062,20 @@ export class ProjectActor {
         question: q.question,
         answer: q.answer as string,
       }));
+    const loaded = this.requireLoaded();
+    const skills = (ai?.skills ?? []).map((skillId) => {
+      const skill = loaded.skills.get(skillId);
+      if (!skill) {
+        throw new Error(`skill snapshot is missing: ${skillId}`);
+      }
+      return {
+        id: skill.id,
+        name: skill.name,
+        revision: skill.revision,
+        sha256: sha256(skill.instructions),
+        instructions: skill.instructions,
+      };
+    });
     return {
       projectId: c.draft.meta.id,
       projectName: c.draft.meta.name,
@@ -2055,6 +2108,7 @@ export class ProjectActor {
       questionLimit,
       questionsUsed,
       answeredQuestions,
+      skills,
       rules: [
         'Only access declared inputs and declared current artifacts through the workflow tools.',
         'Write every required output as Markdown or plain text to its declared path; do not write undeclared files.',
@@ -2169,6 +2223,7 @@ export class ProjectActor {
           ask_user_level: task.askUserLevel,
           question_limit: task.questionLimit,
           questions_used_before_attempt: task.questionsUsed,
+          skills: task.skills.map(({ instructions: _instructions, ...skill }) => skill),
           inputs: def.inputs,
           outputs: def.outputs,
           materials: {
