@@ -70,10 +70,12 @@ online worker that advertises the required runtime and has a free slot. Earlier
 registrations stay eligible and are used when the newest one is busy, offline, or missing
 the runtime. Each worker process has its own registration instance id, so heartbeats and
 job polling stay scoped to that process; re-registering with the same instance id updates
-its existing registration. A worker has no UI and does not hold project state. Runtime
-installations and provider credentials live on the worker; project content required for
-an assigned attempt is sent to it. The v0.6 trust boundary is a trusted private network
-with no worker authentication or pairing.
+its existing registration. A worker has no UI and does not hold project state. Each worker keeps a persistent local
+project workspace with the same relative folder structure as the project workspace
+(`<worker-app-data>/projects/<projectId>/workspace`). Runtime installations and provider
+credentials live on the worker. File inputs are seeded into that workspace when missing;
+directory inputs and outputs stay on the worker-local workspace. The v0.6 trust boundary
+is a trusted private network with no worker authentication or pairing.
 
 The **Workers** page manages predefined worker names in
 `<app-data>/worker-presets.json`. A preset can be created before any worker registers
@@ -89,9 +91,11 @@ registration sharing that name may accept the retry. Dispatch never falls back t
 different worker name. Q&A, owner actions, and all project writes remain on the
 coordinator.
 
-Task material and returned files travel as JSON bodies. They are subject to the
-coordinator's HTTP request limit; if returned content is too large, the worker reports an
-explicit `return_payload_rejected` failure instead of leaving the attempt waiting silently.
+Attempt metadata, file-input seeds, logs, and session records travel as JSON bodies.
+Declared outputs are not returned to the coordinator: they stay in the worker-local
+workspace, and the worker validates required outputs there before reporting success.
+Logs and session records remain subject to the coordinator's HTTP request limit; an
+oversized completion reports an explicit `return_payload_rejected` failure.
 
 Development with both Vite and the API server:
 
@@ -220,14 +224,9 @@ snapshots. Deleted built-in entries are not recreated on restart.
 A workflow node can select an execution worker, either through the workflow default or a
 node override. The editor uses a selection list containing `local`, worker presets, and
 currently registered worker names. A preset can be created on the Workers page before a
-worker registers under that name. A workflow-level return list chooses extra paths sent back by
-remote attempts. The UI offers concrete paths rather than abstract category
-toggles. Required outputs, the result, execution logs, and session
-records always return; selected extra paths are committed with the successful attempt.
-Paths do not need to exist when the workflow is saved, and a file or directory is
-identified at runtime. Each entry can be marked required; a missing required path fails
-the attempt with `return_path_missing`. The list is copied when a project is created; local
-attempts are unaffected.
+worker registers under that name. Remote attempts keep declared outputs in the
+worker-local workspace and validate them there; output files are not returned to the
+coordinator.
 
 A **blueprint** composes one or more workflow references into a reusable project flow.
 Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
@@ -278,10 +277,17 @@ contents/string values. Initial inputs are workflow-level; nodes do not carry th
 Node inputs and outputs also have no minimum or maximum count; nodes may declare zero
 inputs and zero outputs.
 
-Node inputs and outputs also accept any workspace-relative path. There is no required
-folder layout: different teams can keep files in different folders. Only `records/` is
-reserved for system-generated files, and outputs must be files (not directories). The
-built-in workflow's `inputs/` and `artifacts/` folders are a convention, not a requirement.
+Node inputs and outputs accept any workspace-relative path. There is no required folder
+layout: different teams can keep files in different folders. Only `records/` is reserved
+for system-generated files. Inputs and outputs may be files or directories, and automation
+may read and write them in place; the stage prompt tells the agent whether an input should
+be modified. Inputs are not copied into attempt materials and directories are not
+enumerated by the workflow discovery tools.
+
+Each execution worker uses its own persistent local workspace with the same relative folder
+structure. Directory contents must exist locally on the worker that runs the node. File
+inputs that are absent from a remote worker's workspace may be seeded from the coordinator.
+Outputs are written directly to the active worker's workspace.
 
 ## Node automation: AI and TypeScript scripts
 
@@ -309,9 +315,10 @@ export default async function (ctx) {
 ```
 
 Scripts receive the configured environment as `process.env` (in addition to the same
-values in `ctx.env`). The material directories are also exposed as `BROOK_INPUTS_DIR`,
-`BROOK_CURRENT_DIR`, `BROOK_STAGING_DIR`, and `BROOK_WORKSPACE_DIR`; write required outputs
-under the staging directory at their declared paths. Only declared outputs are committed.
+values in `ctx.env`). Scripts run with the node workspace as their working directory;
+`BROOK_INPUTS_DIR`, `BROOK_CURRENT_DIR`, `BROOK_STAGING_DIR`, and `BROOK_WORKSPACE_DIR`
+all point at that workspace. `ctx.readInput`, `ctx.readArtifact`, and `ctx.writeArtifact`
+read and write declared workspace paths directly.
 
 Settings includes an **Environment variables** editor in `.env` format (`KEY=value` per
 line, with `#` comment lines and quoted values). The map is stored under `env` in
@@ -420,15 +427,17 @@ DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
 
 The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minimal` and:
 
-- disables `persistent-bash`, `persistent-pwsh`, and `tool-fs`;
+- enables native file and shell tools (`tool-fs` with read/write/edit, and the persistent
+  shell) with the sandbox set to `workspace-write` on the node workspace;
 - mounts `@brook/dsh-worker-plugin`, which exposes the four workflow I/O tools and the
-  conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API and denies
-  every other tool name;
+  conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
   credentials from `DSH_HOME/.credentials.yaml`;
-- uses no interactive answerer, subagents, Web search, MCP servers, or native DSH skills;
-  the only owner-question channel is `workflow_ask_user`. Brook skills are injected as
-  prompt sections from the project's frozen skill snapshots.
+- uses no interactive answerer, subagents, Web search, or MCP servers; the only
+  owner-question channel is `workflow_ask_user`. Brook skills are injected as prompt
+  sections from the project's frozen skill snapshots. The model can read and write
+  declared workspace paths with the native tools, with the stage prompt deciding whether
+  an input should be modified.
 
 The default config includes `dsh` and `codex` runtime entries so built-in SDKs are
 selectable immediately; runtime credentials and endpoints are edited in the Settings page or
@@ -483,13 +492,10 @@ deployment exposes a different model route.
 ## Codex SDK worker setup
 
 Codex support is built in (`@brook/adapter-codex`) and uses the official
-`@openai/codex-sdk`. Codex runs as a per-attempt SDK thread inside an isolated
-workspace copied from the attempt materials. The adapter copies the declared input
-snapshots and current output artifacts into that workspace, runs Codex with
-`workspace-write`, no network, no web search, and no approval prompts, then commits only
-the declared output files that Codex wrote or changed back through the core Worker Tool
-API staging flow. Outputs are validated by the same contract and atomic commit path as
-every other runtime.
+`@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the node
+workspace with `workspace-write`, no network, no web search, and no approval prompts.
+Declared inputs and outputs are read and written in place; outputs are validated in the
+worker-local workspace after the attempt.
 
 ```yaml
 agentRuntimes:
@@ -565,9 +571,9 @@ Core rules implemented:
   automatic round starts enforce the configured cap.
 - AI retries are attempts inside a round (`retries + 1` attempts), not new rounds. Timeout,
   adapter failure, contract failure, and restart loss all follow the same retry policy.
-- Attempt outputs are written to a staging area, validated for the declared output
-  contract, and only then atomically committed to their declared workspace paths. Remote
-  attempts also commit selected return paths. Failed attempts never leave partial artifacts.
+- Attempts read and write declared workspace paths directly. Required outputs are validated
+  after a successful attempt, on the coordinator for local attempts and on the worker for
+  remote attempts. Because writes are direct, a failed attempt can leave partial changes.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
   node/project/workflow revisions for optimistic concurrency.
@@ -586,9 +592,8 @@ Core rules implemented:
   and records the workflow SHA-256; later library edits do not affect existing projects.
   Tampering with the copied workflow makes the project read-only (digest mismatch).
 - Worker dispatch preserves the single project attempt rule. A node waits for its named
-  worker without starting an execution timeout; remote outputs return to the coordinator,
-  where required outputs pass the same output contract and selected return paths
-  join the same atomic commit path as local attempts.
+  worker without starting an execution timeout. Remote outputs stay in the worker-local
+  project workspace and are validated there instead of being returned to the coordinator.
 
 Project layout:
 
@@ -709,8 +714,8 @@ Implemented test layers:
   abort/process termination, question prompt/env injection, and automatic worker-profile
   provisioning with default provider/model.
 - `packages/adapters/codex/test/adapter.test.ts` — 5 Codex SDK adapter tests with a stub
-  Codex CLI: health, thread execution in the isolated workspace, output commit, and
-  no-op output handling, plus MCP configuration and a stdio `workflow_ask_user` protocol test.
+  Codex CLI: health, thread execution in the node workspace, directory inputs, MCP
+  configuration, and a stdio `workflow_ask_user` protocol test.
 - `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 2 plugin tests for
   conditional question-tool registration and Attempt Tool API forwarding.
 
@@ -726,8 +731,7 @@ Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
   profile files were placed in the project.
 - Started a real coordinator and a separate worker process. The node first parked in
   `waiting_for_worker`; after registration it ran on the worker, answered a coordinator-side
-  agent question, returned the required output plus selected files, and committed them
-  through the normal project path.
+  agent question, and wrote its outputs into the worker-local project workspace.
 
 The Playwright specs in `e2e/` exercise the SPA end to end (project creation/start, file
 uploads, AI draft, Request changes, review records, reopen confirmation, inbox, workflow

@@ -20,7 +20,6 @@ function starterWorkflow(name: string): Omit<WorkflowLibraryEntry, 'id'> {
     name,
     revision: 1,
     description: '',
-    return_paths: [],
     initial_inputs: [
       {
         type: 'file',

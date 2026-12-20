@@ -331,7 +331,6 @@ export function compileBlueprint(
     revision: 1,
     ...(blueprint.description ? { description: blueprint.description } : {}),
     initial_inputs: initialInputs,
-    return_paths: [],
     defaults: workflowDefaultsSchema.parse({}),
     nodes: compiledNodes,
     edges: compiledEdges,

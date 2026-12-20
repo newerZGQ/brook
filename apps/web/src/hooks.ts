@@ -10,6 +10,7 @@ import type {
 } from '@brook/contracts';
 import { api } from './api';
 import type {
+  AgentModelsResponse,
   FileListResponse,
   FileReadResult,
   InboxAggregate,
@@ -156,6 +157,17 @@ export function useRuntimes() {
   return useQuery({
     queryKey: ['runtimes'],
     queryFn: async () => (await api<{ runtimes: RuntimeInfo[] }>('/api/agent-runtimes')).runtimes,
+  });
+}
+
+export function useRuntimeModels(runtimeId: string | undefined) {
+  return useQuery({
+    queryKey: ['runtime-models', runtimeId],
+    queryFn: () =>
+      api<AgentModelsResponse>(`/api/agent-runtimes/${encodeURIComponent(runtimeId!)}/models`),
+    enabled: !!runtimeId,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
   });
 }
 

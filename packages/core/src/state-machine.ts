@@ -142,13 +142,13 @@ export function beginNewRound(
 export function activateNode(ctx: EngineContext, node: NodeState): void {
   if (node.status !== 'running') return;
   const def = nodeDef(ctx, node.node_id);
-  if (!ctx.probe.inputsSatisfied(def)) {
+  const targetWorker = def.worker ?? 'local';
+  if (targetWorker === 'local' && !ctx.probe.inputsSatisfied(def)) {
     setNodePhase(ctx, node, 'waiting_for_human', 'missing_inputs');
     return;
   }
   const workerDone = hasAutomatedWorker(def) && node.ai.completed_round === node.round;
   if (hasAutomatedWorker(def) && !workerDone) {
-    const targetWorker = def.worker ?? 'local';
     if (targetWorker !== 'local' && ctx.workerAvailable && !ctx.workerAvailable(targetWorker)) {
       setNodePhase(ctx, node, 'waiting_for_worker', 'worker_unavailable');
       return;

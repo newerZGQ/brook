@@ -6,7 +6,6 @@ export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowLibraryEntry = {
   name: 'Requirements Development',
   revision: 4,
   description: 'Requirements intake to final approval.',
-  return_paths: [],
   initial_inputs: [
     {
       type: 'file',

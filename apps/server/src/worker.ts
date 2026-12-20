@@ -15,6 +15,8 @@ import {
 import {
   WORKER_PROTOCOL_VERSION,
   createAttemptTools,
+  FsWorkspaceProbe,
+  safeResolve,
   type WorkerCompletionPayload,
   type WorkerJobPayload,
   type WorkerReturnedFile,
@@ -170,47 +172,6 @@ function runtimeUnavailableResult(runtimeId: string): AttemptResult {
   };
 }
 
-async function collectOutputs(
-  stagingDir: string,
-  request: AttemptRequest,
-  returnPaths: string[],
-): Promise<WorkerReturnedFile[]> {
-  const out = new Map<string, WorkerReturnedFile>();
-  const addFile = async (relativePath: string) => {
-    const root = path.resolve(stagingDir);
-    const abs = path.resolve(root, relativePath);
-    if (!abs.startsWith(root + path.sep)) return;
-    const st = await fs.lstat(abs).catch(() => null);
-    if (!st || st.isSymbolicLink() || !st.isFile()) return;
-    out.set(relativePath, {
-      path: relativePath,
-      data: (await fs.readFile(abs)).toString('base64'),
-    });
-  };
-  for (const output of request.task.outputs) {
-    if (output.required) await addFile(output.path);
-  }
-  for (const returnPath of returnPaths) {
-    const normalized = returnPath.replace(/\/+$/, '');
-    const abs = path.resolve(stagingDir, normalized);
-    if (!abs.startsWith(path.resolve(stagingDir) + path.sep)) continue;
-    const stat = await fs.lstat(abs).catch(() => null);
-    if (!stat || stat.isSymbolicLink()) continue;
-    if (stat.isFile()) {
-      await addFile(normalized);
-    } else if (stat.isDirectory()) {
-      const collected = await collectDirectory(abs);
-      for (const file of collected) {
-        out.set(`${normalized}/${file.path}`, {
-          path: `${normalized}/${file.path}`,
-          data: file.data,
-        });
-      }
-    }
-  }
-  return [...out.values()];
-}
-
 async function collectDirectory(
   dir: string,
   prefix = '',
@@ -246,6 +207,9 @@ export async function runWorker(): Promise<void> {
   }
   const appDataDir = location.appDataDir;
   const config = await loadAppConfig(appDataDir);
+  const projectsRoot = path.resolve(
+    config.paths.projects ?? path.join(appDataDir, 'projects'),
+  );
   const runtimes = await createRuntimes(config);
   const runtimeIds = [...runtimes.ids()];
 
@@ -413,19 +377,31 @@ export async function runWorker(): Promise<void> {
     const currentDir = path.join(attemptDir, 'current');
     const stagingDir = path.join(attemptDir, 'staging');
     const runtimeDir = path.join(attemptDir, 'runtime');
+    const workspaceDir = path.resolve(projectsRoot, job.request.projectId, 'workspace');
+    if (workspaceDir !== projectsRoot && !workspaceDir.startsWith(projectsRoot + path.sep)) {
+      throw new Error(`invalid project workspace path for ${job.request.projectId}`);
+    }
     await Promise.all([
       fs.mkdir(inputsDir, { recursive: true }),
       fs.mkdir(currentDir, { recursive: true }),
       fs.mkdir(stagingDir, { recursive: true }),
       fs.mkdir(runtimeDir, { recursive: true }),
+      fs.mkdir(workspaceDir, { recursive: true }),
     ]);
 
     try {
       for (const file of job.files) {
-        const base = file.kind === 'input' ? inputsDir : currentDir;
-        const abs = path.resolve(base, file.path);
-        const root = path.resolve(base);
-        if (!abs.startsWith(root + path.sep)) continue;
+        if (file.kind !== 'input') continue;
+        let abs: string;
+        try {
+          abs = await safeResolve(workspaceDir, file.path);
+        } catch {
+          continue;
+        }
+        // Seed missing file inputs into the persistent worker-local workspace.
+        // Existing files are left in place so input edits persist across attempts.
+        const existing = await fs.lstat(abs).catch(() => null);
+        if (existing) continue;
         await fs.mkdir(path.dirname(abs), { recursive: true });
         await fs.writeFile(abs, Buffer.from(file.data, 'base64'));
       }
@@ -436,11 +412,11 @@ export async function runWorker(): Promise<void> {
           inputsDir,
           currentDir,
           stagingDir,
-          workspaceDir: attemptDir,
+          workspaceDir,
         },
       };
       const { tools } = createAttemptTools({
-        attemptDir,
+        workspaceDir,
         inputs: request.task.inputs,
         outputs: request.task.outputs,
       });
@@ -507,16 +483,27 @@ export async function runWorker(): Promise<void> {
         }
       }
       clearInterval(statusTimer);
+      if (result.status === 'succeeded') {
+        const probe = new FsWorkspaceProbe(workspaceDir);
+        const missing = request.task.outputs
+          .filter((output) => output.required)
+          .filter((output) => !probe.outputNonEmpty(output));
+        if (missing.length > 0) {
+          result = {
+            status: 'failed',
+            code: 'output_contract_failed',
+            message: `required outputs are missing or empty in worker workspace: ${missing
+              .map((output) => output.path)
+              .join(', ')}`,
+          };
+        }
+      }
 
       const payload: WorkerCompletionPayload = {
         schema: 'worker-completion/v1',
         attemptId: job.attemptId,
         token: job.token,
         result,
-        files:
-          result.status === 'succeeded'
-            ? await collectOutputs(stagingDir, request, job.returnPaths)
-            : [],
         logs: [
                 {
                   path: 'worker.json',
@@ -525,7 +512,6 @@ export async function runWorker(): Promise<void> {
                       {
                         worker: name,
                         attemptId: job.attemptId,
-                        returnPaths: job.returnPaths,
                         status: result.status,
                         ...(result.status === 'failed' ? { code: result.code, message: result.message } : {}),
                         finishedAt: new Date().toISOString(),

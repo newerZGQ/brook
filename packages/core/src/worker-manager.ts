@@ -11,6 +11,7 @@ import type {
   TaskPackage,
 } from '@brook/agent-runtime';
 import { badRequest, notFound } from './errors.js';
+import { safeResolve } from './fs.js';
 
 export const WORKER_PROTOCOL_VERSION = 3;
 export const LOCAL_WORKER_NAME = 'local';
@@ -49,7 +50,6 @@ export interface WorkerJobPayload {
   token: string;
   request: WorkerJobRequest;
   files: WorkerJobFile[];
-  returnPaths: string[];
 }
 
 export interface WorkerReturnedFile {
@@ -72,7 +72,6 @@ export interface RemoteDispatchJob {
   attemptId: string;
   token: string;
   request: AttemptRequest;
-  returnPaths: string[];
   onAccepted?: () => void;
   signal?: AbortSignal;
   reservation?: WorkerReservation;
@@ -164,29 +163,25 @@ function resolveInside(base: string, rel: string): string {
   return abs;
 }
 
-async function collectFiles(
-  root: string,
-  kind: WorkerJobFile['kind'],
-): Promise<WorkerJobFile[]> {
+async function collectDeclaredFileInputs(request: AttemptRequest): Promise<WorkerJobFile[]> {
   const out: WorkerJobFile[] = [];
-  const walk = async (dir: string, prefix: string) => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.isSymbolicLink()) continue;
-      const abs = path.join(dir, entry.name);
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        await walk(abs, rel);
-      } else if (entry.isFile()) {
-        out.push({
-          kind,
-          path: rel,
-          data: (await fs.readFile(abs)).toString('base64'),
-        });
-      }
+  const root = path.resolve(request.materials.workspaceDir);
+  for (const input of request.task.inputs) {
+    if (input.path.endsWith('/')) continue;
+    let abs: string;
+    try {
+      abs = await safeResolve(root, input.path);
+    } catch {
+      continue;
     }
-  };
-  await walk(root, '');
+    const st = await fs.lstat(abs).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    out.push({
+      kind: 'input',
+      path: input.path,
+      data: (await fs.readFile(abs)).toString('base64'),
+    });
+  }
   return out;
 }
 
@@ -580,10 +575,7 @@ export class WorkerManager {
     reservation?: WorkerReservation,
   ): Promise<void> {
     const { materials, ...request } = job.request;
-    const files = [
-      ...(await collectFiles(materials.inputsDir, 'input')),
-      ...(await collectFiles(materials.currentDir, 'current')),
-    ];
+    const files = await collectDeclaredFileInputs(job.request);
     const pending: PendingJob = {
       attemptId: job.attemptId,
       worker: worker.name,
@@ -595,7 +587,6 @@ export class WorkerManager {
         token: job.token,
         request: request as WorkerJobRequest,
         files,
-        returnPaths: job.returnPaths,
       },
       onAccepted: job.onAccepted,
       resolve,
@@ -685,11 +676,6 @@ export class WorkerManager {
     worker.active.delete(attemptId);
     this.jobs.delete(attemptId);
     if (!delivered.pending.cancelled) {
-      for (const file of payload.files ?? []) {
-        const target = resolveInside(delivered.stagingDir, file.path);
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.writeFile(target, Buffer.from(file.data, 'base64'));
-      }
       for (const file of payload.logs ?? []) {
         const target = resolveInside(path.join(delivered.attemptDir, 'logs'), file.path);
         await fs.mkdir(path.dirname(target), { recursive: true });

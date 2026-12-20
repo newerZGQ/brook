@@ -33,7 +33,7 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_list_inputs',
     description:
-      'List the declared inputs for the current attempt with path, kind, required flag, description, existence, and size. Inputs are read-only snapshots of the declared workspace paths.',
+      'List the declared inputs for the current attempt with path, kind, required flag, description, existence, and size. Directory inputs are read in place and are not enumerated.',
     parameters: {
       type: 'object',
       properties: {},
@@ -49,7 +49,7 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_read_input',
     description:
-      'Read the text content of one declared input from this attempt snapshot. The path must be one of the declared inputs (or a file inside a declared input directory). Binary or undeclared paths fail.',
+      'Read the text content of one declared input from the workspace. The path must be one of the declared inputs (or a file inside a declared input directory). Binary or undeclared paths fail.',
     parameters: {
       type: 'object',
       properties: {
@@ -76,7 +76,7 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_read_artifact',
     description:
-      'Read the current text content of one declared output artifact (the pre-attempt snapshot). Use this to revise an existing draft instead of starting from scratch.',
+      'Read the current text content of one declared output from the workspace (a declared output file or a file inside a declared output directory).',
     parameters: {
       type: 'object',
       properties: {
@@ -102,13 +102,14 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_write_artifact',
     description:
-      'Write the full text content of one declared output artifact. It must be written to its exact declared path. All required outputs must be written during this attempt; a chat reply does not count as an artifact.',
+      'Write the full text content of a declared input or output file, or of a file under a declared input or output directory. Writes go directly to the workspace.',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: 'Declared output path, for example artifacts/prd.md.',
+          description:
+            'Declared input or output path, for example artifacts/prd.md or repo/src/app.ts.',
         },
         content: {
           type: 'string',

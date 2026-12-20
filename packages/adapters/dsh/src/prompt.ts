@@ -16,20 +16,31 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   lines.push(task.prompt);
   lines.push('');
   lines.push(...skillLines(task));
-  lines.push('## Declared inputs (read-only snapshots)');
+  lines.push('## Workspace');
+  lines.push('');
+  lines.push(`Your working directory is the project workspace: ${request.materials.workspaceDir}`);
+  lines.push(
+    'Declared input and output paths are workspace-relative and may be files or directories. You may read and write them with your file and command tools; the stage task says whether an input should be modified. The workflow_* tools are also available for declared paths.',
+  );
+  lines.push('');
+  lines.push('## Declared inputs');
   lines.push('');
   if (task.inputs.length === 0) {
     lines.push('No inputs are declared.');
   } else {
     for (const input of task.inputs) {
       lines.push(
-        `- ${input.path} — ${input.required ? 'required' : 'optional'}${
+        `- ${input.path} — ${input.path.endsWith('/') ? 'directory — ' : ''}${
+          input.required ? 'required' : 'optional'
+        }${
           input.description ? ` — ${input.description}` : ''
         }`,
       );
     }
     lines.push('');
-    lines.push('Use workflow_list_inputs to check availability and workflow_read_input(path) to read text.');
+    lines.push(
+      'Use workflow_list_inputs to inspect declared input availability, workflow_read_input(path) to read a declared input file, or your workspace file tools. Directory inputs are read in place and are not enumerated by the workflow tools.',
+    );
   }
   lines.push('');
   lines.push('## Declared outputs');
@@ -39,14 +50,16 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   } else {
     for (const output of task.outputs) {
       lines.push(
-        `- ${output.path} — ${output.required ? 'required' : 'optional'}${
+        `- ${output.path} — ${output.path.endsWith('/') ? 'directory — ' : ''}${
+          output.required ? 'required' : 'optional'
+        }${
           output.description ? ` — ${output.description}` : ''
         }`,
       );
     }
     lines.push('');
     lines.push(
-      'Write each output with workflow_write_artifact(path, content). Every required output must be written during this attempt. workflow_read_artifact(path) returns the current pre-attempt content of a declared output.',
+      'Write each required output to its declared path. File outputs may be written with workflow_write_artifact(path, content) or your file tools; directory outputs are directories under their declared path. Every required output must exist and be non-empty when the attempt finishes.',
     );
   }
   lines.push('');

@@ -1,4 +1,5 @@
 import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -2177,6 +2178,66 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     expect(detail.json().ai.workerKind).toBe('script');
   });
 
+  it('reads directory inputs in place from script workers', async () => {
+    const { app, service } = await setup();
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'script-directory-input-smoke',
+      name: 'Script Directory Input Smoke',
+      revision: 1,
+      initial_inputs: [],
+      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
+      nodes: [
+        {
+          id: 'stage',
+          title: 'Script Stage',
+          pass_method: 'ai_ready',
+          inputs: [{ path: 'repo/', required: true }],
+          outputs: [{ path: 'artifacts/read.md', required: true }],
+          script: {
+            language: 'typescript',
+            source: [
+              'export default async function (ctx) {',
+              "  const code = await ctx.readInput('repo/src/a.ts');",
+              "  await ctx.writeArtifact('artifacts/read.md', code);",
+              '}',
+            ].join('\n'),
+            retries: 0,
+            timeout_seconds: 20,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+    const workflowRes = await createWorkflowFromLegacy(app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Script Directory Input Test', workflowId: 'script-directory-input-smoke' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await createFile(app, projectId, 'repo/src/a.ts', 'export const fromRepo = true;');
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes.stage?.status === 'passed');
+
+    const content = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/read.md`,
+    });
+    expect(content.statusCode).toBe(200);
+    expect(content.json().content).toBe('export const fromRepo = true;');
+  });
+
   it('interpolates configured environment variables into AI stage prompts', async () => {
     const { app, service } = await setup();
     const envRes = await app.inject({
@@ -2242,6 +2303,126 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     expect(text).toContain('token=prompt-secret');
     expect(text).toContain('label=Prompt Label');
     expect(text).toContain('missing=${MISSING_VALUE}');
+  });
+});
+
+describe('agent model discovery', () => {
+  it('lists models from the configured base URLs for Codex and DSH', async () => {
+    const requests: Array<{
+      path: string;
+      authorization?: string;
+      apiKey?: string;
+      anthropicVersion?: string;
+    }> = [];
+    const server = createServer((req, res) => {
+      requests.push({
+        path: req.url ?? '',
+        authorization: req.headers.authorization,
+        apiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+        anthropicVersion:
+          typeof req.headers['anthropic-version'] === 'string'
+            ? req.headers['anthropic-version']
+            : undefined,
+      });
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/v1/models') {
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'gpt-5-codex', name: 'GPT-5 Codex' },
+              { id: 'gpt-5' },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/anthropic/v1/models') {
+        res.end(
+          JSON.stringify({
+            models: [
+              { id: 'deepseek-flash', display_name: 'DeepSeek Flash' },
+              { id: 'deepseek-v4-pro' },
+            ],
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const { app } = await setup((config) => {
+        config.agentRuntimes.codex!.options = {
+          baseUrl: `${base}/v1`,
+          apiKey: 'codex-model-key',
+        };
+        config.agentRuntimes.dsh!.options = {
+          ...config.agentRuntimes.dsh!.options,
+          env: {
+            DEEPSEEK_API_KEY: 'dsh-model-key',
+            DEEPSEEK_BASE_URL: `${base}/anthropic`,
+          },
+        };
+      });
+
+      const codexRes = await app.inject({ method: 'GET', url: '/api/agent-runtimes/codex/models' });
+      expect(codexRes.statusCode).toBe(200);
+      expect(codexRes.json()).toEqual({
+        runtime: 'codex',
+        adapter: 'builtin:codex',
+        baseUrl: `${base}/v1`,
+        models: [
+          { id: 'gpt-5-codex', name: 'GPT-5 Codex' },
+          { id: 'gpt-5' },
+        ],
+      });
+      expect(codexRes.body).not.toContain('codex-model-key');
+
+      const dshRes = await app.inject({ method: 'GET', url: '/api/agent-runtimes/dsh/models' });
+      expect(dshRes.statusCode).toBe(200);
+      expect(dshRes.json()).toEqual({
+        runtime: 'dsh',
+        adapter: 'builtin:dsh',
+        baseUrl: `${base}/anthropic`,
+        models: [
+          { id: 'deepseek-flash', name: 'DeepSeek Flash' },
+          { id: 'deepseek-v4-pro' },
+        ],
+      });
+      expect(dshRes.body).not.toContain('dsh-model-key');
+
+      expect(
+        requests.some(
+          (request) =>
+            request.path === '/v1/models' &&
+            request.authorization === 'Bearer codex-model-key',
+        ),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (request) =>
+            request.path === '/anthropic/v1/models' &&
+            request.apiKey === 'dsh-model-key' &&
+            request.anthropicVersion === '2023-06-01',
+        ),
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
+  it('rejects model discovery for runtimes without a base URL API', async () => {
+    const { app } = await setup();
+    const res = await app.inject({ method: 'GET', url: '/api/agent-runtimes/fake/models' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toContain('does not support model discovery');
   });
 });
 
@@ -2718,14 +2899,13 @@ describe('project blueprints', () => {
 });
 
 describe('execution workers', () => {
-  it('waits for a named worker, dispatches the attempt, and commits returned outputs', async () => {
+  it('waits for a named worker, dispatches the attempt, and keeps remote outputs on the worker', async () => {
     const { app, service } = await setup();
     const workflowRes = await createWorkflowFromLegacy(app, {
           schema: 'workflow-definition/v1',
           id: 'remote-worker-test',
           name: 'Remote Worker Test',
           revision: 1,
-          return_paths: [{ path: 'artifacts/extra', required: true }],
           defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
           nodes: [
             {
@@ -2812,7 +2992,6 @@ describe('execution workers', () => {
       attemptId: string;
       token: string;
       worker: string;
-      returnPaths: string[];
       request: { nodeId: string; profile: { runtimeId: string } };
     } | null = null;
     for (let i = 0; i < 20 && !job; i += 1) {
@@ -2825,7 +3004,6 @@ describe('execution workers', () => {
     }
     expect(job).toBeTruthy();
     expect(job!.worker).toBe('worker-a');
-    expect(job!.returnPaths).toEqual(['artifacts/extra']);
     expect(job!.request.nodeId).toBe('draft');
     expect(job!.request.profile.runtimeId).toBe('fake');
     const waiting = await app.inject({
@@ -2866,14 +3044,12 @@ describe('execution workers', () => {
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,
     });
-    expect(content.statusCode).toBe(200);
-    expect(content.json().content).toBe('# Created on worker-a\n');
+    expect(content.statusCode).toBe(404);
     const selectedExtra = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/extra/worker-note.txt`,
     });
-    expect(selectedExtra.statusCode).toBe(200);
-    expect(selectedExtra.json().content).toBe('selected extra file\n');
+    expect(selectedExtra.statusCode).toBe(404);
     const unselectedExtra = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/unselected.txt`,
@@ -3110,14 +3286,13 @@ describe('execution workers', () => {
     expect(cancelled.json().nodes.draft.ai.attempt).toBe(0);
   });
 
-  it('fails a remote attempt when a required return path does not exist', async () => {
+  it('passes remote attempts without returning outputs to the coordinator', async () => {
     const { app, service } = await setup();
     const workflowRes = await createWorkflowFromLegacy(app, {
           schema: 'workflow-definition/v1',
           id: 'required-return-test',
           name: 'Required Return Path Test',
           revision: 1,
-          return_paths: [{ path: 'artifacts/required-extra', required: true }],
           defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
           nodes: [
             {
@@ -3191,24 +3366,11 @@ describe('execution workers', () => {
       },
     });
     expect(complete.statusCode).toBe(200);
-    const failed = await waitFor(
+    await waitFor(
       service,
       projectId,
-      (state) => state.nodes.draft?.status === 'failed',
+      (state) => state.nodes.draft?.status === 'passed',
     );
-    expect(failed.nodes.draft.failure_reason).toBe('ai_retries_exhausted');
-    const events = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/events?after=0&limit=200`,
-    });
-    expect(
-      (events.json().events as Array<{ type: string; data?: Record<string, unknown> }>).some(
-        (event) =>
-          event.type === 'node.ai.attempt_finished' &&
-          event.data?.status === 'failed' &&
-          event.data?.code === 'return_path_missing',
-      ),
-    ).toBe(true);
     const notCommitted = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,

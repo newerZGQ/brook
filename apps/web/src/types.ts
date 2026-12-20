@@ -163,6 +163,18 @@ export interface RuntimeInfo {
   health?: { ok: boolean; version?: string; details?: string; checkedAt?: string };
 }
 
+export interface AgentModelOption {
+  id: string;
+  name?: string;
+}
+
+export interface AgentModelsResponse {
+  runtime: string;
+  adapter: string;
+  baseUrl: string;
+  models: AgentModelOption[];
+}
+
 export interface ProfileInfo {
   id: string;
   runtime: string;

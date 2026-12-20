@@ -20,7 +20,6 @@ export interface AttemptJob {
   tools: WorkerToolset;
   runtimeDir: string;
   worker: string;
-  returnPaths: string[];
 }
 
 export interface AttemptEnqueuer {
@@ -378,7 +377,6 @@ export class AttemptScheduler implements AttemptEnqueuer {
         attemptId: job.attemptId,
         token: job.token,
         request: job.request,
-        returnPaths: job.returnPaths,
         onAccepted: () => armTimeout(),
         signal: controller.signal,
         reservation,

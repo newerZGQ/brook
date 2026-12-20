@@ -91,10 +91,6 @@ const passMethods: Array<{ value: NodeSummary['pass_method']; label: string }> =
   { value: 'review', label: 'Review' },
 ];
 
-function returnPathKey(value: string): string {
-  return value.replace(/\/+$/, '');
-}
-
 function passMethodLabel(method: NodeSummary['pass_method']): string {
   return passMethods.find((entry) => entry.value === method)?.label ?? method;
 }
@@ -188,8 +184,6 @@ export function WorkflowEditorPage() {
   const [inputError, setInputError] = useState<string | null>(null);
   const [uploadingInputs, setUploadingInputs] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [returnPathDraft, setReturnPathDraft] = useState('');
-  const [returnPathRequired, setReturnPathRequired] = useState(false);
 
   useEffect(() => {
     const data = workflowQuery.data;
@@ -236,39 +230,6 @@ export function WorkflowEditorPage() {
   const updateDraft = (updater: (prev: WorkflowLibraryEntry) => WorkflowLibraryEntry) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
-  };
-  const addReturnPath = (raw: string, required = false) => {
-    const value = returnPathKey(raw.trim());
-    if (!value || !draft) return;
-    if (draft.return_paths.some((item) => returnPathKey(item.path) === value)) {
-      setFormError(`Return path already selected: ${value}`);
-      return;
-    }
-    updateDraft((prev) => ({
-      ...prev,
-      return_paths: [...prev.return_paths, { path: value, required }],
-    }));
-    setReturnPathDraft('');
-    setReturnPathRequired(false);
-    setFormError(null);
-  };
-  const removeReturnPath = (value: string) => {
-    updateDraft((prev) => ({
-      ...prev,
-      return_paths: prev.return_paths.filter(
-        (item) => returnPathKey(item.path) !== returnPathKey(value),
-      ),
-    }));
-  };
-  const setReturnPathMustExist = (value: string, required: boolean) => {
-    updateDraft((prev) => ({
-      ...prev,
-      return_paths: prev.return_paths.map((item) =>
-        returnPathKey(item.path) === returnPathKey(value)
-          ? { ...item, required }
-          : item,
-      ),
-    }));
   };
   const workerList = workersQuery.data ?? [];
   const workerPresetNames = (workerPresetsQuery.data ?? []).map((preset) => preset.name);
@@ -845,74 +806,6 @@ export function WorkflowEditorPage() {
             </div>
         <div className="sidebar-section">
           <div className="card-head">
-            <h3>Return paths</h3>
-          </div>
-          <p className="muted small">
-            Choose paths that remote attempts should send back. A path may name a file or folder
-            and may not exist when the workflow is saved. Mark it Required to fail the attempt
-            when the path is missing at runtime. Required outputs, the result, execution logs,
-            and session records always return. This does not affect local execution.
-          </p>
-          <div className="io-row">
-            <input
-              value={returnPathDraft}
-              placeholder="artifacts/report.md or artifacts"
-              aria-label="Path to return"
-              onChange={(event) => setReturnPathDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  addReturnPath(returnPathDraft, returnPathRequired);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="button small"
-              disabled={!returnPathDraft.trim()}
-              onClick={() => addReturnPath(returnPathDraft, returnPathRequired)}
-            >
-              Add path
-            </button>
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={returnPathRequired}
-                onChange={(event) => setReturnPathRequired(event.target.checked)}
-              />
-              Required
-            </label>
-          </div>
-          {(draft.return_paths ?? []).length > 0 && (
-            <div className="return-path-list">
-              {draft.return_paths.map((item) => (
-                <span className="return-path-item" key={item.path}>
-                  <code>{item.path}</code>
-                  <label className="checkbox">
-                    <input
-                      type="checkbox"
-                      checked={item.required}
-                      onChange={(event) =>
-                        setReturnPathMustExist(item.path, event.target.checked)
-                      }
-                    />
-                    Required
-                  </label>
-                  <button
-                    type="button"
-                    className="button small"
-                    aria-label={`Remove return path ${item.path}`}
-                    onClick={() => removeReturnPath(item.path)}
-                  >
-                    Remove
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="sidebar-section">
-          <div className="card-head">
             <h3>Initial inputs</h3>
             <span className="muted small">
               {draft.initial_inputs.length} input{draft.initial_inputs.length === 1 ? '' : 's'}
@@ -1059,7 +952,7 @@ export function WorkflowEditorPage() {
         <div className="workflow-sidebar">
           <div className="card">
             <div className="card-head">
-              <h2>Nodes</h2>
+              <h2>Add node</h2>
               <Link to="/nodes" className="muted small">
                 Manage nodes
               </Link>

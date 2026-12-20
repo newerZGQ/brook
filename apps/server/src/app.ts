@@ -38,6 +38,7 @@ import {
 import { SseHub } from './sse.js';
 import { buildNodeDetail } from './node-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
+import { listAgentModels } from './agent-models.js';
 
 export interface BuildAppOptions {
   service: ProductService;
@@ -366,6 +367,10 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   app.get('/api/agent-runtimes', async () => ({ runtimes: await service.runtimeInfos() }));
+  app.get('/api/agent-runtimes/:id/models', async (req) => {
+    const { id } = req.params as { id: string };
+    return listAgentModels(service, id);
+  });
   app.get('/api/agent-profiles', async () => ({ profiles: service.profileInfos() }));
   const listWorkerPresets = async () => ({
     presets: await service.listWorkerPresets(),

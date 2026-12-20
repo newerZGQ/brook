@@ -6,7 +6,7 @@ import {
   type WorkerIoStatus,
   type WorkerToolset,
 } from '@brook/agent-runtime';
-import { atomicWrite, listFilesRecursive } from './fs.js';
+import { atomicWrite, safeResolve } from './fs.js';
 
 export function normalizeToolPath(p: string): string {
   if (typeof p !== 'string' || p.length === 0) {
@@ -22,7 +22,7 @@ export function normalizeToolPath(p: string): string {
   }
   const norm = path.posix.normalize(p);
   if (norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
-    throw new WorkerToolError('invalid_path', 'path escapes the attempt material area');
+    throw new WorkerToolError('invalid_path', 'path escapes the workspace');
   }
   return norm;
 }
@@ -36,15 +36,6 @@ export function matchesDeclared(ios: IoSpec[], p: string): IoSpec | undefined {
     }
   }
   return undefined;
-}
-
-function resolveInside(base: string, rel: string): string {
-  const candidate = path.resolve(base, rel);
-  const normalizedBase = path.resolve(base);
-  if (candidate !== normalizedBase && !candidate.startsWith(normalizedBase + path.sep)) {
-    throw new WorkerToolError('invalid_path', 'path escapes the attempt material area');
-  }
-  return candidate;
 }
 
 function decodeText(buffer: Buffer): string {
@@ -67,8 +58,16 @@ async function lstatIsSymlink(abs: string): Promise<boolean> {
   }
 }
 
-async function readTextSnapshot(base: string, rel: string): Promise<string> {
-  const abs = resolveInside(base, rel);
+async function resolveWorkspacePath(base: string, rel: string): Promise<string> {
+  try {
+    return await safeResolve(base, rel);
+  } catch {
+    throw new WorkerToolError('invalid_path', 'path escapes the workspace');
+  }
+}
+
+async function readWorkspaceText(base: string, rel: string): Promise<string> {
+  const abs = await resolveWorkspacePath(base, rel);
   if (await lstatIsSymlink(abs)) {
     throw new WorkerToolError('invalid_path', 'symbolic links are not readable');
   }
@@ -79,7 +78,7 @@ async function readTextSnapshot(base: string, rel: string): Promise<string> {
 }
 
 export interface AttemptToolOptions {
-  attemptDir: string;
+  workspaceDir: string;
   inputs: IoSpec[];
   outputs: IoSpec[];
 }
@@ -90,9 +89,6 @@ export interface AttemptTools {
 }
 
 export function createAttemptTools(options: AttemptToolOptions): AttemptTools {
-  const inputsDir = path.join(options.attemptDir, 'inputs');
-  const currentDir = path.join(options.attemptDir, 'current');
-  const stagingDir = path.join(options.attemptDir, 'staging');
   const written = new Set<string>();
 
   const tools: WorkerToolset = {
@@ -107,24 +103,19 @@ export function createAttemptTools(options: AttemptToolOptions): AttemptTools {
           description: io.description,
           exists: false,
         };
-        const abs = resolveInside(inputsDir, io.path);
-        if (isDir) {
-          const st = await fs.stat(abs).catch(() => null);
-          if (st?.isDirectory()) {
-            const files = await listFilesRecursive(abs);
-            status.exists = true;
-            status.bytes = 0;
-            for (const f of files) {
-              const s = await fs.stat(path.join(abs, f)).catch(() => null);
-              status.bytes += s?.size ?? 0;
+        try {
+          const abs = await safeResolve(options.workspaceDir, io.path);
+          if (!(await lstatIsSymlink(abs))) {
+            const st = await fs.stat(abs).catch(() => null);
+            if (isDir && st?.isDirectory()) {
+              status.exists = true;
+            } else if (!isDir && st?.isFile()) {
+              status.exists = true;
+              status.bytes = st.size;
             }
           }
-        } else {
-          const st = await fs.stat(abs).catch(() => null);
-          if (st?.isFile()) {
-            status.exists = true;
-            status.bytes = st.size;
-          }
+        } catch {
+          // A missing or escaping path is reported as unavailable.
         }
         result.push(status);
       }
@@ -135,33 +126,27 @@ export function createAttemptTools(options: AttemptToolOptions): AttemptTools {
       const rel = normalizeToolPath(p);
       const declared = matchesDeclared(options.inputs, rel);
       if (!declared) throw new WorkerToolError('not_declared', `input is not declared: ${rel}`);
-      if (declared.path.endsWith('/')) {
-        // Directory inputs are listed, not read as a single text file.
-        if (!rel.endsWith('/')) {
-          // Reading a file inside a declared directory is allowed.
-        }
-      }
-      return readTextSnapshot(inputsDir, rel);
+      return readWorkspaceText(options.workspaceDir, rel);
     },
 
     async readArtifact(p: string): Promise<string> {
       const rel = normalizeToolPath(p);
       const declared = matchesDeclared(options.outputs, rel);
       if (!declared) throw new WorkerToolError('not_declared', `artifact is not declared: ${rel}`);
-      return readTextSnapshot(currentDir, rel);
+      return readWorkspaceText(options.workspaceDir, rel);
     },
 
     async writeArtifact(p: string, content: string): Promise<void> {
       const rel = normalizeToolPath(p);
-      const declared = matchesDeclared(options.outputs, rel);
-      if (!declared) throw new WorkerToolError('not_declared', `artifact is not declared: ${rel}`);
+      const declared = matchesDeclared([...options.inputs, ...options.outputs], rel);
+      if (!declared) throw new WorkerToolError('not_declared', `path is not declared: ${rel}`);
       if (typeof content !== 'string') {
         throw new WorkerToolError('invalid_content', 'artifact content must be a string');
       }
-      if (rel !== declared.path) {
-        throw new WorkerToolError('invalid_path', 'artifacts must be written to their exact declared path');
+      if (!declared.path.endsWith('/') && rel !== declared.path) {
+        throw new WorkerToolError('invalid_path', 'files must be written to their exact declared path');
       }
-      const abs = resolveInside(stagingDir, rel);
+      const abs = await resolveWorkspacePath(options.workspaceDir, rel);
       await atomicWrite(abs, content);
       written.add(rel);
     },

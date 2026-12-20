@@ -37,6 +37,25 @@ const currentDir = env.BROOK_CURRENT_DIR;
 const stagingDir = env.BROOK_STAGING_DIR;
 const workspaceDir = env.BROOK_WORKSPACE_DIR;
 
+const declaredDirectoryInputs = (Array.isArray(metadata.inputs) ? metadata.inputs : [])
+  .map((input) => (input && typeof input.path === 'string' ? input.path : ''))
+  .filter((value) => value.endsWith('/'));
+
+function normalizeInputPath(relativePath) {
+  const value = String(relativePath).replaceAll('\\\\', '/');
+  const normalized = path.posix.normalize(value);
+  if (normalized === '..' || normalized.startsWith('../') || normalized.startsWith('/')) {
+    throw new Error('path escapes the attempt material area: ' + relativePath);
+  }
+  return normalized;
+}
+
+function isUnderDirectoryInput(normalizedPath) {
+  return declaredDirectoryInputs.some(
+    (dir) => normalizedPath.startsWith(dir) && normalizedPath.length > dir.length,
+  );
+}
+
 function resolveInside(baseDir, relativePath) {
   const candidate = path.resolve(baseDir, String(relativePath));
   const root = path.resolve(baseDir);
@@ -63,7 +82,13 @@ const context = {
   currentDir,
   stagingDir,
   workspaceDir,
-  readInput: (relativePath) => readText(inputsDir, relativePath),
+  readInput: (relativePath) => {
+    const normalized = normalizeInputPath(relativePath);
+    if (isUnderDirectoryInput(normalized)) {
+      return readText(workspaceDir, normalized);
+    }
+    return readText(inputsDir, normalized);
+  },
   readArtifact: (relativePath) => readText(currentDir, relativePath),
   writeArtifact: (relativePath, content) => writeText(stagingDir, relativePath, content),
 };
@@ -133,9 +158,9 @@ function buildChildEnv(
     BROOK_ATTEMPT: String(request.attempt),
     BROOK_PASS_METHOD: request.task.passMethod,
     BROOK_ATTEMPT_DIR: request.materials.attemptDir,
-    BROOK_INPUTS_DIR: request.materials.inputsDir,
-    BROOK_CURRENT_DIR: request.materials.currentDir,
-    BROOK_STAGING_DIR: request.materials.stagingDir,
+    BROOK_INPUTS_DIR: request.materials.workspaceDir,
+    BROOK_CURRENT_DIR: request.materials.workspaceDir,
+    BROOK_STAGING_DIR: request.materials.workspaceDir,
     BROOK_WORKSPACE_DIR: request.materials.workspaceDir,
   });
   return env;
@@ -238,7 +263,7 @@ export class ScriptRuntime implements AgentRuntime {
       process.execPath,
       ['--experimental-transform-types', path.join(scriptDir, 'runner.mjs')],
       {
-        cwd: request.materials.attemptDir,
+        cwd: request.materials.workspaceDir,
         env: buildChildEnv(request, options.env),
         stdio: ['ignore', 'pipe', 'pipe'],
       },

@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import type { AiSpec, ScriptSpec, SkillSummary } from '@brook/contracts';
 import { Link } from 'react-router-dom';
 import type { RuntimeInfo } from './types';
+import { errorMessage } from './api';
 import { agentAdapterLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
+import { useRuntimeModels } from './hooks';
 
 export type WorkerMode = 'none' | 'ai' | 'script';
 
@@ -28,6 +31,8 @@ const SCRIPT_EXAMPLE = `export default async function (ctx) {
   );
 }`;
 
+const CUSTOM_MODEL_VALUE = '__custom_model__';
+
 export function WorkerEditor({
   ai,
   script,
@@ -48,6 +53,32 @@ export function WorkerEditor({
   onChange: (next: WorkerValue) => void;
 }) {
   const mode = workerModeOf({ ai, script });
+  const selectedRuntime = ai ? runtimeList.find((runtime) => runtime.id === ai.agent) : undefined;
+  const modelDiscoverySupported =
+    selectedRuntime?.adapter === 'builtin:dsh' || selectedRuntime?.adapter === 'builtin:codex';
+  const modelsQuery = useRuntimeModels(
+    modelDiscoverySupported ? selectedRuntime?.id : undefined,
+  );
+  const [manualModel, setManualModel] = useState(false);
+
+  useEffect(() => {
+    setManualModel(false);
+  }, [ai?.agent]);
+
+  const discoveredModels = modelDiscoverySupported ? (modelsQuery.data?.models ?? []) : [];
+  const modelError =
+    modelDiscoverySupported && modelsQuery.isError ? errorMessage(modelsQuery.error) : null;
+  const modelLoading = modelDiscoverySupported && modelsQuery.isLoading;
+  const currentModel = ai?.model ?? '';
+  const currentModelListed = discoveredModels.some((model) => model.id === currentModel);
+  const useModelSelector = modelDiscoverySupported && !modelError;
+  const modelHint = modelError
+    ? `Could not load models from the runtime base URL: ${modelError}. Enter a model ID manually, or update the runtime in Settings.`
+    : useModelSelector
+      ? modelLoading
+        ? 'Loading models from the runtime base URL…'
+        : `Models loaded from ${modelsQuery.data?.baseUrl ?? 'the runtime base URL'}. Leave blank for the runtime default.`
+      : 'Leave blank for the runtime default.';
 
   const changeMode = (next: WorkerMode) => {
     if (next === 'none') {
@@ -135,13 +166,51 @@ export function WorkerEditor({
           </Field>
           <Field
             label="Model"
-            hint="Leave blank for the runtime default."
+            hint={modelHint}
           >
-            <input
-              value={ai.model ?? ''}
-              placeholder="e.g. gpt-5-codex or deepseek-flash"
-              onChange={(event) => setAiOptionalString('model', event.target.value)}
-            />
+            {useModelSelector ? (
+              <>
+                <select
+                  value={manualModel ? CUSTOM_MODEL_VALUE : currentModel}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === CUSTOM_MODEL_VALUE) {
+                      setManualModel(true);
+                      return;
+                    }
+                    setManualModel(false);
+                    setAiOptionalString('model', value);
+                  }}
+                >
+                  <option value="">Runtime default</option>
+                  {discoveredModels.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name && model.name !== model.id
+                        ? `${model.name} (${model.id})`
+                        : model.id}
+                    </option>
+                  ))}
+                  {!manualModel && currentModel && !currentModelListed && (
+                    <option value={currentModel}>{currentModel} (current)</option>
+                  )}
+                  <option value={CUSTOM_MODEL_VALUE}>Custom model ID…</option>
+                </select>
+                {manualModel && (
+                  <input
+                    value={currentModel}
+                    placeholder="Enter a model ID"
+                    autoFocus
+                    onChange={(event) => setAiOptionalString('model', event.target.value)}
+                  />
+                )}
+              </>
+            ) : (
+              <input
+                value={currentModel}
+                placeholder="e.g. gpt-5-codex or deepseek-flash"
+                onChange={(event) => setAiOptionalString('model', event.target.value)}
+              />
+            )}
           </Field>
           <details className="prompt-details">
             <summary>Advanced model options</summary>
@@ -285,12 +354,13 @@ export function WorkerEditor({
             <p className="muted small">
               Context fields: <code>env</code> (also <code>process.env</code>),{' '}
               <code>inputsDir</code>, <code>currentDir</code>, <code>stagingDir</code>,{' '}
-              <code>workspaceDir</code>, plus <code>readInput(path)</code>,{' '}
+              <code>workspaceDir</code> (all pointing at the node workspace), plus{' '}
+              <code>readInput(path)</code>,{' '}
               <code>readArtifact(path)</code>, <code>writeArtifact(path, content)</code>, and the
               node/round metadata. The same directories are exposed as{' '}
               <code>BROOK_INPUTS_DIR</code>, <code>BROOK_CURRENT_DIR</code>,{' '}
-              <code>BROOK_STAGING_DIR</code>, and <code>BROOK_WORKSPACE_DIR</code>. Write required
-              outputs under <code>stagingDir</code> at their declared paths.
+              <code>BROOK_STAGING_DIR</code>, and <code>BROOK_WORKSPACE_DIR</code>. Read and write
+              declared input and output paths directly in the workspace.
             </p>
           </details>
           <div className="defaults-grid">

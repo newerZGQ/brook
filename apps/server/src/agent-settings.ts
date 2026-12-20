@@ -33,7 +33,7 @@ function redactSecrets(value: unknown): unknown {
   return out;
 }
 
-function resolveDshCredentialsFile(options: Record<string, unknown>): string | undefined {
+export function resolveDshCredentialsFile(options: Record<string, unknown>): string | undefined {
   if (nonEmptyString(options.credentialsPath)) {
     const candidate = path.resolve(options.credentialsPath);
     return existsSync(candidate) ? candidate : undefined;

@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Codex } from '@openai/codex-sdk';
@@ -19,7 +18,6 @@ import type { CodexAgentRuntimeOptions } from './config.js';
 import { buildCodexEnv } from './env.js';
 import { withAskServer } from './mcp/config.js';
 import { renderPrompt } from './prompt.js';
-import { copyPath, readSandboxFile, safeResolve } from './workspace.js';
 
 export class CodexAgentRuntime implements AgentRuntime {
   readonly id = 'codex';
@@ -110,35 +108,6 @@ export class CodexAgentRuntime implements AgentRuntime {
         message: 'Codex owner questions require the Worker Tool bridge',
       };
     }
-    const sandboxDir = path.join(request.materials.attemptDir, 'codex-workspace');
-    await fs.rm(sandboxDir, { recursive: true, force: true });
-    await fs.mkdir(sandboxDir, { recursive: true });
-
-    try {
-      for (const input of request.task.inputs) {
-        await copyPath(request.materials.inputsDir, sandboxDir, input.path);
-      }
-      for (const output of request.task.outputs) {
-        await copyPath(request.materials.currentDir, sandboxDir, output.path);
-      }
-    } catch (error) {
-      return {
-        status: 'failed',
-        code: 'adapter_error',
-        message: `failed to prepare Codex attempt workspace: ${(error as Error).message}`,
-      };
-    }
-
-    const initialOutputs = new Map<string, { hash: string; mtimeMs: number } | null>();
-    for (const output of request.task.outputs) {
-      const file = safeResolve(sandboxDir, output.path);
-      const existing = await readSandboxFile(file).catch(() => null);
-      initialOutputs.set(
-        output.path,
-        existing ? { hash: existing.hash, mtimeMs: existing.mtimeMs } : null,
-      );
-    }
-
     let codexBinary: string | undefined;
     try {
       codexBinary = this.resolveCodexPath();
@@ -186,7 +155,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       ...(this.options.configOverrides ? { configOverrides: this.options.configOverrides } : {}),
     });
     const thread = codex.startThread({
-      workingDirectory: sandboxDir,
+      workingDirectory: request.materials.workspaceDir,
       skipGitRepoCheck: this.options.skipGitRepoCheck ?? true,
       sandboxMode: this.options.sandboxMode ?? 'workspace-write',
       approvalPolicy: this.options.approvalPolicy ?? 'never',
@@ -200,16 +169,6 @@ export class CodexAgentRuntime implements AgentRuntime {
       const turn = await thread.run(renderPrompt(request), { signal: host.signal });
       if (host.signal.aborted) {
         return { status: 'aborted', message: 'attempt aborted', sessionRef: thread.id ?? undefined };
-      }
-      for (const output of request.task.outputs) {
-        const file = safeResolve(sandboxDir, output.path);
-        const result = await readSandboxFile(file);
-        if (!result) continue;
-        const initial = initialOutputs.get(output.path) ?? null;
-        if (initial && result.hash === initial.hash && result.mtimeMs === initial.mtimeMs) {
-          continue;
-        }
-        await host.tools.writeArtifact(output.path, result.content);
       }
       return {
         status: 'succeeded',

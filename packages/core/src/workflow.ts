@@ -6,7 +6,6 @@ import {
   type WorkflowNode,
   type NodeDefinition,
   type IoSpec,
-  type ReturnPathSpec,
   type ValidationIssue,
   type ValidationResult,
   type ProjectWorkflow,
@@ -50,14 +49,12 @@ export function resolveDefaults(workflow: WorkflowDefinition) {
 
 export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): ProjectWorkflow {
   const defaults = resolveDefaults(workflow);
-  const returnPaths = workflow.return_paths.map((item) => ({ ...item }));
   const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
     ...node,
     inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
     outputs: node.outputs.map((io) => ({ ...io, required: io.required ?? false })),
     max_rounds: node.max_rounds ?? defaults.max_rounds,
     worker: node.worker ?? workflow.worker ?? 'local',
-    return_paths: returnPaths,
     ...(node.ai
       ? {
           ai: {
@@ -164,7 +161,6 @@ export function resolveWorkflowEntry(
     ...(entry.description ? { description: entry.description } : {}),
     initial_inputs: entry.initial_inputs,
     ...(entry.worker ? { worker: entry.worker } : {}),
-    return_paths: entry.return_paths,
     ...(entry.defaults ? { defaults: entry.defaults } : {}),
     nodes: resolvedNodes,
     edges: entry.edges,
@@ -260,7 +256,6 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
   if (normalized !== p && !p.endsWith('/')) return 'path must be normalized';
   const isDir = p.endsWith('/');
   if (kind === 'output') {
-    if (isDir) return 'outputs must be files, not directories';
     if (normalized !== p) return 'path must be normalized';
     if (normalized === 'records' || normalized.startsWith('records/')) {
       return 'outputs cannot be written under records/';
@@ -279,21 +274,6 @@ export function checkInitialInputPath(p: string): string | undefined {
     return 'initial inputs cannot be written under records/';
   }
   return undefined;
-}
-
-function normalizePathForMatch(value: string): string {
-  return value.replace(/\/+$/, '');
-}
-
-export function isReturnPathSelected(
-  returnPaths: ReturnPathSpec[],
-  relativePath: string,
-): boolean {
-  const candidate = normalizePathForMatch(relativePath);
-  return returnPaths.some((item) => {
-    const selected = normalizePathForMatch(item.path);
-    return selected === candidate || candidate.startsWith(`${selected}/`);
-  });
 }
 
 export function validateWorkflowDefinition(
@@ -625,62 +605,6 @@ export function validateWorkflowDefinition(
     const ancestors = graph?.ancestors.get(reviewId) ?? [];
     if (!ancestors.includes(targetId)) {
       errors.push({ code: 'rework_target_not_ancestor', message: `rework target "${targetId}" must be an ancestor of "${reviewId}"`, nodeId: reviewId, severity: 'error' });
-    }
-  }
-
-  const allReturnPaths = new Set<string>(
-    [...workflow.return_paths, ...workflow.nodes.flatMap((node) => node.return_paths ?? [])].map(
-      (item) => item.path,
-    ),
-  );
-  for (const returnPath of allReturnPaths) {
-    const problem = checkIoPath(returnPath, 'input');
-    if (problem) {
-      errors.push({
-        code: 'invalid_return_path',
-        message: `return path "${returnPath}": ${problem}`,
-        severity: 'error',
-      });
-      continue;
-    }
-    const normalized = path.posix.normalize(returnPath);
-    if (normalized === 'records' || normalized.startsWith('records/')) {
-      errors.push({
-        code: 'return_path_reserved',
-        message: `return path "${returnPath}" cannot point at system records`,
-        severity: 'error',
-      });
-    }
-  }
-
-  // Required outputs always return. Other remote output files must be selected
-  // explicitly when a downstream node requires them.
-  for (const node of workflow.nodes) {
-    const targetWorker = node.worker ?? workflow.worker ?? 'local';
-    const returnPaths = node.return_paths ?? workflow.return_paths;
-    if (targetWorker === 'local') continue;
-    const descendants = new Set(graph?.downstream.get(node.id) ?? [node.id]);
-    for (const output of node.outputs) {
-      if (output.required || isReturnPathSelected(returnPaths, output.path)) continue;
-      for (const descendantId of descendants) {
-        if (descendantId === node.id) continue;
-        const descendant = nodeMap.get(descendantId);
-        if (!descendant) continue;
-        const consumed = descendant.inputs.some(
-          (input) =>
-            input.required &&
-            (input.path === output.path ||
-              (input.path.endsWith('/') && output.path.startsWith(input.path))),
-        );
-        if (consumed) {
-          errors.push({
-            code: 'output_not_returned',
-            message: `output "${output.path}" of remote node "${node.id}" is required by downstream node "${descendant.id}" but is not covered by the workflow's return paths`,
-            nodeId: node.id,
-            severity: 'error',
-          });
-        }
-      }
     }
   }
 

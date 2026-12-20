@@ -666,9 +666,19 @@ export function NodePage() {
           </div>
 
           <div className="card">
-            <IoTable title="Declared inputs" hint="Snapshot at attempt start" items={node.inputs} projectId={projectId} />
+            <IoTable
+              title="Declared inputs"
+              hint="Workspace paths · read/write by automation"
+              items={node.inputs}
+              projectId={projectId}
+            />
             <div className="divider" />
-            <IoTable title="Declared outputs" hint="Current workspace" items={node.outputs} projectId={projectId} />
+            <IoTable
+              title="Declared outputs"
+              hint="Coordinator workspace · remote outputs stay on the worker"
+              items={node.outputs}
+              projectId={projectId}
+            />
           </div>
 
           <div className="card">
@@ -987,13 +997,6 @@ export function NodePage() {
                 <dd>{definition.max_rounds ?? node.state.round}</dd>
                 <dt>Rework target</dt>
                 <dd>{node.reworkTarget ? nodeTitle(node.reworkTarget) : '—'}</dd>
-                <dt>Return paths</dt>
-                <dd>
-                  {definition.return_paths
-                    ?.map((item) => `${item.path}${item.required ? ' (required)' : ''}`)
-                    .join(', ') ||
-                    'Required outputs and run records only'}
-                </dd>
               </dl>
             </details>
           </div>

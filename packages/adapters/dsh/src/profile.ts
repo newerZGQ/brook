@@ -23,20 +23,22 @@ export const WORKER_PROFILE_BUNDLES = ['@deepseek-ai/dsh-sdk-minimal'] as const;
 export const WORKER_PROFILE_MARKER = 'Managed by Brook DSH adapter';
 
 export const WORKER_PROFILE_PERSONA =
-  'You are a workflow worker executing exactly one declared workflow node attempt. Use only the workflow_* tools provided. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
+  'You are a workflow worker executing exactly one declared workflow node attempt. Work inside the provided workspace. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
 
 export function workerProfilePatch(credentialsPath?: string): string {
   return `# ${WORKER_PROFILE_MARKER}
-# Standalone sdk-minimal worker profile. This profile intentionally exposes no
-# shell, file, image, web, network, MCP, skill, subagent, or scheduled task
-# tools. Only the Brook workflow_* tools are available; the plugin also denies
-# every other tool name at execution time.
-- id: persistent-bash
-  disabled: true
-- id: persistent-pwsh
-  disabled: true
+# Standalone sdk-minimal worker profile with native file and shell tools
+# confined to the node's workspace. Brook workflow_* tools are also mounted.
 - id: tool-fs
-  disabled: true
+  config:
+    read: true
+    readImage: true
+    write: true
+    edit: true
+- id: sandbox-policy
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.cwd()
 - id: system-prompt
   config:
     includeHarnessIdentity: false
@@ -182,9 +184,15 @@ export function ensureWorkerProfile(
         'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n',
       );
     }
-    const patchPath = path.join(profileDir, 'cordis.patch.yml');
-    if (!existsSync(patchPath)) {
-      writeFileSync(patchPath, workerProfilePatch(resolveCredentialsPath(options)));
+  }
+  const patchPath = path.join(profileDir, 'cordis.patch.yml');
+  const desiredPatch = workerProfilePatch(resolveCredentialsPath(options));
+  if (!existsSync(patchPath)) {
+    writeFileSync(patchPath, desiredPatch);
+  } else {
+    const current = readFileSync(patchPath, 'utf8');
+    if (current.startsWith(`# ${WORKER_PROFILE_MARKER}`) && current !== desiredPatch) {
+      writeFileSync(patchPath, desiredPatch);
     }
   }
 

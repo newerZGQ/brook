@@ -16,24 +16,30 @@ export function renderPrompt(request: AttemptRequest): string {
   lines.push(task.prompt);
   lines.push('');
   lines.push(...skillLines(task));
-  lines.push('## Working directory and declared inputs');
+  lines.push('## Workspace and declared inputs');
   lines.push('');
   lines.push(
-    'You are working inside an isolated per-attempt workspace. Declared inputs are copied at their workspace-relative paths and are read-only snapshots for reference.',
+    `You are working in the project workspace: ${request.materials.workspaceDir}`,
+  );
+  lines.push(
+    'Declared input and output paths are workspace-relative and may be files or directories. You may read and write them; the stage task says whether an input should be modified.',
   );
   lines.push('');
   if (task.inputs.length === 0) {
     lines.push('No inputs are declared.');
   } else {
     for (const input of task.inputs) {
-      lines.push(
-        `- ${input.path} — ${input.required ? 'required' : 'optional'}${
-          input.description ? ` — ${input.description}` : ''
-        }`,
-      );
+      const details = `${input.path.endsWith('/') ? 'directory — ' : ''}${
+        input.required ? 'required' : 'optional'
+      }${
+        input.description ? ` — ${input.description}` : ''
+      }`;
+      lines.push(`- ${input.path} — ${details}`);
     }
     lines.push('');
-    lines.push('Read each declared input from the same relative path inside this workspace.');
+    lines.push(
+      'Read inputs from these workspace-relative paths. Directory inputs are read in place and are never copied.',
+    );
   }
   lines.push('');
   lines.push('## Declared outputs');
@@ -43,14 +49,16 @@ export function renderPrompt(request: AttemptRequest): string {
   } else {
     for (const output of task.outputs) {
       lines.push(
-        `- ${output.path} — ${output.required ? 'required' : 'optional'}${
+        `- ${output.path} — ${output.path.endsWith('/') ? 'directory — ' : ''}${
+          output.required ? 'required' : 'optional'
+        }${
           output.description ? ` — ${output.description}` : ''
         }`,
       );
     }
     lines.push('');
     lines.push(
-      'Previous versions of declared outputs, when they exist, are present at the same relative path; modify them in place. Write each output to its exact declared relative path. Only files written or modified during this attempt are committed. Every required output must be written or modified during this attempt. Do not create undeclared output files.',
+      'Write each required output to its declared path. Directory outputs are directories under their declared path. Every required output must exist and be non-empty when the attempt finishes.',
     );
   }
   lines.push('');
@@ -80,7 +88,8 @@ export function renderPrompt(request: AttemptRequest): string {
   lines.push(...answeredQuestionsLines(task));
   lines.push('## Execution rules');
   lines.push('');
-  lines.push('- Only write files inside this working directory.');
+  lines.push('- Work only inside this workspace.');
+  lines.push('- Declared inputs and outputs may be read and written; follow the stage task for whether to modify an input.');
   lines.push('- A final chat summary does not replace the required output files.');
   lines.push('- Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.');
   lines.push('');

@@ -119,6 +119,9 @@ test('workflow editor opens the shared node editor and saves a duplicated workfl
   await expect(page).toHaveURL(/\/nodes\/prd-draft$/);
 
   await page.goto('/workflows/e2e-workflow');
+  const sidebar = page.locator('.workflow-sidebar');
+  await expect(sidebar.getByRole('heading', { name: 'Add node', exact: true })).toHaveCount(1);
+  await expect(sidebar.getByRole('heading', { name: 'Nodes', exact: true })).toHaveCount(1);
   await page.getByLabel('Name', { exact: true }).fill('E2E Workflow Renamed');
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.getByText('Workflow saved.')).toBeVisible();

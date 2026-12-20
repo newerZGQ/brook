@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
@@ -137,12 +137,12 @@ describe('CodexAgentRuntime', () => {
     expect(health.version).toContain('0.179.0-fake');
   });
 
-  it('runs a Codex SDK thread in an isolated workspace and commits declared outputs', async () => {
-    const { runtime, request, captureFile, attemptDir } = await setup();
+  it('runs a Codex SDK thread in the project workspace and writes declared outputs directly', async () => {
+    const { runtime, request, captureFile } = await setup();
     const written: Array<{ path: string; content: string }> = [];
     const result = await runtime.start(request, {
       signal: new AbortController().signal,
-      runtimeDir: path.join(attemptDir, 'runtime'),
+      runtimeDir: path.join(request.materials.attemptDir, 'runtime'),
       tools: {
         async listInputs() {
           return [];
@@ -163,9 +163,10 @@ describe('CodexAgentRuntime', () => {
       expect(result.sessionRef).toBe('thread_fake_1');
       expect(result.summary).toContain('Codex finished the draft.');
     }
-    expect(written).toEqual([
-      { path: 'artifacts/draft.md', content: '# Draft\nCodex SDK output.\n' },
-    ]);
+    expect(written).toEqual([]);
+    await expect(
+      readFile(path.join(request.materials.workspaceDir, 'artifacts', 'draft.md'), 'utf8'),
+    ).resolves.toBe('# Draft\nCodex SDK output.\n');
     const capture = JSON.parse(await (await import('node:fs/promises')).readFile(captureFile, 'utf8')) as {
       args: string[];
       cwd: string;
@@ -173,9 +174,51 @@ describe('CodexAgentRuntime', () => {
     };
     expect(capture.args).toContain('exec');
     expect(capture.args).toContain('--skip-git-repo-check');
-    expect(capture.cwd).toBe(path.join(attemptDir, 'codex-workspace'));
+    expect(capture.cwd).toBe(request.materials.workspaceDir);
     expect(capture.input).toContain('Draft the PRD from the notes.');
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask'))).toBe(false);
+  });
+
+  it('never copies directory inputs and points Codex at the project workspace', async () => {
+    const { runtime, request, captureFile, attemptDir } = await setup();
+    const repoDir = path.join(request.materials.workspaceDir, 'repo');
+    await mkdir(path.join(repoDir, 'src'), { recursive: true });
+    await writeFile(path.join(repoDir, 'src', 'a.ts'), 'export const a = 1;');
+    const directoryRequest: AttemptRequest = {
+      ...request,
+      task: {
+        ...request.task,
+        inputs: [...request.task.inputs, { path: 'repo/', required: true }],
+      },
+    };
+    const result = await runtime.start(directoryRequest, {
+      signal: new AbortController().signal,
+      runtimeDir: path.join(attemptDir, 'runtime'),
+      tools: {
+        async listInputs() {
+          return [];
+        },
+        async readInput() {
+          throw new Error('not used');
+        },
+        async readArtifact() {
+          throw new Error('not used');
+        },
+        async writeArtifact() {
+          // The fake CLI writes the output directly into the sandbox.
+        },
+      },
+    });
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await (await import('node:fs/promises')).readFile(captureFile, 'utf8')) as {
+      input: string;
+    };
+    expect(capture.input).toContain(
+      `You are working in the project workspace: ${request.materials.workspaceDir}`,
+    );
+    expect(capture.input).toContain('repo/');
+    await expect(stat(path.join(repoDir, 'src', 'a.ts'))).resolves.toBeTruthy();
+    await expect(stat(path.join(attemptDir, 'codex-workspace'))).rejects.toThrow();
   });
 
   it('configures the Brook MCP question tool only when the node allows questions', async () => {
@@ -234,34 +277,6 @@ describe('CodexAgentRuntime', () => {
     expect(capture.input).toContain('Should offline mode be included?');
     expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_secret');
     expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('medium');
-  });
-
-  it('does not rewrite an existing output that the agent left unchanged', async () => {
-    const { runtime, request } = await setup({ TEST_SKIP_WRITE: '1' });
-    const existing = path.join(request.materials.currentDir, 'artifacts', 'draft.md');
-    await mkdir(path.dirname(existing), { recursive: true });
-    await writeFile(existing, '# Draft\nCodex SDK output.\n');
-    const written: string[] = [];
-    const result = await runtime.start(request, {
-      signal: new AbortController().signal,
-      runtimeDir: path.join(request.materials.attemptDir, 'runtime'),
-      tools: {
-        async listInputs() {
-          return [];
-        },
-        async readInput() {
-          throw new Error('not used');
-        },
-        async readArtifact() {
-          throw new Error('not used');
-        },
-        async writeArtifact(p) {
-          written.push(p);
-        },
-      },
-    });
-    expect(result.status).toBe('succeeded');
-    expect(written).toEqual([]);
   });
 
   it('serves workflow_ask_user over the stdio MCP protocol', async () => {

@@ -71,7 +71,6 @@ import {
 } from './fs.js';
 import {
   analyzeGraph,
-  isReturnPathSelected,
   type WorkflowGraphInfo,
 } from './workflow.js';
 import {
@@ -1085,11 +1084,13 @@ export class ProjectActor {
           phase: node.phase,
         });
       }
-      if (!c.engine.probe.inputsSatisfied(def)) {
-        throw preconditionFailed('required inputs are missing');
-      }
-      if (!c.engine.probe.requiredOutputsNonEmpty(def)) {
-        throw preconditionFailed('required outputs are missing or empty');
+      if ((def.worker ?? 'local') === 'local') {
+        if (!c.engine.probe.inputsSatisfied(def)) {
+          throw preconditionFailed('required inputs are missing');
+        }
+        if (!c.engine.probe.requiredOutputsNonEmpty(def)) {
+          throw preconditionFailed('required outputs are missing or empty');
+        }
       }
       passNode(c.engine, node, 'owner_submit');
       this.resolveOpenRequestsForSource(c, node.node_id);
@@ -1112,11 +1113,13 @@ export class ProjectActor {
           phase: node.phase,
         });
       }
-      if (!c.engine.probe.inputsSatisfied(def)) {
-        throw preconditionFailed('required inputs are missing');
-      }
-      if (!c.engine.probe.requiredOutputsExist(def)) {
-        throw preconditionFailed('required outputs are missing');
+      if ((def.worker ?? 'local') === 'local') {
+        if (!c.engine.probe.inputsSatisfied(def)) {
+          throw preconditionFailed('required inputs are missing');
+        }
+        if (!c.engine.probe.requiredOutputsExist(def)) {
+          throw preconditionFailed('required outputs are missing');
+        }
       }
       this.applyDecision(c, node, def, 'approve', comment);
       c.emit('review.approved', node.node_id, { comment: comment?.trim() || null }, node.round);
@@ -2110,8 +2113,8 @@ export class ProjectActor {
       answeredQuestions,
       skills,
       rules: [
-        'Only access declared inputs and declared current artifacts through the workflow tools.',
-        'Write every required output as Markdown or plain text to its declared path; do not write undeclared files.',
+        'Work inside the workspace. Declared input and output files and directories may be read and written; the stage prompt says whether an input should be modified.',
+        'Write every required output to its declared path; directory outputs are written under their declared directory.',
         'A final chat summary does not replace the required output files.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
       ],
@@ -2137,7 +2140,6 @@ export class ProjectActor {
         }
       const attemptNumber = node.ai.attempt + 1;
         const targetWorker = def.worker ?? 'local';
-        const returnPaths = (def.return_paths ?? []).map((item) => item.path);
 
         let profile: ResolvedAgentProfile;
         if (def.script) {
@@ -2189,7 +2191,6 @@ export class ProjectActor {
         const materials = await createAttemptMaterials({
           attemptDir,
           workspaceDir: this.workspaceDir,
-          nodeDef: def,
         });
         const task = await this.buildTask(c, node, def, attemptNumber);
         const timeoutMs = workerTimeoutSeconds(def, c.engine.workflow.defaults) * 1000;
@@ -2237,7 +2238,7 @@ export class ProjectActor {
         await writeManifest(attemptDir, manifest);
 
         const { tools } = createAttemptTools({
-          attemptDir,
+          workspaceDir: this.workspaceDir,
           inputs: def.inputs,
           outputs: def.outputs,
         });
@@ -2277,7 +2278,6 @@ export class ProjectActor {
           tools,
           runtimeDir,
           worker: targetWorker,
-          returnPaths,
         };
         return job;
       },
@@ -2285,36 +2285,13 @@ export class ProjectActor {
     );
   }
 
-  private async checkAndCommitOutputs(
-    node: NodeState,
-    def: WorkflowNode,
-    attemptId: string,
-  ): Promise<
+  private async checkWorkspaceOutputs(def: WorkflowNode): Promise<
     | { ok: true; committed: ContentDigest[] }
-    | { ok: false; code: 'output_contract_failed' | 'return_path_missing'; reason: string }
+    | { ok: false; code: 'output_contract_failed'; reason: string }
   > {
-    const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
-    const stagingDir = path.join(attemptDir, 'staging');
-    const stagingRoot = path.resolve(stagingDir);
-    const pending: Array<{ path: string; buffer: Buffer; sha256: string; bytes: number }> = [];
-    const isRemote = (def.worker ?? 'local') !== 'local';
-    const returnPaths = def.return_paths ?? [];
+    const committed: ContentDigest[] = [];
     for (const output of def.outputs) {
-      if (
-        isRemote &&
-        !output.required &&
-        !isReturnPathSelected(returnPaths, output.path)
-      ) {
-        continue;
-      }
-      const abs = path.resolve(stagingRoot, output.path);
-      if (!abs.startsWith(stagingRoot + path.sep)) {
-        return {
-          ok: false,
-          code: 'output_contract_failed',
-          reason: `output path escapes staging: ${output.path}`,
-        };
-      }
+      const abs = this.resolveWorkspace(output.path);
       const st = await fs.lstat(abs).catch(() => null);
       if (!st) {
         if (output.required) {
@@ -2326,115 +2303,62 @@ export class ProjectActor {
         }
         continue;
       }
-      if (st.isSymbolicLink() || !st.isFile()) {
+      if (st.isSymbolicLink()) {
+        return {
+          ok: false,
+          code: 'output_contract_failed',
+          reason: `output is a symbolic link: ${output.path}`,
+        };
+      }
+      if (output.path.endsWith('/')) {
+        if (!st.isDirectory()) {
+          return {
+            ok: false,
+            code: 'output_contract_failed',
+            reason: `output is not a directory: ${output.path}`,
+          };
+        }
+        if (output.required) {
+          const entries = await fs.readdir(abs).catch(() => []);
+          if (entries.length === 0) {
+            return {
+              ok: false,
+              code: 'output_contract_failed',
+              reason: `required output directory is empty: ${output.path}`,
+            };
+          }
+        }
+        continue;
+      }
+      if (!st.isFile()) {
         return {
           ok: false,
           code: 'output_contract_failed',
           reason: `output is not a regular file: ${output.path}`,
         };
       }
-      const buffer = await fs.readFile(abs);
-      if (output.required && buffer.length === 0) {
+      if (output.required && st.size === 0) {
         return {
           ok: false,
           code: 'output_contract_failed',
           reason: `required output is empty: ${output.path}`,
         };
       }
-      try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-        if (text.includes('\0')) throw new Error('NUL byte');
-      } catch {
+      const buffer = await fs.readFile(abs).catch(() => null);
+      if (!buffer) {
         return {
           ok: false,
           code: 'output_contract_failed',
-          reason: `output is not valid UTF-8 text: ${output.path}`,
+          reason: `cannot read output: ${output.path}`,
         };
       }
-      pending.push({
+      committed.push({
         path: output.path,
-        buffer,
         sha256: sha256(buffer),
         bytes: buffer.length,
       });
     }
-    // Remote return paths can also commit explicitly selected extra files and
-    // folders. Local execution keeps its historical declared-output contract.
-    if (isRemote) {
-      const pendingPaths = new Set(pending.map((item) => item.path));
-      const addExtraFile = async (relativePath: string) => {
-        if (pendingPaths.has(relativePath)) return;
-        const abs = path.resolve(stagingRoot, relativePath);
-        if (!abs.startsWith(stagingRoot + path.sep)) return;
-        const stat = await fs.lstat(abs).catch(() => null);
-        if (!stat || stat.isSymbolicLink() || !stat.isFile()) return;
-        const buffer = await fs.readFile(abs);
-        pending.push({
-          path: relativePath,
-          buffer,
-          sha256: sha256(buffer),
-          bytes: buffer.length,
-        });
-        pendingPaths.add(relativePath);
-      };
-      const walkExtraFolder = async (relativeFolder: string) => {
-        const absDir = path.resolve(stagingRoot, relativeFolder);
-        if (absDir !== stagingRoot && !absDir.startsWith(stagingRoot + path.sep)) return;
-        const entries = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
-        for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-          if (entry.isSymbolicLink()) continue;
-          const relativePath = relativeFolder ? `${relativeFolder}/${entry.name}` : entry.name;
-          if (entry.isDirectory()) {
-            await walkExtraFolder(relativePath);
-          } else if (entry.isFile()) {
-            await addExtraFile(relativePath);
-          }
-        }
-      };
-      for (const returnPath of returnPaths) {
-        const normalized = returnPath.path.replace(/\/+$/, '');
-        const abs = path.resolve(stagingRoot, normalized);
-        if (!abs.startsWith(stagingRoot + path.sep)) continue;
-        const stat = await fs.lstat(abs).catch(() => null);
-        if (!stat || stat.isSymbolicLink()) continue;
-        if (stat.isFile()) {
-          await addExtraFile(normalized);
-        } else if (stat.isDirectory()) {
-          await walkExtraFolder(normalized);
-        }
-      }
-      for (const returnPath of returnPaths) {
-        if (!returnPath.required) continue;
-        const normalized = returnPath.path.replace(/\/+$/, '');
-        const abs = path.resolve(stagingRoot, normalized);
-        if (!abs.startsWith(stagingRoot + path.sep)) {
-          return {
-            ok: false,
-            code: 'return_path_missing',
-            reason: `required return path is invalid: ${returnPath.path}`,
-          };
-        }
-        const stat = await fs.lstat(abs).catch(() => null);
-        if (!stat || stat.isSymbolicLink()) {
-          return {
-            ok: false,
-            code: 'return_path_missing',
-            reason: `required return path does not exist in the returned content: ${returnPath.path}`,
-          };
-        }
-      }
-    }
-    for (const item of pending) {
-      await atomicWrite(this.resolveWorkspace(item.path), item.buffer);
-    }
-    return {
-      ok: true,
-      committed: pending.map(({ path: p, sha256: digest, bytes }) => ({
-        path: p,
-        sha256: digest,
-        bytes,
-      })),
-    };
+    return { ok: true, committed };
   }
 
   async finishAttempt(attemptId: string, result: AttemptResult): Promise<void> {
@@ -2490,7 +2414,14 @@ export class ProjectActor {
           }
           let failure: { code: string; detail?: string } | null = null;
           if (result.status === 'succeeded') {
-            const contract = await this.checkAndCommitOutputs(node, def, attemptId);
+            const targetWorker = def.worker ?? 'local';
+            const contract =
+              targetWorker === 'local'
+                ? await this.checkWorkspaceOutputs(def)
+                : ({ ok: true, committed: [] } as {
+                    ok: true;
+                    committed: ContentDigest[];
+                  });
             if (contract.ok) {
               node.ai.completed_round = node.round;
               c.emit(

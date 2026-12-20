@@ -905,13 +905,6 @@ export function BlueprintEditorPage() {
                 <dd>
                   {selectedNodeInfo.node.outputs.map((output) => output.path).join(', ') || 'None'}
                 </dd>
-                <dt>Return paths</dt>
-                <dd>
-                  {selectedNodeInfo.view.workflow.return_paths
-                    .map((item) => `${item.path}${item.required ? ' (required)' : ''}`)
-                    .join(', ') ||
-                    'Required outputs and run records only'}
-                </dd>
               </dl>
               <p className="muted small">
                 Node configuration is owned by the Node Library. Workflow edges and workflow

@@ -277,7 +277,7 @@ describe('DshAgentRuntime', () => {
     expect(capture.args).toContain('--profile');
     expect(capture.args).toContain('workflow-worker');
     expect(capture.args).toContain('--patch');
-    expect(capture.cwd).toBe(attemptDir);
+    expect(capture.cwd).toBe(request.materials.workspaceDir);
     expect(capture.env.DSH_HOME).toBe(path.join(dir, 'dsh-home'));
     expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_secret');
     expect(capture.env.BROOK_ATTEMPT_ID).toBe(request.attemptId);

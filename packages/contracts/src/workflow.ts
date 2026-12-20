@@ -106,19 +106,6 @@ export const nodeRefSchema = z.object({
 });
 export type NodeRef = z.infer<typeof nodeRefSchema>;
 
-export const returnPathSpecSchema = z.object({
-  /** Workspace-relative file or folder path. It may not exist at definition time. */
-  path: z.string().min(1),
-  /** A required path must be present in the returned attempt content. */
-  required: z.boolean().default(false),
-});
-export type ReturnPathSpec = z.infer<typeof returnPathSpecSchema>;
-
-const returnPathValueSchema = z.union([
-  z.string().min(1).transform((value) => ({ path: value, required: false })),
-  returnPathSpecSchema,
-]);
-
 export const workflowNodeSchema = z.object({
   id: workflowNodeIdSchema,
   title: z.string().min(1),
@@ -135,8 +122,6 @@ export const workflowNodeSchema = z.object({
   source_node: z.string().optional(),
   /** Execution worker override. Absent uses the workflow default. */
   worker: workerTargetSchema.optional(),
-  /** Paths returned from remote attempts, copied during compilation. */
-  return_paths: z.array(returnPathValueSchema).optional(),
 });
 export type WorkflowNode = z.infer<typeof workflowNodeSchema>;
 
@@ -163,8 +148,6 @@ export const workflowDefinitionSchema = z.object({
   initial_inputs: z.array(initialInputDocumentSchema).default([]),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
-  /** Extra paths returned from remote attempts. Required outputs always return. */
-  return_paths: z.array(returnPathValueSchema).default([]),
   defaults: workflowDefaultsSchema.optional(),
   nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
@@ -216,8 +199,6 @@ export const workflowLibraryEntrySchema = z.object({
   initial_inputs: z.array(initialInputDocumentSchema).default([]),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
-  /** Extra paths returned from remote attempts. Required outputs always return. */
-  return_paths: z.array(returnPathValueSchema).default([]),
   defaults: workflowDefaultsSchema.optional(),
   /** Node-library ids in this workflow. Each node may appear at most once. */
   nodes: z.array(workflowNodeIdSchema).min(1),

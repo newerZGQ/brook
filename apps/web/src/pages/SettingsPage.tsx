@@ -271,6 +271,7 @@ export function SettingsPage() {
       setFeedback('Runtime and environment configuration saved. New attempts use the updated values.');
       void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['runtimes'] });
+      void queryClient.invalidateQueries({ queryKey: ['runtime-models'] });
     },
     onError: (err) => {
       setFeedback(null);
