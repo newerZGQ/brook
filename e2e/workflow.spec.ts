@@ -102,24 +102,24 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   await expect(page.getByText('Inbox is empty')).toBeVisible();
 });
 
-test('template editor validates and saves a duplicated template', async ({ page }) => {
-  await page.goto('/templates');
-  await expect(page.getByRole('heading', { name: 'Template Library', level: 1 })).toBeVisible();
-  const card = page.locator('.template-card').filter({ hasText: 'Requirements Development' });
-  await card.getByRole('button', { name: 'Duplicate' }).click();
-  await page.getByLabel('New template id').fill('e2e-template');
-  await page.getByRole('button', { name: 'Duplicate template' }).click();
-  await expect(page).toHaveURL(/\/templates\/e2e-template$/);
+test('workflow editor validates and saves a duplicated workflow', async ({ page }) => {
+  await page.goto('/workflows');
+  await expect(page.getByRole('heading', { name: 'Workflow Library', level: 1 })).toBeVisible();
+  const entry = page.locator('.card').filter({ hasText: 'Requirements Development' });
+  await entry.getByRole('button', { name: 'Duplicate' }).click();
+  await page.getByLabel('New workflow id').fill('e2e-workflow');
+  await page.getByRole('button', { name: 'Duplicate workflow' }).click();
+  await expect(page).toHaveURL(/\/workflows\/e2e-workflow$/);
   await expect(
     page.getByRole('heading', { name: /Requirements Development \(copy\)/ }),
   ).toBeVisible();
 
   await page.getByRole('button', { name: '+ Add node' }).click();
-  await page.getByRole('button', { name: 'Save template' }).click();
-  await expect(page.getByText('Validation failed — template was not saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save workflow' }).click();
+  await expect(page.getByText('Validation failed — workflow was not saved.')).toBeVisible();
   await expect(page.getByText(/not reachable/).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Delete node' }).click();
-  await page.getByRole('button', { name: 'Save template' }).click();
-  await expect(page.getByText('Template saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save workflow' }).click();
+  await expect(page.getByText('Workflow saved.')).toBeVisible();
 });

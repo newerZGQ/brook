@@ -5,6 +5,7 @@ export type NodeStatus = z.infer<typeof nodeStatusSchema>;
 
 export const nodePhaseSchema = z.enum([
   'ai_drafting',
+  'waiting_for_worker',
   'awaiting_answer',
   'human_work',
   'awaiting_review',
@@ -13,7 +14,12 @@ export const nodePhaseSchema = z.enum([
 ]);
 export type NodePhase = z.infer<typeof nodePhaseSchema>;
 
-export const waitingReasonSchema = z.enum(['missing_inputs', 'upstream_rework', 'review_rework']);
+export const waitingReasonSchema = z.enum([
+  'missing_inputs',
+  'upstream_rework',
+  'review_rework',
+  'worker_unavailable',
+]);
 export type WaitingReason = z.infer<typeof waitingReasonSchema>;
 
 export const failureReasonSchema = z.enum([
@@ -21,6 +27,7 @@ export const failureReasonSchema = z.enum([
   'max_rounds',
   'ai_retries_exhausted',
   'aborted_by_owner',
+  'dispatch_cancelled',
 ]);
 export type FailureReason = z.infer<typeof failureReasonSchema>;
 
@@ -75,6 +82,7 @@ export const nodeStatusLabels: Record<NodeStatus, string> = {
 
 export const phaseLabels: Record<NodePhase, string> = {
   ai_drafting: 'AI drafting',
+  waiting_for_worker: 'Waiting for worker',
   awaiting_answer: 'Awaiting answer',
   human_work: 'Human work',
   awaiting_review: 'Awaiting review',

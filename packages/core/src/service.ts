@@ -3,22 +3,27 @@ import path from 'node:path';
 import type {
   AiSpec,
   AppConfig,
+  Blueprint,
+  BlueprintSummary,
   Comment,
   CreateProjectInput,
+  InitialInputDocument,
   InboxItem,
   NodeState,
   ProjectEvent,
   ProjectMeta,
+  ProjectSource,
   ProjectStatus,
   ReopenImpact,
   ReworkImpact,
   SseEvent,
-  NodeCardSummary,
-  NodeCardTemplate,
-  TemplateValidationResult,
+  NodeSummary,
+  NodeDefinition,
+  ValidationResult,
+  ProjectWorkflow,
   WorkflowDefinition,
-  WorkflowTemplate,
 } from '@brook/contracts';
+import { blueprintSchema } from '@brook/contracts';
 import { WorkerToolError } from '@brook/agent-runtime';
 import type {
   AgentRuntime,
@@ -40,14 +45,23 @@ import {
   toJson,
   toYaml,
 } from './fs.js';
-import { TemplateLibrary } from './template-library.js';
-import { NodeCardLibrary } from './node-card-library.js';
-import { analyzeGraph, validateTemplate } from './template.js';
+import { WorkflowLibrary } from './workflow-library.js';
+import { NodeLibrary } from './node-library.js';
+import { BlueprintLibrary } from './blueprint-library.js';
+import {
+  analyzeGraph,
+  validateWorkflowDefinition as validateWorkflowInput,
+} from './workflow.js';
 import { saveAgentSettings } from './config.js';
-import { workflowFromTemplate } from './template.js';
+import { projectWorkflowFromWorkflow } from './workflow.js';
+import {
+  compileBlueprint,
+  sourceFromWorkflow,
+} from './blueprint.js';
 import { ProjectActor, type ProjectSnapshot } from './project-actor.js';
 import { AttemptRegistry } from './attempt-registry.js';
 import { AttemptScheduler } from './scheduler.js';
+import { WorkerManager } from './worker-manager.js';
 import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
@@ -71,8 +85,7 @@ export interface ProjectRegistryEntry {
   id: string;
   name: string;
   path: string;
-  templateId: string;
-  templateRevision: number;
+  source: ProjectSource;
   createdAt: string;
 }
 
@@ -95,7 +108,7 @@ export interface ProjectSummary {
   path: string;
   owner: ProjectMeta['owner'];
   status: ProjectStatus;
-  template: ProjectMeta['template'];
+  source: ProjectMeta['source'];
   createdAt: string;
   startedAt: string | null;
   revision: number;
@@ -150,9 +163,11 @@ function ownerDisplayName(): string {
 }
 
 export class ProductService {
-  readonly templates: TemplateLibrary;
-  readonly nodeCards: NodeCardLibrary;
+  readonly workflows: WorkflowLibrary;
+  readonly nodes: NodeLibrary;
+  readonly blueprints: BlueprintLibrary;
   readonly attempts = new AttemptRegistry();
+  readonly workers: WorkerManager;
   readonly scheduler: AttemptScheduler;
   private readonly actors = new Map<string, ProjectActor>();
   private readonly projectErrors = new Map<string, string>();
@@ -165,25 +180,35 @@ export class ProductService {
     this.appDataDir = options.appDataDir;
     this.projectRoot = options.config.paths.projects ?? path.join(options.appDataDir, 'projects');
     this.registryFile = path.join(options.appDataDir, 'projects.json');
-    this.templates = new TemplateLibrary({
-      dir: options.config.paths.templates ?? path.join(options.appDataDir, 'templates'),
+    this.workflows = new WorkflowLibrary({
+      dir: options.config.paths.workflows ?? path.join(options.appDataDir, 'workflows'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
-    this.nodeCards = new NodeCardLibrary({
-      dir: options.config.paths.nodeCards ?? path.join(options.appDataDir, 'node-cards'),
+    this.nodes = new NodeLibrary({
+      dir: options.config.paths.nodes ?? path.join(options.appDataDir, 'nodes'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
     });
-    // Script workers use an internal runtime; they are configured on cards and
+    this.blueprints = new BlueprintLibrary({
+      dir: options.config.paths.blueprints ?? path.join(options.appDataDir, 'blueprints'),
+    });
+    // Script workers use an internal runtime; they are configured on nodes and
     // nodes, not as an entry in agentRuntimes.
     if (!this.options.runtimes.get(SCRIPT_RUNTIME_ID)) {
       this.options.runtimes.register(SCRIPT_RUNTIME_ID, new ScriptRuntime());
     }
+    this.workers = new WorkerManager({
+      localRuntimes: [...this.options.runtimes.ids()],
+      localConcurrency: options.config.ai.concurrency,
+      log: options.log,
+      onChange: () => this.workerAvailabilityChanged(),
+    });
     this.scheduler = new AttemptScheduler({
       concurrency: options.config.ai.concurrency,
       getActor: (projectId) => this.actors.get(projectId),
       runtimes: options.runtimes,
+      workers: this.workers,
       toolApiBase: options.toolApiBase,
       log: options.log,
     });
@@ -191,8 +216,9 @@ export class ProductService {
   }
 
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
-    await this.templates.init();
-    await this.nodeCards.init();
+    await this.workflows.init();
+    await this.nodes.init();
+    await this.blueprints.init();
     await ensureDir(this.projectRoot);
     await ensureDir(path.join(this.appDataDir, 'locks'));
     await this.loadRegistry();
@@ -214,6 +240,7 @@ export class ProductService {
 
   async shutdown(): Promise<void> {
     await this.scheduler.stop();
+    await this.workers.shutdown();
   }
 
   private async loadRegistry(): Promise<void> {
@@ -221,10 +248,48 @@ export class ProductService {
       schema: 'projects-registry/v1',
       projects: [],
     });
+    let migrated = false;
+    const projects = (Array.isArray(data.projects) ? data.projects : []).map((project) => {
+      const entry = project as ProjectRegistryEntry & {
+        source?: ProjectSource;
+        workflowId?: string;
+        workflowRevision?: number;
+        templateId?: string;
+        templateRevision?: number;
+      };
+      if (
+        entry.source === undefined &&
+        (entry.workflowId !== undefined ||
+          entry.workflowRevision !== undefined ||
+          entry.templateId !== undefined ||
+          entry.templateRevision !== undefined)
+      ) {
+        migrated = true;
+        const workflowId = entry.workflowId ?? entry.templateId ?? '';
+        const workflowRevision = entry.workflowRevision ?? entry.templateRevision ?? 1;
+        const source: ProjectSource = {
+          segments: [
+            {
+              key: 'main',
+              name: workflowId,
+              workflow: { id: workflowId, name: workflowId, revision: workflowRevision },
+            },
+          ],
+        };
+        return { id: entry.id, name: entry.name, path: entry.path, source, createdAt: entry.createdAt };
+      }
+      if (entry.workflowId !== undefined) {
+        migrated = true;
+        delete (entry as { workflowId?: string }).workflowId;
+        delete (entry as { workflowRevision?: number }).workflowRevision;
+      }
+      return entry;
+    });
     this.registry = {
       schema: 'projects-registry/v1',
-      projects: Array.isArray(data.projects) ? data.projects : [],
+      projects,
     };
+    if (migrated) await this.saveRegistry();
   }
 
   private async saveRegistry(): Promise<void> {
@@ -233,7 +298,7 @@ export class ProductService {
 
   private resolveAgent(ai: AiSpec): ResolvedAgentProfile {
     // New definitions select an agent runtime directly and carry model options
-    // on the node/card itself. A runtime id wins over a same-named legacy profile.
+    // on the node itself. A runtime id wins over a same-named legacy profile.
     const directRuntime = this.options.runtimes.get(ai.agent);
     if (directRuntime) {
       const options: Record<string, unknown> = {};
@@ -248,7 +313,7 @@ export class ProductService {
         adapterVersion: directRuntime.adapterVersion,
       };
     }
-    // Backward compatibility for project workflow copies and old templates that
+    // Backward compatibility for project workflow copies and old workflows that
     // still reference a logical agent profile id.
     const profile = this.options.config.agentProfiles[ai.agent];
     if (!profile) {
@@ -276,6 +341,47 @@ export class ProductService {
     };
   }
 
+  /**
+   * Build a worker-side profile without shipping provider credentials. The
+   * worker resolves the runtime id against its own local configuration.
+   */
+  private resolveWorkerAgent(ai: AiSpec, targetWorker: string): ResolvedAgentProfile {
+    if (targetWorker === 'local') return this.resolveAgent(ai);
+    let runtimeId = ai.agent;
+    if (!this.options.config.agentRuntimes[runtimeId]) {
+      const legacy = this.options.config.agentProfiles[ai.agent];
+      if (legacy) runtimeId = legacy.runtime;
+    }
+    const options: Record<string, unknown> = {};
+    if (ai.model) options.model = ai.model;
+    if (ai.provider) options.provider = ai.provider;
+    if (ai.reasoningEffort) options.reasoningEffort = ai.reasoningEffort;
+    if (ai.maxTokens !== undefined) options.maxTokens = ai.maxTokens;
+    return {
+      id: ai.model ? `${runtimeId}:${ai.model}` : runtimeId,
+      runtimeId,
+      options,
+    };
+  }
+
+  private workerAvailabilityChanged(): void {
+    this.options.emitSse({ type: 'worker.changed', at: new Date().toISOString() });
+    queueMicrotask(() => {
+      for (const actor of this.actors.values()) {
+        void actor.wakeWaitingForWorkers().catch((err) => {
+          this.options.log?.('failed to wake worker-waiting nodes', {
+            error: String((err as Error).message ?? err),
+          });
+        });
+      }
+      this.scheduler.wake();
+    });
+  }
+
+  listWorkers() {
+    return this.workers.list();
+  }
+
   private async loadProjectActor(dir: string, expectedId: string): Promise<ProjectActor> {
     const existing = this.actors.get(expectedId);
     if (existing) return existing;
@@ -283,7 +389,11 @@ export class ProductService {
       dir,
       scheduler: this.scheduler,
       attempts: this.attempts,
-      resolveAgent: (ai) => this.resolveAgent(ai),
+      resolveAgent: (ai, targetWorker) =>
+        targetWorker && targetWorker !== 'local'
+          ? this.resolveWorkerAgent(ai, targetWorker)
+          : this.resolveAgent(ai),
+      workerAvailable: (worker) => this.workers.isAvailable(worker),
       resolveEnvironment: () => this.options.config.env,
       emitSse: this.options.emitSse,
       log: this.options.log,
@@ -318,92 +428,209 @@ export class ProductService {
   }
 
   // ---------------------------------------------------------------------------
-  // Templates
+  // Workflows
   // ---------------------------------------------------------------------------
 
-  async listTemplates() {
-    return this.templates.list();
+  async listWorkflows() {
+    return this.workflows.list();
   }
 
-  async getTemplate(id: string): Promise<WorkflowTemplate> {
-    return this.templates.get(id);
+  async getWorkflow(id: string): Promise<WorkflowDefinition> {
+    return this.workflows.get(id);
   }
 
-  validateTemplate(input: unknown): TemplateValidationResult {
-    return validateTemplate(input, {
+  validateWorkflow(input: unknown): ValidationResult {
+    return validateWorkflowInput(input, {
       runtimeIds: Object.keys(this.options.config.agentRuntimes),
       profileIds: Object.keys(this.options.config.agentProfiles),
     }).result;
   }
 
-  async createTemplate(input: unknown): Promise<WorkflowTemplate> {
-    const template = await this.templates.create(input);
-    this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
-    return template;
+  async createWorkflow(input: unknown): Promise<WorkflowDefinition> {
+    const workflow = await this.workflows.create(input);
+    this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
+    return workflow;
   }
 
-  async updateTemplate(
+  async updateWorkflow(
     id: string,
     input: unknown,
     expectedRevision?: number,
-  ): Promise<WorkflowTemplate> {
-    const template = await this.templates.update(id, input, expectedRevision);
-    this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
-    return template;
+  ): Promise<WorkflowDefinition> {
+    const workflow = await this.workflows.update(id, input, expectedRevision);
+    this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
+    return workflow;
   }
 
-  async duplicateTemplate(id: string, newId?: string): Promise<WorkflowTemplate> {
-    const template = await this.templates.duplicate(id, newId);
-    this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
-    return template;
+  async duplicateWorkflow(id: string, newId?: string): Promise<WorkflowDefinition> {
+    const workflow = await this.workflows.duplicate(id, newId);
+    this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
+    return workflow;
   }
 
-  async deleteTemplate(id: string, expectedRevision?: number): Promise<void> {
-    await this.templates.delete(id, expectedRevision);
-    this.options.emitSse({ type: 'template.changed', at: new Date().toISOString() });
+  async deleteWorkflow(id: string, expectedRevision?: number): Promise<void> {
+    await this.workflows.delete(id, expectedRevision);
+    this.options.emitSse({ type: 'workflow.changed', at: new Date().toISOString() });
   }
 
   // ---------------------------------------------------------------------------
-  // Node card templates
+  // Blueprints
   // ---------------------------------------------------------------------------
 
-  async listNodeCards(): Promise<NodeCardSummary[]> {
-    return this.nodeCards.list();
+  private blueprintRuntimeOptions() {
+    return {
+      runtimeIds: Object.keys(this.options.config.agentRuntimes),
+      profileIds: Object.keys(this.options.config.agentProfiles),
+    };
   }
 
-  async getNodeCard(id: string): Promise<NodeCardTemplate> {
-    return this.nodeCards.get(id);
+  validateBlueprint(input: unknown): ValidationResult {
+    const parsed = blueprintSchema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        valid: false,
+        errors: parsed.error.issues.map((issue) => ({
+          code: 'schema',
+          message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+          path: issue.path.join('.'),
+          severity: 'error' as const,
+        })),
+        warnings: [],
+      };
+    }
+    return compileBlueprint(parsed.data, this.blueprintRuntimeOptions()).result;
   }
 
-  validateNodeCard(input: unknown): TemplateValidationResult {
-    return this.nodeCards.validate(input);
+  async getBlueprint(id: string): Promise<Blueprint> {
+    return this.blueprints.get(id);
   }
 
-  async createNodeCard(input: unknown): Promise<NodeCardTemplate> {
-    const card = await this.nodeCards.create(input);
-    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
-    return card;
+  async createBlueprint(input: unknown): Promise<Blueprint> {
+    const blueprint = await this.blueprints.create(input);
+    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
+    return blueprint;
   }
 
-  async updateNodeCard(
+  async updateBlueprint(id: string, input: unknown): Promise<Blueprint> {
+    const blueprint = await this.blueprints.update(id, input);
+    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
+    return blueprint;
+  }
+
+  async duplicateBlueprint(id: string, newId?: string): Promise<Blueprint> {
+    const blueprint = await this.blueprints.duplicate(id, newId);
+    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
+    return blueprint;
+  }
+
+  async deleteBlueprint(id: string): Promise<void> {
+    await this.blueprints.delete(id);
+    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
+  }
+
+  async updateBlueprintSegment(id: string, segmentKey: string): Promise<Blueprint> {
+    const blueprint = await this.blueprints.get(id);
+    const segment = blueprint.segments.find((item) => item.key === segmentKey);
+    if (!segment) {
+      throw new AppError('not_found', `blueprint segment not found: ${segmentKey}`, undefined, 404);
+    }
+    let current: WorkflowDefinition;
+    try {
+      current = await this.workflows.get(segment.workflow.id);
+    } catch {
+      throw new AppError(
+        'business_precondition',
+        `source workflow "${segment.workflow.id}" is no longer available`,
+        undefined,
+        422,
+      );
+    }
+    const updated = structuredClone(blueprint);
+    const target = updated.segments.find((item) => item.key === segmentKey)!;
+    target.workflow = current;
+    const result = compileBlueprint(updated, this.blueprintRuntimeOptions());
+    if (!result.workflow || !result.result.valid) {
+      throw new AppError(
+        'business_precondition',
+        'blueprint would become invalid after this update; resolve affected connections first',
+        { errors: result.result.errors },
+        422,
+      );
+    }
+    const saved = await this.blueprints.update(id, updated);
+    this.options.emitSse({ type: 'blueprint.changed', at: new Date().toISOString() });
+    return saved;
+  }
+
+  async listBlueprints(): Promise<BlueprintSummary[]> {
+    const blueprints = await this.blueprints.list();
+    const current = new Map((await this.workflows.list()).map((workflow) => [workflow.id, workflow.revision]));
+    return blueprints.map((blueprint) => {
+      const updates = blueprint.segments.flatMap((segment) => {
+        const currentRevision = current.get(segment.workflow.id);
+        if (!currentRevision || currentRevision <= segment.workflow.revision) return [];
+        return [
+          {
+            segment: segment.key,
+            workflowId: segment.workflow.id,
+            savedRevision: segment.workflow.revision,
+            currentRevision,
+          },
+        ];
+      });
+      return {
+        id: blueprint.id,
+        name: blueprint.name,
+        ...(blueprint.description ? { description: blueprint.description } : {}),
+        segmentCount: blueprint.segments.length,
+        workflowCount: new Set(blueprint.segments.map((segment) => segment.workflow.id)).size,
+        availableUpdates: updates,
+        validation: compileBlueprint(blueprint, this.blueprintRuntimeOptions()).result,
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Nodes
+  // ---------------------------------------------------------------------------
+
+  async listNodes(): Promise<NodeSummary[]> {
+    return this.nodes.list();
+  }
+
+  async getNode(id: string): Promise<NodeDefinition> {
+    return this.nodes.get(id);
+  }
+
+  validateNode(input: unknown): ValidationResult {
+    return this.nodes.validate(input);
+  }
+
+  async createNode(input: unknown): Promise<NodeDefinition> {
+    const node = await this.nodes.create(input);
+    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
+    return node;
+  }
+
+  async updateNode(
     id: string,
     input: unknown,
     expectedRevision?: number,
-  ): Promise<NodeCardTemplate> {
-    const card = await this.nodeCards.update(id, input, expectedRevision);
-    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
-    return card;
+  ): Promise<NodeDefinition> {
+    const node = await this.nodes.update(id, input, expectedRevision);
+    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
+    return node;
   }
 
-  async duplicateNodeCard(id: string, newId?: string): Promise<NodeCardTemplate> {
-    const card = await this.nodeCards.duplicate(id, newId);
-    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
-    return card;
+  async duplicateNode(id: string, newId?: string): Promise<NodeDefinition> {
+    const node = await this.nodes.duplicate(id, newId);
+    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
+    return node;
   }
 
-  async deleteNodeCard(id: string, expectedRevision?: number): Promise<void> {
-    await this.nodeCards.delete(id, expectedRevision);
-    this.options.emitSse({ type: 'node-card.changed', at: new Date().toISOString() });
+  async deleteNode(id: string, expectedRevision?: number): Promise<void> {
+    await this.nodes.delete(id, expectedRevision);
+    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
   }
 
   // ---------------------------------------------------------------------------
@@ -413,24 +640,45 @@ export class ProductService {
   async createProject(input: CreateProjectInput): Promise<ProjectSnapshot> {
     const name = input.name.trim();
     if (!name) throw new AppError('bad_request', 'project name must not be empty', undefined, 400);
-    const template = await this.templates.get(input.templateId);
-    const validation = validateTemplate(template, {
+    let workflow: ProjectWorkflow;
+    let initialInputs: InitialInputDocument[];
+    let source: ProjectSource;
+    const runtimeOptions = {
       runtimeIds: Object.keys(this.options.config.agentRuntimes),
       profileIds: Object.keys(this.options.config.agentProfiles),
-    });
-    if (!validation.result.valid) {
-      throw new AppError('business_precondition', 'template is invalid', {
-        errors: validation.result.errors,
-      }, 422);
+    };
+
+    if (input.blueprintId) {
+      const blueprint = await this.blueprints.get(input.blueprintId);
+      const compiled = compileBlueprint(blueprint, runtimeOptions);
+      if (!compiled.workflow || !compiled.result.valid) {
+        throw new AppError('business_precondition', 'blueprint is invalid', {
+          errors: compiled.result.errors,
+        }, 422);
+      }
+      workflow = compiled.workflow;
+      initialInputs = compiled.initialInputs;
+      source = compiled.source;
+    } else {
+      const sourceWorkflow = await this.workflows.get(input.workflowId!);
+      const validation = validateWorkflowInput(sourceWorkflow, runtimeOptions);
+      if (!validation.result.valid) {
+        throw new AppError('business_precondition', 'workflow is invalid', {
+          errors: validation.result.errors,
+        }, 422);
+      }
+      workflow = projectWorkflowFromWorkflow(sourceWorkflow);
+      initialInputs = sourceWorkflow.initial_inputs;
+      source = sourceFromWorkflow(sourceWorkflow);
     }
-    const workflow = workflowFromTemplate(template);
+
     const now = new Date().toISOString();
     const projectId = randomId('prj');
     const dir = path.join(this.projectRoot, projectId);
-    const stringInputs = template.initial_inputs
+    const stringInputs = initialInputs
       .filter((input) => input.type === 'string' && input.name && input.path)
       .map((input) => ({ name: input.name as string, path: input.path as string }));
-    const initialInputs = template.initial_inputs
+    const initialInputMeta = initialInputs
       .filter((input) => input.path)
       .map((input) => ({
         type: input.type,
@@ -446,21 +694,17 @@ export class ProductService {
       owner: { id: 'local-owner', display_name: ownerDisplayName() },
       created_at: now,
       started_at: null,
-      template: {
-        id: template.id,
-        name: template.name,
-        revision: template.revision,
-      },
+      source,
       copied_at: now,
       workflow_sha256: sha256(workflowRaw),
       revision: 0,
       string_inputs: stringInputs,
-      initial_inputs: initialInputs,
+      initial_inputs: initialInputMeta,
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
     await ensureDir(path.join(workspaceDir, 'records'));
-    for (const input of template.initial_inputs) {
+    for (const input of initialInputs) {
       const targetPath = input.path;
       if (!targetPath) continue;
       const content =
@@ -499,12 +743,11 @@ export class ProductService {
       type: 'project.created',
       data: {
         name,
-        templateId: template.id,
-        templateRevision: template.revision,
-        initialInputs: template.initial_inputs
+        source,
+        initialInputs: initialInputs
           .filter((input) => input.path)
           .map((input) => input.path as string),
-        initialStringInputs: template.initial_inputs
+        initialStringInputs: initialInputs
           .filter((input) => input.type === 'string' && input.name)
           .map((input) => input.name as string),
       },
@@ -520,8 +763,7 @@ export class ProductService {
       id: projectId,
       name,
       path: dir,
-      templateId: template.id,
-      templateRevision: template.revision,
+      source,
       createdAt: now,
     });
     await this.saveRegistry();
@@ -551,7 +793,7 @@ export class ProductService {
         path: entry.path,
         owner: snapshot.project.owner,
         status: snapshot.status,
-        template: snapshot.project.template,
+        source: snapshot.project.source,
         createdAt: snapshot.project.created_at,
         startedAt: snapshot.project.started_at,
         revision: snapshot.project.revision,
@@ -889,6 +1131,16 @@ export class ProductService {
     return actor.getSnapshot();
   }
 
+  async cancelWaiting(
+    projectId: string,
+    nodeId: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.cancelWaitingForWorker(nodeId, expectedRevision);
+    return actor.getSnapshot();
+  }
+
   async notifyWorkspaceChanged(projectId: string): Promise<void> {
     const actor = this.actors.get(projectId);
     if (!actor) return;
@@ -934,6 +1186,7 @@ export class ProductService {
       if (id === SCRIPT_RUNTIME_ID) continue;
       if (!(id in agentRuntimes)) this.options.runtimes.remove(id);
     }
+    this.workers.setLocalRuntimes([...this.options.runtimes.ids()]);
   }
 
   getConfig(): AppConfig {
@@ -944,19 +1197,21 @@ export class ProductService {
     version: string;
     appDataDir: string;
     configFile: string;
-    templatesDir: string;
-    nodeCardsDir: string;
+    workflowsDir: string;
+    nodesDir: string;
+    blueprintsDir: string;
     projectsDir: string;
     aiConcurrency: number;
     server: { host: string; port: number };
   } {
     const config = this.options.config;
     return {
-      version: '0.4.0',
+      version: '0.6.0',
       appDataDir: this.appDataDir,
       configFile: path.join(this.appDataDir, 'config.yaml'),
-      templatesDir: config.paths.templates ?? path.join(this.appDataDir, 'templates'),
-      nodeCardsDir: config.paths.nodeCards ?? path.join(this.appDataDir, 'node-cards'),
+      workflowsDir: config.paths.workflows ?? path.join(this.appDataDir, 'workflows'),
+      nodesDir: config.paths.nodes ?? path.join(this.appDataDir, 'nodes'),
+      blueprintsDir: config.paths.blueprints ?? path.join(this.appDataDir, 'blueprints'),
       projectsDir: this.projectRoot,
       aiConcurrency: config.ai.concurrency,
       server: { host: config.server.host, port: config.server.port },

@@ -5,10 +5,13 @@ import { ProjectPage } from './pages/ProjectPage';
 import { NodePage } from './pages/NodePage';
 import { FilesPage } from './pages/FilesPage';
 import { InboxPage } from './pages/InboxPage';
-import { TemplatesPage } from './pages/TemplatesPage';
-import { TemplateEditorPage } from './pages/TemplateEditorPage';
-import { NodeCardsPage } from './pages/NodeCardsPage';
-import { NodeCardEditorPage } from './pages/NodeCardEditorPage';
+import { WorkflowsPage } from './pages/WorkflowsPage';
+import { WorkflowEditorPage } from './pages/WorkflowEditorPage';
+import { NodesPage } from './pages/NodesPage';
+import { NodeEditorPage } from './pages/NodeEditorPage';
+import { BlueprintsPage } from './pages/BlueprintsPage';
+import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
+import { WorkersPage } from './pages/WorkersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { EmptyState } from './components';
 
@@ -33,11 +36,17 @@ export default function App() {
           <NavLink to="/inbox" className={navClass}>
             Inbox
           </NavLink>
-          <NavLink to="/templates" className={navClass}>
-            Templates
+          <NavLink to="/blueprints" className={navClass}>
+            Blueprints
           </NavLink>
-          <NavLink to="/node-cards" className={navClass}>
-            Node cards
+          <NavLink to="/workflows" className={navClass}>
+            Workflows
+          </NavLink>
+          <NavLink to="/nodes" className={navClass}>
+            Nodes
+          </NavLink>
+          <NavLink to="/workers" className={navClass}>
+            Workers
           </NavLink>
           <NavLink to="/settings" className={navClass}>
             Settings
@@ -52,10 +61,13 @@ export default function App() {
           <Route path="/projects/:projectId/nodes/:nodeId" element={<NodePage />} />
           <Route path="/projects/:projectId/files" element={<FilesPage />} />
           <Route path="/inbox" element={<InboxPage />} />
-          <Route path="/templates" element={<TemplatesPage />} />
-          <Route path="/templates/:templateId" element={<TemplateEditorPage />} />
-          <Route path="/node-cards" element={<NodeCardsPage />} />
-          <Route path="/node-cards/:cardId" element={<NodeCardEditorPage />} />
+          <Route path="/blueprints" element={<BlueprintsPage />} />
+          <Route path="/blueprints/:blueprintId" element={<BlueprintEditorPage />} />
+          <Route path="/workflows" element={<WorkflowsPage />} />
+          <Route path="/workflows/:workflowId" element={<WorkflowEditorPage />} />
+          <Route path="/nodes" element={<NodesPage />} />
+          <Route path="/nodes/:nodeId" element={<NodeEditorPage />} />
+          <Route path="/workers" element={<WorkersPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route
             path="*"
@@ -68,7 +80,7 @@ export default function App() {
         </Routes>
       </main>
       <footer className="app-footer">
-        <span>Brook v0.4 · Local single-owner workspace</span>
+        <span>Brook v0.6 · Single-owner workspace</span>
       </footer>
     </div>
   );

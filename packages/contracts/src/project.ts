@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { failureReasonSchema, nodeStatusSchema } from './node.js';
-import { initialInputTypeSchema, templateRefSchema } from './template.js';
+import { blueprintRefSchema } from './blueprint.js';
+import { initialInputTypeSchema, workflowRefSchema } from './workflow.js';
 
 export const ownerSchema = z.object({
   id: z.string().min(1),
@@ -16,6 +17,19 @@ export const projectInitialInputSchema = z.object({
 });
 export type ProjectInitialInput = z.infer<typeof projectInitialInputSchema>;
 
+export const projectSourceSegmentSchema = z.object({
+  key: z.string().min(1),
+  name: z.string().min(1),
+  workflow: workflowRefSchema,
+});
+export type ProjectSourceSegment = z.infer<typeof projectSourceSegmentSchema>;
+
+export const projectSourceSchema = z.object({
+  blueprint: blueprintRefSchema.optional(),
+  segments: z.array(projectSourceSegmentSchema).default([]),
+});
+export type ProjectSource = z.infer<typeof projectSourceSchema>;
+
 export const projectSchema = z.object({
   schema: z.literal('project/v1'),
   id: z.string().min(1),
@@ -23,7 +37,7 @@ export const projectSchema = z.object({
   owner: ownerSchema,
   created_at: z.string(),
   started_at: z.string().nullable(),
-  template: templateRefSchema,
+  source: projectSourceSchema,
   copied_at: z.string(),
   workflow_sha256: z.string(),
   revision: z.number().int().nonnegative().default(0),
@@ -39,7 +53,7 @@ export const projectSchema = z.object({
       }),
     )
     .default([]),
-  /** Template initial inputs copied or created for this project. */
+  /** Workflow initial inputs copied or created for this project. */
   initial_inputs: z.array(projectInitialInputSchema).default([]),
 });
 export type ProjectMeta = z.infer<typeof projectSchema>;

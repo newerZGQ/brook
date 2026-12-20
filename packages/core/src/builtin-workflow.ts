@@ -1,11 +1,12 @@
-import { workflowDefaultsSchema, type WorkflowTemplate } from '@brook/contracts';
+import { workflowDefaultsSchema, type WorkflowDefinition } from '@brook/contracts';
 
-export const REQUIREMENTS_DEVELOPMENT_TEMPLATE: WorkflowTemplate = {
-  schema: 'workflow-template/v1',
+export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowDefinition = {
+  schema: 'workflow-definition/v1',
   id: 'requirements-development',
   name: 'Requirements Development',
   revision: 3,
   description: 'Requirements intake to final approval.',
+  return_paths: [],
   initial_inputs: [
     {
       type: 'file',

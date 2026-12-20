@@ -522,6 +522,27 @@ p:last-child {
   color: #065f46;
 }
 
+.banner.warning {
+  border-color: #b7791f;
+  background: #fffaf0;
+  color: #744210;
+}
+
+.definition-list {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 6px 18px;
+  margin: 12px 0 0;
+}
+
+.definition-list dt {
+  color: var(--muted);
+}
+
+.definition-list dd {
+  margin: 0;
+}
+
 .loading {
   color: var(--muted);
   padding: 28px;
@@ -781,7 +802,7 @@ textarea:focus {
 }
 
 .flow-node.selected,
-.flow-node.template-flow-node.selected {
+.flow-node.workflow-flow-node.selected {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
 }
@@ -1160,37 +1181,37 @@ textarea:focus {
   margin: 3px 0;
 }
 
-.template-editor {
+.workflow-editor {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 420px;
   gap: 18px;
   align-items: start;
 }
 
-.template-canvas-card {
+.workflow-canvas-card {
   padding: 10px;
   position: sticky;
   top: 84px;
 }
 
-.template-config-fields {
+.workflow-config-fields {
   display: grid;
   grid-template-columns: minmax(160px, 1fr) minmax(220px, 1.5fr) repeat(3, minmax(110px, 140px));
   gap: 12px;
   align-items: start;
 }
 
-.template-config-fields .field {
+.workflow-config-fields .field {
   margin-bottom: 0;
 }
 
-.node-card-palette-list {
+.node-palette-list {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.node-card-button {
+.node-palette-button {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1206,22 +1227,177 @@ textarea:focus {
   font: inherit;
 }
 
-.node-card-button:hover {
+.node-palette-button:hover {
   border-color: var(--primary);
   background: var(--primary-soft);
 }
 
-.node-card-button-title {
+.node-palette-button-title {
   font-weight: 600;
   font-size: 13px;
 }
 
-.template-flow-canvas {
+.workflow-flow-canvas {
   height: 620px;
+}
+
+.blueprint-flow-canvas {
+  height: 720px;
+}
+
+.blueprint-segment-node {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 14px;
+  background: rgba(248, 250, 252, 0.72);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+
+.blueprint-segment-node.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.14);
+}
+
+.blueprint-segment-header {
+  box-sizing: border-box;
+  height: 52px;
+  padding: 7px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  border-bottom: 1px solid #dbe4ef;
+  border-radius: 13px 13px 0 0;
+  background: rgba(255, 255, 255, 0.92);
+  cursor: grab;
+}
+
+.blueprint-segment-header:active {
+  cursor: grabbing;
+}
+
+.blueprint-segment-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.blueprint-segment-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-segment-title code {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.blueprint-segment-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-segment-empty {
+  padding: 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.blueprint-workflow-node {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.blueprint-workflow-node .flow-node-title,
+.blueprint-workflow-node .flow-node-meta,
+.blueprint-workflow-node .flow-node-pass {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-panel-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.legend-line {
+  display: inline-block;
+  width: 20px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-top: 2px solid #cbd5e1;
+}
+
+.legend-line.handoff {
+  border-color: #2563eb;
+}
+
+.legend-line.rework {
+  border-color: #d97706;
+  border-top-style: dashed;
+}
+
+.blueprint-segment-row {
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.blueprint-segment-row:first-of-type {
+  border-top: 0;
+}
+
+.blueprint-segment-row.selected {
+  margin: 0 -8px;
+  padding: 9px 8px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+}
+
+.blueprint-segment-row .button-row {
+  margin-top: 6px;
+}
+
+.blueprint-connection-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.blueprint-connection-row span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .flow-panel-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -1229,12 +1405,36 @@ textarea:focus {
   margin-top: 10px;
 }
 
-.template-sidebar {
+.workflow-sidebar {
   min-width: 0;
 }
 
-.template-sidebar .card:last-child {
+.workflow-sidebar .card:last-child {
   margin-bottom: 0;
+}
+
+.return-path-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.return-path-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.return-path-item code {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .sidebar-section {
@@ -1361,23 +1561,27 @@ textarea:focus {
   .project-grid,
   .node-layout,
   .file-layout,
-  .template-editor {
+  .workflow-editor {
     grid-template-columns: 1fr;
   }
 
   .activity-card,
   .node-side,
   .files-sidebar,
-  .template-canvas-card {
+  .workflow-canvas-card {
     position: static;
     max-height: none;
   }
 
-  .template-flow-canvas {
+  .workflow-flow-canvas {
     height: 480px;
   }
 
-  .template-config-fields {
+  .blueprint-flow-canvas {
+    height: 560px;
+  }
+
+  .workflow-config-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1406,7 +1610,7 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 
-  .template-config-fields {
+  .workflow-config-fields {
     grid-template-columns: 1fr;
   }
 }

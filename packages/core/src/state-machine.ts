@@ -1,32 +1,34 @@
 import type {
   EventType,
   FailureReason,
-  NodeDefinition,
+  WorkflowNode,
   NodePhase,
   NodeState,
   ReopenedNodePlan,
   ReworkNodePlan,
   WaitingReason,
-  WorkflowDefinition,
+  ProjectWorkflow,
 } from '@brook/contracts';
-import type { WorkflowGraphInfo } from './template.js';
+import type { WorkflowGraphInfo } from './workflow.js';
 import { hasAutomatedWorker } from './worker.js';
 
 export interface WorkspaceProbe {
-  inputExists(io: NodeDefinition['inputs'][number]): boolean;
-  inputsSatisfied(node: NodeDefinition): boolean;
-  outputExists(io: NodeDefinition['outputs'][number]): boolean;
-  outputNonEmpty(io: NodeDefinition['outputs'][number]): boolean;
-  requiredOutputsExist(node: NodeDefinition): boolean;
-  requiredOutputsNonEmpty(node: NodeDefinition): boolean;
+  inputExists(io: WorkflowNode['inputs'][number]): boolean;
+  inputsSatisfied(node: WorkflowNode): boolean;
+  outputExists(io: WorkflowNode['outputs'][number]): boolean;
+  outputNonEmpty(io: WorkflowNode['outputs'][number]): boolean;
+  requiredOutputsExist(node: WorkflowNode): boolean;
+  requiredOutputsNonEmpty(node: WorkflowNode): boolean;
 }
 
 export interface EngineContext {
-  workflow: WorkflowDefinition;
+  workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
   nodes: Map<string, NodeState>;
   probe: WorkspaceProbe;
   now: () => string;
+  /** Whether a worker can accept an attempt for the named target. */
+  workerAvailable?: (worker: string) => boolean;
   emit: (
     type: EventType,
     nodeId?: string,
@@ -51,13 +53,13 @@ export interface NewRoundOptions {
   emitInvalidated?: boolean;
 }
 
-export function nodeDef(ctx: EngineContext, nodeId: string): NodeDefinition {
+export function nodeDef(ctx: EngineContext, nodeId: string): WorkflowNode {
   const def = ctx.workflow.nodes.find((n) => n.id === nodeId);
   if (!def) throw new Error(`node definition not found: ${nodeId}`);
   return def;
 }
 
-export function maxRoundsOf(ctx: EngineContext, def: NodeDefinition): number {
+export function maxRoundsOf(ctx: EngineContext, def: WorkflowNode): number {
   return def.max_rounds ?? ctx.workflow.defaults.max_rounds;
 }
 
@@ -146,6 +148,11 @@ export function activateNode(ctx: EngineContext, node: NodeState): void {
   }
   const workerDone = hasAutomatedWorker(def) && node.ai.completed_round === node.round;
   if (hasAutomatedWorker(def) && !workerDone) {
+    const targetWorker = def.worker ?? 'local';
+    if (targetWorker !== 'local' && ctx.workerAvailable && !ctx.workerAvailable(targetWorker)) {
+      setNodePhase(ctx, node, 'waiting_for_worker', 'worker_unavailable');
+      return;
+    }
     setNodePhase(ctx, node, 'ai_drafting', null);
     return;
   }

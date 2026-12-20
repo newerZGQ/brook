@@ -1,15 +1,18 @@
-# Brook — Long-Run Collaborative Workflow v0.4
+# Brook — Long-Run Collaborative Workflow v0.6
 
-A local, single-owner workflow product for fixed long-running processes with AI workers,
-human gates, explicit rounds, and file-based state. This repository implements the v0.4
-single-owner core described in the following documents, plus the v0.5 incremental agent
-question feature:
+A local, single-owner workflow product for fixed long-running processes with AI automations,
+human gates, explicit rounds, and file-based state. This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
+multi-machine execution and project blueprint features described in these documents:
 
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/PRD-Agent-User-Questions-v0.5.md`
+- `docs/PRD-Multi-Machine-Collaboration-v0.6.md`
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth and all project
   content is visible to the user)
+
+The earlier v0.4/v0.5 documents predate the v0.6 vocabulary: node cards are now **Nodes**,
+workflow templates are now **Workflows**, and blueprints and projects keep their names.
 
 The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
 OpenAI Codex are internal worker runtimes behind a versioned Agent Runtime SPI, not the
@@ -27,9 +30,9 @@ pnpm start
 ```
 
 Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
-`./app-data/projects.json`. The built-in template selects the `fake` agent runtime and
+`./app-data/projects.json`. The built-in workflow selects the `fake` agent runtime and
 model directly, so the whole flow works without a model provider. The generated config also
-provides `dsh` and `codex` runtime entries; each node or node card selects its agent runtime
+provides `dsh` and `codex` runtime entries; each workflow node or reusable node selects its agent runtime
 and model directly. Legacy `agentProfiles` entries remain only as a fallback for older
 project workflow copies.
 
@@ -37,10 +40,45 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Application-level data root (config, template library, projects registry, projects) |
+| `BROOK_APP_DATA` | `./app-data` | Application-level data root (config, workflow library, node library, blueprint library, projects registry, projects) |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
+| `BROOK_ROLE` | `coordinator` | Process role: `coordinator` or `worker` |
+| `BROOK_WORKER_NAME` | required in worker mode | Unique worker name; `local` is reserved |
+| `BROOK_COORDINATOR_URL` | required in worker mode | Coordinator URL the worker connects to |
+| `BROOK_WORKER_CONCURRENCY` | `1` | Maximum attempts a worker executes concurrently |
+
+## Coordinator and execution workers
+
+A coordinator owns projects, blueprints, workflows, nodes, the UI, and all scheduling.
+The same executable can run as an execution worker:
+
+```sh
+BROOK_ROLE=worker \
+BROOK_WORKER_NAME=build-1 \
+BROOK_COORDINATOR_URL=http://coordinator-host:8787 \
+BROOK_APP_DATA=/path/to/worker-config \
+node apps/server/dist/main.js
+```
+
+Workers connect outbound to the coordinator, register by name, advertise their local
+agent runtimes and slot count, and poll for attempts. A worker has no UI and does not hold
+project state. Runtime installations and provider credentials live on the worker; project
+content required for an assigned attempt is sent to it. The v0.6 trust boundary is a
+trusted private network with no worker authentication or pairing.
+
+Workflows have a default execution worker and workflow nodes may override it.
+An automated node with no explicit target runs on the built-in `local` worker. A worker
+that is offline or full leaves the node in `waiting_for_worker` without creating an
+attempt or starting its execution timeout. The owner can cancel that wait. An attempt
+lost mid-flight fails with `worker_lost`; retries stay on the same worker name and never
+fail over to another machine. Q&A, owner actions, and all project writes remain on the
+coordinator.
+
+Task material and returned files travel as JSON bodies. They are subject to the
+coordinator's HTTP request limit; if returned content is too large, the worker reports an
+explicit `return_payload_rejected` failure instead of leaving the attempt waiting silently.
 
 Development with both Vite and the API server:
 
@@ -90,15 +128,15 @@ live under `.local/local-run/`.
 
 ## First run
 
-1. Create a project from the `Requirements Development` template. The project is `not_run`
+1. Create a project from the `Requirements Development` workflow. The project is `not_run`
    until you click **Start project**.
-2. On **Files**, the template's initial input document is already present at
+2. On **Files**, the workflow's initial input document is already present at
    `inputs/requirement-notes.md`. Edit it with your requirement notes (or upload additional
    context files), then create the intake output (`artifacts/requirement-brief.md`).
 3. Open **Requirement Intake** and click **Submit**. `PRD Draft` enters `Running` and the
-   AI worker drafts automatically — there is no Generate button.
+   AI automation drafts automatically — there is no Generate button.
 4. Review and **Approve**, **Request changes**, or **Reject**. Request changes requires a
-   comment and sends work back to the template's rework target; the review node waits for
+   comment and sends work back to the workflow's rework target; the review node waits for
    new content and then starts its own next round.
 5. Review record files appear under `workspace/records/`. They are generated and read-only,
    and are overwritten on the next decision (no version history).
@@ -108,31 +146,63 @@ live under `.local/local-run/`.
 The built-in Requirements Development workflow is: Requirement Intake → PRD Draft → PRD
 Review → Technical Design → Technical Review → Final Approval.
 
-## Node card templates
+## Nodes and workflows
 
-The Template Library supports **node card templates**: reusable cards stored under
-`<app-data>/node-cards/` that capture one node's pass method, declared inputs/outputs, worker
+The Node Library supports **reusable nodes** stored under
+`<app-data>/nodes/` that capture one node's pass method, declared inputs/outputs, automation
 (none, AI, or TypeScript script), AI prompt, agent runtime, model, retries, timeout,
-`ask_user_level`, and max rounds. In the template editor,
-click cards from the **Node cards** palette to add configured nodes, then connect them on
-the canvas to assemble a workflow. Directly editing a node can override any card field,
+`ask_user_level`, and max rounds. In the workflow editor,
+click nodes from the **Nodes** palette to add configured nodes, then connect them on
+the canvas to assemble a workflow. Directly editing a node can override any node field,
 including the **Agent** runtime and **Model** used by that node. Runtime credentials and
-endpoints are configured in Settings. Instantiated nodes record the source card id, name,
-and revision; later card edits do not change existing workflows or projects.
+endpoints are configured in Settings. Instantiated nodes record the source node id, name,
+and revision; later node edits do not change existing workflows or projects.
 
-The built-in cards are `owner-submit`, `ai-draft`, and `review`. Cards can be created,
-edited, validated, duplicated, and listed from the **Node cards** page or the API below.
-Templates and node cards can also be deleted from their library pages. Deletion only removes
+The built-in nodes are `owner-submit`, `ai-draft`, and `review`. Nodes can be created,
+edited, validated, duplicated, and listed from the **Nodes** page or the API below.
+Workflows and nodes can also be deleted from their library pages. Deletion only removes
 the library entry; existing projects and instantiated nodes keep their copied definitions.
 Deleted built-in entries are not recreated on restart.
 
-## Template initial inputs
+## Blueprints and project composition
 
-A workflow template may define any number of **initial inputs**, including zero. A template
+A workflow node can select an execution worker, either through the workflow default or a
+node override. The editor lists registered workers and still permits typing a name that has
+not registered yet. A workflow-level return list chooses extra paths sent back by
+remote attempts. The UI offers concrete paths rather than abstract category
+toggles. Required outputs, the result, execution logs, and session
+records always return; selected extra paths are committed with the successful attempt.
+Paths do not need to exist when the workflow is saved, and a file or directory is
+identified at runtime. Each entry can be marked required; a missing required path fails
+the attempt with `return_path_missing`. The list is copied when a project is created; local
+attempts are unaffected.
+
+A **blueprint** composes one or more workflow snapshots into a reusable project flow.
+Blueprints live under `<app-data>/blueprints/`, can include the same workflow more than
+once, and add cross-segment handoffs and optional cross-segment rework targets. Each
+segment stores the full workflow definition at the revision it was added with, so later
+workflow edits or deletion do not change the blueprint. Project creation compiles the
+segments into project-scoped node ids and one frozen workflow.
+
+The blueprint editor uses the same drag canvas as the workflow editor. Each workflow is a
+draggable container that shows its workflow nodes and internal edges. Dragging from a node
+to a node in another workflow creates a handoff or cross-segment rework. Workflow nodes are
+edited in the workflow editor, not inside the blueprint; the right sidebar manages segments,
+connections, and read-only node information.
+
+Workflows do not automatically flow into blueprints. When a source workflow gets a newer
+revision, the blueprint shows an update and the owner explicitly updates that segment.
+Connections that would point at a removed node block the update until they are removed.
+Existing projects never change. Duplicate a blueprint before updating if the old assembly
+must remain available for future projects.
+
+## Workflow initial inputs
+
+A workflow may define any number of **initial inputs**, including zero. A workflow
 may carry any mix of `file` and `string` inputs.
 
-- **File inputs** are documents such as Markdown/plain-text files created in the template
-  editor, uploaded files stored in the template definition as base64, or files copied from
+- **File inputs** are documents such as Markdown/plain-text files created in the workflow
+  editor, uploaded files stored in the workflow definition as base64, or files copied from
   an existing project's workspace (**Choose existing file…**). Each file input has a
   workspace-relative path and an optional description; the editor defaults to paths under
   `inputs/`, but any workspace folder (for example a team folder) is allowed.
@@ -141,35 +211,35 @@ may carry any mix of `file` and `string` inputs.
   JSON file containing a key/value object (for example `inputs/tone.json` with
   `{"tone":"concise"}`). Node prompts can reference a string input as `{{name}}` (for
   example `{{tone}}`); the value is read from the workspace JSON file at attempt time, and
-  unknown references are left untouched. Script workers receive the same values as
+  unknown references are left untouched. Script automations receive the same values as
   `ctx.variables`.
 
 Creating a project writes every initial input into that project's `workspace/` at its
 declared path before the project starts (string inputs are written as JSON files). The
-project then owns those files: later template edits and other projects do not affect them.
-The project page lists the template's initial inputs and lets the owner edit each input's
+project then owns those files: later workflow edits and other projects do not affect them.
+The project page lists the workflow's initial inputs and lets the owner edit each input's
 file content or string value in place; string edits rewrite the JSON key/value file.
-The built-in Requirements Development template ships with `inputs/requirement-notes.md` for
-the owner to fill in. Template validation rejects duplicate paths or string names, paths
+The built-in Requirements Development workflow ships with `inputs/requirement-notes.md` for
+the owner to fill in. Workflow validation rejects duplicate paths or string names, paths
 that escape the workspace or target the system-managed `records/` folder, or empty file
-contents/string values. Initial inputs are workflow-level; node cards do not carry them.
+contents/string values. Initial inputs are workflow-level; nodes do not carry them.
 Node inputs and outputs also have no minimum or maximum count; nodes may declare zero
 inputs and zero outputs.
 
 Node inputs and outputs also accept any workspace-relative path. There is no required
 folder layout: different teams can keep files in different folders. Only `records/` is
 reserved for system-generated files, and outputs must be files (not directories). The
-built-in template's `inputs/` and `artifacts/` folders are a convention, not a requirement.
+built-in workflow's `inputs/` and `artifacts/` folders are a convention, not a requirement.
 
-## Workers: AI and TypeScript scripts
+## Node automation: AI and TypeScript scripts
 
-Each node or node card selects one worker mode: **None (manual)**, **AI worker**, or
+Each workflow node or reusable node selects one automation mode: **None (manual)**, **AI automation**, or
 **TypeScript script**. Both automated modes run when a node enters Running (and its required
 inputs are present), use the same retry/timeout and attempt tracking, and follow the node's
-pass method. `Worker ready` (`ai_ready`) auto-passes after the worker commits the required
+pass method. `Automation ready` (`ai_ready`) auto-passes after the automation commits the required
 outputs; `Owner submit` and `Review` still wait for the owner.
 
-A script worker contains inline TypeScript source. Brook writes the source into the
+A script automation contains inline TypeScript source. Brook writes the source into the
 attempt material directory and runs it with Node.js (TypeScript transform enabled). A
 top-level script runs normally; a default export (or named `run`) receives a context object
 with metadata, the declared inputs/outputs, configured variables as `env`, material paths,
@@ -206,7 +276,7 @@ the review-node **Request changes** shortcut, every non-entry node shows **Rewor
 upstream…**; the UI lists all ancestors with an impact preview and confirms through an
 impact token tied to the current project revision.
 
-An output can be marked with `rework_carry: true` in a template or node card. When that
+An output can be marked with `rework_carry: true` in a workflow or node. When that
 node creates a rework request, each marked output that exists is snapshotted into the
 request (`progress/change-requests/<id>.json`). The target's next AI attempt receives those
 snapshots as read-only `reworkDocuments` in its prompt; they are not declared inputs and do
@@ -221,17 +291,17 @@ descendants start normally after their predecessors pass again.
 
 ## Agent questions (v0.5 extension)
 
-An AI worker node can pause and ask the project owner one free-text question through its
-card's `ai.ask_user_level` level:
+An AI automation node can pause and ask the project owner one free-text question through its
+node's `ai.ask_user_level` level:
 
 | Level | Max questions per node round | Behavior |
 |---|---:|---|
 | `off` | 0 | No question tool; the prompt says there is no interactive owner. |
 | `low` | 1 | Ask only when blocked by missing critical information. |
-| `medium` | 3 | Ask about important ambiguities; default for newly created AI cards/nodes. |
+| `medium` | 3 | Ask about important ambiguities; default for newly created AI nodes. |
 | `high` | 6 | Ask more proactively about material ambiguities. |
 
-The question is persisted before the attempt waits, shown on the node card, Node detail,
+The question is persisted before the attempt waits, shown on the node, Node detail,
 and owner Inbox, and recorded under `progress/questions/<node-id>.json`. The node stays
 `running` with phase `awaiting_answer`; the attempt timeout is paused while waiting. The
 owner's answer resumes the same attempt, while `Stop agent` aborts it and fails the node
@@ -271,7 +341,7 @@ Each SDK adapter exports one `adapter` manifest and keeps its own pieces in
 `@brook/agent-adapter-kit` holds SDK-independent prompt sections, environment filtering,
 and health-cache helpers. The server loads adapters through one
 `AgentAdapterCatalog` (adapter id → adapter package), so adding an SDK does not touch
-core state, templates, or the scheduler.
+core state, workflows, or the scheduler.
 
 ## Real DSH worker setup
 
@@ -300,7 +370,7 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
 
 - disables `persistent-bash`, `persistent-pwsh`, and `tool-fs`;
 - mounts `@brook/dsh-worker-plugin`, which exposes the four workflow I/O tools and the
-  conditional `workflow_ask_user` tool through the per-attempt Worker Tool API and denies
+  conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API and denies
   every other tool name;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
   credentials from `DSH_HOME/.credentials.yaml`;
@@ -309,7 +379,7 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
 
 The default config includes `dsh` and `codex` runtime entries so built-in SDKs are
 selectable immediately; runtime credentials and endpoints are edited in the Settings page or
-`<app-data>/config.yaml`. Nodes and node cards select the agent runtime and model directly.
+`<app-data>/config.yaml`. Nodes and nodes select the agent runtime and model directly.
 `provider` and `model` are optional: omitted values use the SDK defaults. Minimal example:
 
 ```yaml
@@ -327,7 +397,7 @@ agentRuntimes:
       # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
 ```
 
-A node or node card configures the agent/model directly, for example:
+A node or node configures the agent/model directly, for example:
 
 ```yaml
 ai:
@@ -345,16 +415,16 @@ node <dsh-bin> --profile workflow-worker --patch <project>/progress/runtime/atte
 ```
 
 The launch patch points the DSH JSONL session root at
-`<project>/progress/runtime/dsh/sessions`. The attempt token and Worker Tool API location
+`<project>/progress/runtime/dsh/sessions`. The attempt token and Attempt Tool API location
 are passed only through the child environment; neither is written to project files or
 logs. On timeout/abort the SDK closes/reaps the runtime process (protocol shutdown, then
 stdin EOF, SIGTERM, and SIGKILL ladders) and the core has already revoked the token.
 The legacy `executable` option is still accepted when it points at the DSH Node CLI
 entry; `dshBin` is the direct, preferred option.
 
-When node/card `provider` / `model` are omitted, the DSH SDK applies its own default route
+When node `provider` / `model` are omitted, the DSH SDK applies its own default route
 (`deepseek-official` / `deepseek-v4-flash` in DSH 0.3.x). Explicit ids must come from the
-installed DSH DeepSeek adapter catalog; adjust the node or node card configuration if your
+installed DSH DeepSeek adapter catalog; adjust the node or node configuration if your
 deployment exposes a different model route.
 
 ## Codex SDK worker setup
@@ -376,7 +446,7 @@ agentRuntimes:
       sandboxMode: "workspace-write"
 ```
 
-A node or node card configures Codex directly:
+A node or node configures Codex directly:
 
 ```yaml
 ai:
@@ -393,7 +463,7 @@ Codex API key/base URL in `config.yaml`; stored secrets are never returned by th
 stored API key is shown as `********`: entering a new value replaces it, and clearing the
 field and saving removes the stored key. Environment variables and DSH credential files are
 not modified by that removal. Use
-`deploy/config.codex.example.yaml` as a starting point. Each node or node card selects its
+`deploy/config.codex.example.yaml` as a starting point. Each workflow node or reusable node selects its
 agent runtime directly, so one workflow can mix DSH-backed and Codex-backed nodes (for
 example a Codex node for implementation and a DSH node for specification drafts). Existing
 projects whose workflow copies still contain legacy profile ids continue to resolve through
@@ -403,12 +473,12 @@ projects whose workflow copies still contain legacy profile ids continue to reso
 
 ```text
 apps/
-  server/                  Fastify API, SSE, Worker Tool API, recovery, workspace watcher
+  server/                  Fastify API, SSE, Attempt Tool API, coordinator/worker roles
   web/                     React + Vite SPA (English-first)
 packages/
-  contracts/               Zod schemas and shared types (templates, node cards, state, events, API)
-  core/                    Node-card/template libraries and validation, state machine,
-                           ProjectActor, journal, projections, scheduler, Worker Tool API
+  contracts/               Zod schemas and shared types (workflows, nodes, state, events, API)
+  core/                    Node, workflow, and blueprint libraries and validation, state machine,
+                           ProjectActor, journal, projections, scheduler, worker manager, Attempt Tool API
                            tools, files
   agent-runtime/           AgentRuntime SPI, protocol version, registry
   agent-adapter-kit/       Shared adapter helpers: prompt sections, env allowlists, health cache
@@ -443,11 +513,11 @@ Core rules implemented:
 - AI retries are attempts inside a round (`retries + 1` attempts), not new rounds. Timeout,
   adapter failure, contract failure, and restart loss all follow the same retry policy.
 - Attempt outputs are written to a staging area, validated for the declared output
-  contract, and only then atomically committed to their declared workspace paths. Failed
-  attempts never leave partial artifacts.
+  contract, and only then atomically committed to their declared workspace paths. Remote
+  attempts also commit selected return paths. Failed attempts never leave partial artifacts.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
-  node/project/template revisions for optimistic concurrency.
+  node/project/workflow revisions for optimistic concurrency.
 - Every state change is journaled (`progress/runtime/journal/`), appended to
   `progress/events.jsonl` with a sequence number (deduplicated on replay), and written
   atomically. Startup replays unfinished journals, rebuilds inbox and record projections,
@@ -457,10 +527,14 @@ Core rules implemented:
 - File edits never pass/fail/reopen a node. Declared outputs of a node in `ai_drafting`
   are locked for in-app editing (409). Direct workspace edits remain possible and may be
   overwritten by a successful attempt. Records are read-only through the API.
-- Template library lives in the application-level data directory. Project creation copies
-  the workflow into `progress/workflow.yaml` and records its SHA-256; later template edits
-  do not affect existing projects. Tampering with the copied workflow makes the project
-  read-only (digest mismatch).
+- Workflow, node, and blueprint libraries live in the application-level data directory.
+  Project creation copies a compiled workflow into `progress/workflow.yaml` and records
+  its SHA-256; later workflow, blueprint, or node edits do not affect existing projects.
+  Tampering with the copied workflow makes the project read-only (digest mismatch).
+- Worker dispatch preserves the single project attempt rule. A node waits for its named
+  worker without starting an execution timeout; remote outputs return to the coordinator,
+  where required outputs pass the same output contract and selected return paths
+  join the same atomic commit path as local attempts.
 
 Project layout:
 
@@ -489,32 +563,42 @@ notification or @mention subsystem.
 
 Main endpoints (all JSON except SSE):
 
-- Node cards: `GET/POST /api/node-cards`, `GET/PUT /api/node-cards/:id`,
-  `DELETE /api/node-cards/:id`, `POST /api/node-cards/:id/duplicate`,
-  `POST /api/node-cards/validate`
-- Templates: `GET/POST /api/templates`, `GET/PUT /api/templates/:id`,
-  `DELETE /api/templates/:id`, `POST /api/templates/:id/duplicate`,
-  `POST /api/templates/validate`
+- Node library: `GET/POST /api/nodes`, `GET/PUT /api/nodes/:id`,
+  `DELETE /api/nodes/:id`, `POST /api/nodes/:id/duplicate`,
+  `POST /api/nodes/validate`
+- Workflows: `GET/POST /api/workflows`, `GET/PUT /api/workflows/:id`,
+  `DELETE /api/workflows/:id`, `POST /api/workflows/:id/duplicate`,
+  `POST /api/workflows/validate`
+- Blueprints: `GET/POST /api/blueprints`, `GET/PUT /api/blueprints/:id`,
+  `DELETE /api/blueprints/:id`, `POST /api/blueprints/:id/duplicate`,
+  `POST /api/blueprints/validate`, and
+  `POST /api/blueprints/:id/segments/:segmentKey/update`
+- Workers: `GET /api/workers` lists registered execution workers and the built-in local
+  worker.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
 - Projects: `GET/POST /api/projects`, `GET /api/projects/:id`,
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
-  `GET /api/projects/:id/stream`
-- Nodes: `GET /api/projects/:id/nodes/:nodeId`, plus `submit`, `approve`,
+  `GET /api/projects/:id/stream`. Project creation accepts either `workflowId` or
+  `blueprintId`.
+- Project nodes: `GET /api/projects/:id/nodes/:nodeId`, plus `submit`, `approve`,
   `request-changes`, `reject`, `retry`, `reopen-impact`, `reopen`, `rework-impact`,
-  `rework`, `stop-agent`, `comments`, and
+  `rework`, `stop-agent`, `cancel-waiting`, `comments`, and
   `POST /api/projects/:id/nodes/:nodeId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
 - Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox`
-- Internal Worker Tool API: `POST /internal/attempts/:attemptId/tool` with per-attempt
+- Internal Attempt Tool API: `POST /internal/attempts/:attemptId/tool` with per-attempt
   bearer token and `X-Agent-Protocol-Version`; only the owning active attempt can use it.
   It serves the workflow I/O tools and the blocking `askUser`/`workflow_ask_user` question tool.
+- Internal worker protocol: registration, heartbeat, long-poll job fetch, attempt status,
+  and completion under `/internal/workers/*`. Workers connect out to the coordinator.
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 
-State-changing node/project/template requests require `If-Match` with the current revision.
+State-changing node/project/workflow requests require `If-Match` with the current revision.
+Blueprints are edited as current definitions; projects always keep their own compiled copy.
 
 ## Testing and verification
 
@@ -528,19 +612,25 @@ Implemented test layers:
 - `packages/core/test/state-machine.test.ts` — 11 workflow state-machine tests: start,
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
   cascade, generic rework reset, max rounds, Retry override, not_run gating.
-- `packages/core/test/node-cards.test.ts` — 5 node card tests: validation (including the
-  question level and rework_carry), built-in cards, revisioned updates, and duplication.
+- `packages/core/test/nodes.test.ts` — node tests: validation (including the
+  question level and rework_carry), built-in nodes, revisioned updates, and duplication.
+- `packages/core/test/workflow-planning.test.ts` — worker placement precedence, return
+  return-path inheritance, and rejection of a missing downstream return selection.
+- `packages/core/test/config-migration.test.ts` — legacy library path-key and directory
+  migration to `workflows` and `nodes`.
 - `packages/agent-adapter-kit/test/kit.test.ts` — 3 shared adapter-kit tests for prompt
   sections (including rework documents), environment filtering, and health caching.
-- `apps/server/test/integration.test.ts` — 18 service/API integration tests with the fake
+- `apps/server/test/integration.test.ts` — service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
-  AI drafting edit lock, direct input upload, same-origin host-mapping access, template
-  validation/optimistic concurrency, node-card CRUD plus assembly into a workflow, agent
+  AI drafting edit lock, direct input upload, same-origin host-mapping access, workflow
+  validation/optimistic concurrency, node CRUD plus assembly into a workflow, agent
   questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop agent,
   retry context, service-restart recovery), generic rework carrying marked documents to
   any ancestor, agent settings redaction/update/hot-reload, plus the adapter catalog and
-  default SDK profile/runtime health.
+  default SDK profile/runtime health, blueprint assembly/update/validation, worker
+  registration/dispatch/return (including selected return-path commit), and waiting-worker
+  cancellation.
 - `packages/adapters/dsh/test/adapter.test.ts` — 6 DSH SDK adapter tests with a stub DSH
   Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
@@ -550,7 +640,7 @@ Implemented test layers:
   Codex CLI: health, thread execution in the isolated workspace, output commit, and
   no-op output handling, plus MCP configuration and a stdio `workflow_ask_user` protocol test.
 - `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 2 plugin tests for
-  conditional question-tool registration and Worker Tool API forwarding.
+  conditional question-tool registration and Attempt Tool API forwarding.
 
 Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 
@@ -562,9 +652,13 @@ Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
   through `workflow_write_artifact`; the node passed in round 1. DSH JSONL session files
   were written under `<project>/progress/runtime/dsh/sessions`, and no credential or
   profile files were placed in the project.
+- Started a real coordinator and a separate worker process. The node first parked in
+  `waiting_for_worker`; after registration it ran on the worker, answered a coordinator-side
+  agent question, returned the required output plus selected files, and committed them
+  through the normal project path.
 
 The Playwright specs in `e2e/` exercise the SPA end to end (project creation/start, file
-uploads, AI draft, Request changes, review records, reopen confirmation, inbox, template
+uploads, AI draft, Request changes, review records, reopen confirmation, inbox, workflow
 editor validation/save). A Chromium binary could not be downloaded in this environment, so
 those specs were not executed here; `pnpm exec playwright test --list` confirms the suite
 loads. To run them:
@@ -576,10 +670,12 @@ pnpm e2e
 
 ## Scope
 
-This is the v0.4 single-owner core: no login/accounts, no participants/roles/reviewers,
+This is the v0.6 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
-no Run layer, no Office/PDF generation, and no external notifications. Node card and
-workflow template libraries are local to the application data directory. It binds to
-`127.0.0.1` by default and must not be exposed to untrusted networks. The long-term
-multi-user direction remains future work; the project/node ids and the Agent Runtime SPI
-are kept ready for it.
+no Run layer, no Office/PDF generation, and no external notifications. Node and
+workflow libraries and blueprints are local to the application data directory. Worker
+execution is supported only on a trusted private network with no worker authentication;
+the coordinator's UI must not be exposed to untrusted networks. Blueprints have no history
+or nested blueprints: projects keep their copied workflow, and duplicating a blueprint is
+the way to preserve an old composition. The long-term multi-user direction remains future
+work; project/node ids and the Agent Runtime SPI are kept ready for it.

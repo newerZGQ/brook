@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { NodeCardTemplate } from '@brook/contracts';
+import type { WorkflowDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodeCards } from '../hooks';
+import { useWorkflows } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -12,76 +12,89 @@ import {
   Modal,
   PageHeader,
 } from '../components';
-import type { NodeCardSummary } from '../types';
+import type { WorkflowSummary } from '../types';
 
-function starterCard(id: string, name: string): NodeCardTemplate {
+function starterWorkflow(id: string, name: string): WorkflowDefinition {
   return {
-    schema: 'node-card/v1',
+    schema: 'workflow-definition/v1',
     id,
     name,
     revision: 1,
     description: '',
-    pass_method: 'owner_submit',
-    inputs: [],
-    outputs: [],
+    return_paths: [],
+    initial_inputs: [
+      {
+        type: 'file',
+        path: 'inputs/notes.md',
+        description: 'Starting document for every project created from this workflow.',
+        content: '# Notes\n\nReplace this starter document with the initial input for the workflow.\n',
+        encoding: 'utf8',
+      },
+    ],
+    defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
+    nodes: [
+      {
+        id: 'step-1',
+        title: 'Step 1',
+        pass_method: 'owner_submit',
+        inputs: [],
+        outputs: [],
+      },
+    ],
+    edges: [],
+    rework: {},
   };
 }
 
-const passMethodLabels: Record<string, string> = {
-  owner_submit: 'Owner submit',
-  ai_ready: 'Worker ready',
-  review: 'Review',
-};
-
-export function NodeCardsPage() {
-  const cards = useNodeCards();
+export function WorkflowsPage() {
+  const workflows = useWorkflows();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
-  const [showDuplicate, setShowDuplicate] = useState<NodeCardSummary | null>(null);
+  const [showDuplicate, setShowDuplicate] = useState<WorkflowSummary | null>(null);
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
-  const [showDelete, setShowDelete] = useState<NodeCardSummary | null>(null);
+  const [showDelete, setShowDelete] = useState<WorkflowSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
     mutationFn: () =>
-      api<NodeCardTemplate>('/api/node-cards', {
+      api<WorkflowDefinition>('/api/workflows', {
         method: 'POST',
-        body: { card: starterCard(newId.trim(), newName.trim()) },
+        body: { workflow: starterWorkflow(newId.trim(), newName.trim()) },
       }),
-    onSuccess: (card) => {
-      void queryClient.invalidateQueries({ queryKey: ['node-cards'] });
+    onSuccess: (workflow) => {
+      void queryClient.invalidateQueries({ queryKey: ['workflows'] });
       setShowCreate(false);
-      navigate(`/node-cards/${card.id}`);
+      navigate(`/workflows/${workflow.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const duplicate = useMutation({
     mutationFn: () =>
-      api<NodeCardTemplate>(`/api/node-cards/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
+      api<WorkflowDefinition>(`/api/workflows/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
         body: { newId: duplicateId.trim() },
       }),
-    onSuccess: (card) => {
-      void queryClient.invalidateQueries({ queryKey: ['node-cards'] });
+    onSuccess: (workflow) => {
+      void queryClient.invalidateQueries({ queryKey: ['workflows'] });
       setShowDuplicate(null);
-      navigate(`/node-cards/${card.id}`);
+      navigate(`/workflows/${workflow.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const remove = useMutation({
     mutationFn: () =>
-      api<{ ok: boolean }>(`/api/node-cards/${encodeURIComponent(showDelete?.id ?? '')}`, {
+      api<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(showDelete?.id ?? '')}`, {
         method: 'DELETE',
         body: {},
         ifMatch: showDelete?.revision,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['node-cards'] });
+      void queryClient.invalidateQueries({ queryKey: ['workflows'] });
       setShowDelete(null);
     },
     onError: (err) => setError(errorMessage(err)),
@@ -90,8 +103,8 @@ export function NodeCardsPage() {
   return (
     <div>
       <PageHeader
-        title="Node Card Library"
-        subtitle="Reusable node cards for workflow templates."
+        title="Workflow Library"
+        subtitle="Workflows for new projects; changes do not affect projects already created."
         actions={
           <button
             type="button"
@@ -103,56 +116,52 @@ export function NodeCardsPage() {
               setShowCreate(true);
             }}
           >
-            New node card
+            New workflow
           </button>
         }
       />
-      <ErrorBanner message={cards.error ? errorMessage(cards.error) : null} />
-      {cards.isLoading ? (
-        <Loading label="Loading node cards…" />
-      ) : (cards.data ?? []).length === 0 ? (
-        <EmptyState title="No node cards">
-          <p>Create a node card to reuse it while assembling workflow templates.</p>
+      <ErrorBanner message={workflows.error ? errorMessage(workflows.error) : null} />
+      {workflows.isLoading ? (
+        <Loading label="Loading workflows…" />
+      ) : (workflows.data ?? []).length === 0 ? (
+        <EmptyState title="No workflows">
+          <p>Create a workflow to define a fixed workflow before creating projects.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
-          {(cards.data ?? []).map((card) => (
-            <div className="card template-card" key={card.id}>
+          {(workflows.data ?? []).map((workflow) => (
+            <div className="card workflow-card" key={workflow.id}>
               <div className="project-card-head">
                 <div>
-                  <Link to={`/node-cards/${card.id}`} className="card-title">
-                    {card.name}
+                  <Link to={`/workflows/${workflow.id}`} className="card-title">
+                    {workflow.name}
                   </Link>
                   <div className="muted small">
-                    {passMethodLabels[card.pass_method] ?? card.pass_method}
-                    {card.hasAi
-                      ? ` · AI worker${card.ai?.model ? ` / ${card.ai.model}` : ''}`
-                      : card.script
-                        ? ' · Script worker'
-                        : ' · Manual'}
+                    {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'} ·{' '}
+                    {workflow.initialInputCount} initial input{workflow.initialInputCount === 1 ? '' : 's'}
                   </div>
                 </div>
-                {!card.validation.valid && <span className="pill bad">Invalid</span>}
+                {!workflow.validation.valid && <span className="pill bad">Invalid</span>}
               </div>
-              {card.description && <p className="muted small">{card.description}</p>}
-              {!card.validation.valid && (
+              {workflow.description && <p className="muted small">{workflow.description}</p>}
+              {!workflow.validation.valid && (
                 <div className="banner error">
-                  {card.validation.errors.slice(0, 3).map((issue) => (
+                  {workflow.validation.errors.slice(0, 3).map((issue) => (
                     <div key={issue.code + issue.message}>{issue.message}</div>
                   ))}
                 </div>
               )}
               <div className="button-row">
-                <Link className="button" to={`/node-cards/${card.id}`}>
-                  Edit card
+                <Link className="button" to={`/workflows/${workflow.id}`}>
+                  Edit workflow
                 </Link>
                 <button
                   type="button"
                   className="button ghost"
                   onClick={() => {
                     setError(null);
-                    setDuplicateId(`${card.id}-copy`);
-                    setShowDuplicate(card);
+                    setDuplicateId(`${workflow.id}-copy`);
+                    setShowDuplicate(workflow);
                   }}
                 >
                   Duplicate
@@ -162,7 +171,7 @@ export function NodeCardsPage() {
                   className="button danger"
                   onClick={() => {
                     setError(null);
-                    setShowDelete(card);
+                    setShowDelete(workflow);
                   }}
                 >
                   Delete
@@ -175,7 +184,7 @@ export function NodeCardsPage() {
 
       {showCreate && (
         <Modal
-          title="New node card"
+          title="New workflow"
           onClose={() => setShowCreate(false)}
           footer={
             <>
@@ -188,19 +197,19 @@ export function NodeCardsPage() {
                 disabled={!newId.trim() || !newName.trim() || create.isPending}
                 onClick={() => create.mutate()}
               >
-                {create.isPending ? 'Creating…' : 'Create node card'}
+                {create.isPending ? 'Creating…' : 'Create workflow'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Card id" hint="Lowercase letters, digits, and hyphens.">
-            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="ai-draft" autoFocus />
+          <Field label="Workflow id" hint="Lowercase letters, digits, and hyphens.">
+            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="my-workflow" autoFocus />
           </Field>
           <Field label="Name">
-            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" />
+            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
           </Field>
-          <p className="muted small">Starts as an owner-submit node.</p>
+          <p className="muted small">Starts with one owner-submit node and one initial input.</p>
         </Modal>
       )}
 
@@ -219,13 +228,13 @@ export function NodeCardsPage() {
                 disabled={!duplicateId.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
-                {duplicate.isPending ? 'Duplicating…' : 'Duplicate card'}
+                {duplicate.isPending ? 'Duplicating…' : 'Duplicate workflow'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="New card id">
+          <Field label="New workflow id">
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
           <p className="muted small">Creates an independent copy.</p>
@@ -247,13 +256,15 @@ export function NodeCardsPage() {
                 disabled={remove.isPending}
                 onClick={() => remove.mutate()}
               >
-                {remove.isPending ? 'Deleting…' : 'Delete card'}
+                {remove.isPending ? 'Deleting…' : 'Delete workflow'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <p>Nodes already instantiated from this card keep their configuration.</p>
+          <p>
+            Existing projects keep their workflow; new projects can no longer use this workflow.
+          </p>
           <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}

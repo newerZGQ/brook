@@ -5,6 +5,7 @@ import { buildApp } from './app.js';
 import { createService } from './bootstrap.js';
 import { SseHub } from './sse.js';
 import { WorkspaceWatcher } from './watcher.js';
+import { runWorker } from './worker.js';
 
 const log = (message: string, details?: Record<string, unknown>) => {
   if (details) console.log(`[brook] ${message}`, details);
@@ -12,6 +13,14 @@ const log = (message: string, details?: Record<string, unknown>) => {
 };
 
 async function main(): Promise<void> {
+  const role = process.env.BROOK_ROLE?.trim() || 'coordinator';
+  if (role === 'worker') {
+    await runWorker();
+    return;
+  }
+  if (role !== 'coordinator') {
+    throw new Error(`BROOK_ROLE must be "coordinator" or "worker", received "${role}"`);
+  }
   const appDataDir = path.resolve(process.env.BROOK_APP_DATA ?? path.resolve(process.cwd(), 'app-data'));
   const config = await loadAppConfig(appDataDir);
   const host = process.env.BROOK_HOST ?? config.server.host;

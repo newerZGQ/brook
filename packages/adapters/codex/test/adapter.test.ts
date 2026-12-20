@@ -178,7 +178,7 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask'))).toBe(false);
   });
 
-  it('configures the Brook MCP question tool only when the card allows questions', async () => {
+  it('configures the Brook MCP question tool only when the node allows questions', async () => {
     const { runtime, request, captureFile, attemptDir } = await setup();
     const askRequest: AttemptRequest = {
       ...request,

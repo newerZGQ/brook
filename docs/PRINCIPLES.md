@@ -10,8 +10,8 @@
 |---|---|
 | 状态 | 生效 |
 | 日期 | 2026-12-20 |
-| 适用范围 | Brook 核心服务、Web UI、Agent 适配器、模板与项目数据 |
-| 相关文档 | `README.md`、`docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`、`docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md` |
+| 适用范围 | Brook 核心服务、Web UI、Agent 适配器、工作流与项目数据 |
+| 相关文档 | `README.md`、`docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`、`docs/PRD-Multi-Machine-Collaboration-v0.6.md` |
 
 > **规则 01 一句话：项目里一切需要被保存、检查或交付的内容都是用户可读的文件；产品界面是文件的视图，而不是另一个真相源。**
 
@@ -28,11 +28,11 @@
 
 任何需要跨重启保留、需要被人查看、需要被 AI 读取或需要随项目交付的内容，都必须以一个可读文件的形式落在明确的目录中。长期状态不能只存在于进程内存、数据库、远端服务或某个不可见的缓存里。
 
-- 文件是**事实来源**。节点状态、评审决定、问题与回答、事件、产物、模板都以文件为准。
+- 文件是**事实来源**。节点状态、评审决定、问题与回答、事件、产物、工作流都以文件为准。
 - UI、API、Inbox、评审记录是文件的**投影（projection）**，不是独立的数据副本；投影损坏时可以从源文件重建。
 - 文件使用可直接阅读和文本处理的格式：Markdown、YAML、JSON、JSONL、纯文本。
 - 项目是自包含的：复制项目的 `workspace/` 与 `progress/`，就复制了这个项目的全部工作内容与运行状态。
-- 项目内不需要数据库服务器；模板库、项目注册表和配置同样是应用级目录中的文件。
+- 项目内不需要数据库服务器；工作流库、项目注册表和配置同样是应用级目录中的文件。
 
 ### 1.2 判断标准
 
@@ -79,7 +79,7 @@
 | `workspace/` 用户文件与产物 | Files 页面、下载、直接打开 | Files 页面、直接编辑、AI 输出提交 | 当前内容即产物；无版本历史 |
 | `workspace/records/` 评审/批准记录 | Files 页面、直接打开 | 只读，由系统下次决定覆盖 | 派生的人读记录 |
 | 项目/节点状态 | 项目页、节点页、API、磁盘上的 YAML | Service 独占写入 | 状态变化以事件佐证 |
-| 流程与模板定义 | Template Library、项目页、磁盘 | 模板库页面；项目内副本只读 | 项目创建时复制，校验摘要 |
+| 流程与工作流定义 | Workflow Library、项目页、磁盘 | 工作流库页面；项目内副本只读 | 项目创建时复制，校验摘要 |
 | 评论、变更请求、AI 问题 | 节点页、Inbox、API、磁盘上的 JSON | 通过对应动作 | 不隐式推进流程 |
 | 动作审计 | 项目页最近事件、`GET /api/projects/:id/events`、`events.jsonl` | 只追加，不修改/删除 | 事件不存产物正文 |
 | AI 会话记录 | 项目内 `progress/runtime/<runtime-id>/`、DSH 的 `progress/runtime/dsh/sessions/` | 由适配器写入 | 随项目保存，便于检查 |
@@ -104,8 +104,9 @@
 ```text
 <app-data>/
   config.yaml              # 服务配置、runtime 绑定、非敏感环境变量
-  templates/<id>.yaml      # 应用级模板库
-  node-cards/<id>.yaml     # 应用级节点卡库
+  workflows/<id>.yaml      # 应用级工作流库
+  nodes/<id>.yaml          # 应用级节点库
+  blueprints/<id>.yaml     # 应用级蓝图库
   projects.json            # 项目注册表：id、name、path、来源、时间
   projects/<project-id>/   # 各项目
   locks/service.lock       # 单实例锁
@@ -137,9 +138,9 @@
 要点：
 
 - `workspace/` 与 `progress/` 的分界是“用户内容”与“系统运行状态”。
-- 只有 `workspace/records/` 是系统保留路径；模板输入/输出可以使用任意工作区相对路径。
-- 项目创建时把模板流程复制到 `progress/workflow.yaml` 并记录摘要，后续模板编辑不影响已有项目；外部改动流程副本会被检测为配置损坏。
-- 模板库和节点卡是应用级文件，项目只保留复制后的定义。
+- 只有 `workspace/records/` 是系统保留路径；工作流输入/输出可以使用任意工作区相对路径。
+- 项目创建时把工作流流程复制到 `progress/workflow.yaml` 并记录摘要，后续工作流编辑不影响已有项目；外部改动流程副本会被检测为配置损坏。
+- 工作流库、节点库和蓝图库是应用级文件，项目只保留复制后的定义。
 
 ---
 

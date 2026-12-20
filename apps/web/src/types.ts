@@ -1,22 +1,25 @@
 import type {
   AgentQuestion,
   AskUserLevel,
+  Blueprint,
+  BlueprintSummary,
   ChangeRequest,
   Comment,
   InboxItem,
   NodeState,
   Owner,
   ProjectMeta,
-  NodeCardSummary,
+  NodeSummary,
   ProjectStatus,
-  TemplateValidationResult,
+  ValidationResult,
+  ProjectWorkflow,
   WorkflowDefinition,
-  WorkflowTemplate,
+  WorkerInfo,
 } from '@brook/contracts';
 
 export interface ProjectResponse {
   project: ProjectMeta;
-  workflow: WorkflowDefinition;
+  workflow: ProjectWorkflow;
   nodes: Record<string, NodeState>;
   comments: Record<string, Comment[]>;
   changeRequests: ChangeRequest[];
@@ -40,7 +43,7 @@ export interface ProjectSummary {
   path: string;
   owner: Owner;
   status: ProjectStatus;
-  template: ProjectMeta['template'];
+  source: ProjectMeta['source'];
   createdAt: string;
   startedAt: string | null;
   revision: number;
@@ -79,7 +82,7 @@ export interface AttemptSummary {
 export interface NodeDetail {
   projectId: string;
   nodeId: string;
-  definition: WorkflowDefinition['nodes'][number];
+  definition: ProjectWorkflow['nodes'][number];
   state: NodeState;
   inputs: IoAvailability[];
   outputs: IoAvailability[];
@@ -108,15 +111,17 @@ export interface NodeDetail {
   outputsLocked: boolean;
 }
 
-export interface TemplateSummary {
+export interface WorkflowSummary {
   id: string;
   name: string;
   revision: number;
   description?: string;
   nodeCount: number;
   initialInputCount: number;
-  validation: TemplateValidationResult;
+  validation: ValidationResult;
 }
+
+export type { Blueprint, BlueprintSummary };
 
 export interface RuntimeInfo {
   id: string;
@@ -158,8 +163,9 @@ export interface SystemInfo {
   version: string;
   appDataDir: string;
   configFile: string;
-  templatesDir: string;
-  nodeCardsDir: string;
+  workflowsDir: string;
+  nodesDir: string;
+  blueprintsDir: string;
   projectsDir: string;
   aiConcurrency: number;
   server: { host: string; port: number };
@@ -174,5 +180,4 @@ export interface FileReadResult {
   mtime?: string;
 }
 
-export type TemplateDraft = WorkflowTemplate;
-export type { NodeCardSummary };
+export type { NodeSummary, WorkerInfo };

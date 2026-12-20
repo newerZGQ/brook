@@ -8,7 +8,7 @@ import {
   type AskUserLevel,
   type NodeState,
   type ProjectStatus,
-  type WorkflowDefinition,
+  type ProjectWorkflow,
 } from '@brook/contracts';
 
 const askUserLevels: AskUserLevel[] = ['off', 'low', 'medium', 'high'];
@@ -207,12 +207,12 @@ export function Modal({
   );
 }
 
-export function PassMethodLabel({ method }: { method: WorkflowDefinition['nodes'][number]['pass_method'] }) {
+export function PassMethodLabel({ method }: { method: ProjectWorkflow['nodes'][number]['pass_method'] }) {
   switch (method) {
     case 'owner_submit':
       return <>Owner submit</>;
     case 'ai_ready':
-      return <>Worker ready</>;
+      return <>Automation ready</>;
     case 'review':
       return <>Review</>;
   }

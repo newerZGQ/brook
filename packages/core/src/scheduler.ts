@@ -8,6 +8,7 @@ import {
 } from '@brook/agent-runtime';
 import type { ProjectActor } from './project-actor.js';
 import { sleep } from './fs.js';
+import type { WorkerManager, WorkerReservation } from './worker-manager.js';
 
 export interface AttemptJob {
   attemptId: string;
@@ -18,6 +19,8 @@ export interface AttemptJob {
   request: AttemptRequest;
   tools: WorkerToolset;
   runtimeDir: string;
+  worker: string;
+  returnPaths: string[];
 }
 
 export interface AttemptEnqueuer {
@@ -31,6 +34,7 @@ export interface SchedulerOptions {
   concurrency: number;
   getActor(projectId: string): ProjectActor | undefined;
   runtimes: AgentRuntimeRegistry;
+  workers?: WorkerManager;
   toolApiBase: string;
   graceMs?: number;
   log?: (message: string, details?: Record<string, unknown>) => void;
@@ -68,6 +72,10 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
   resume(): void {
     this.paused = false;
+    this.pump();
+  }
+
+  wake(): void {
     this.pump();
   }
 
@@ -126,8 +134,23 @@ export class AttemptScheduler implements AttemptEnqueuer {
   private async startJob(item: QueueItem): Promise<void> {
     const actor = this.options.getActor(item.projectId);
     if (!actor) return;
-    const job = await actor.prepareAttempt(item.nodeId, item.round);
-    if (!job) return;
+    const target = actor.workerTarget(item.nodeId);
+    let reservation: WorkerReservation | undefined;
+    if (target !== 'local' && this.options.workers) {
+      reservation = this.options.workers.reserve(target) ?? undefined;
+      if (!reservation) {
+        await actor.parkForWorker(item.nodeId, item.round);
+        return;
+      }
+    }
+    try {
+      const job = await actor.prepareAttempt(item.nodeId, item.round);
+      if (!job) return;
+
+      if (job.worker !== 'local') {
+        await this.startRemoteJob(job, actor, reservation);
+        return;
+      }
 
     const runtime = this.options.runtimes.get(job.request.profile.runtimeId);
     if (!runtime) {
@@ -270,7 +293,123 @@ export class AttemptScheduler implements AttemptEnqueuer {
         : { status: 'failed', code: 'service_stopping', message: 'service stopping' };
     }
 
-    await actor.finishAttempt(job.attemptId, result);
+      await actor.finishAttempt(job.attemptId, result);
+    } finally {
+      reservation?.release();
+    }
+  }
+
+  private async startRemoteJob(
+    job: AttemptJob,
+    actor: ProjectActor,
+    reservation?: WorkerReservation,
+  ): Promise<void> {
+    const workers = this.options.workers;
+    if (!workers) {
+      await actor.finishAttempt(job.attemptId, {
+        status: 'failed',
+        code: 'worker_unavailable',
+        message: 'worker dispatch is not configured',
+      });
+      return;
+    }
+    if (!workers.canRun(job.worker, job.request.profile.runtimeId)) {
+      await actor.finishAttempt(job.attemptId, {
+        status: 'failed',
+        code: 'agent_unavailable',
+        message: `worker ${job.worker} cannot run ${job.request.profile.runtimeId}`,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    this.controllers.set(job.attemptId, controller);
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    let timeoutRemainingMs = job.request.timeoutMs;
+    let timeoutStartedAt: number | null = null;
+    let timeoutPaused = false;
+    let timeoutSettled = false;
+    let resolveTimeout: (result: AttemptResult) => void = () => undefined;
+    const armTimeout = () => {
+      if (timeoutSettled || timeoutPaused) return;
+      timeoutStartedAt = Date.now();
+      timeoutHandle = setTimeout(() => {
+        if (timeoutSettled) return;
+        timeoutHandle = undefined;
+        timeoutStartedAt = null;
+        timeoutRemainingMs = 0;
+        timedOut = true;
+        controller.abort();
+        resolveTimeout({
+          status: 'failed',
+          code: 'timeout',
+          message: `attempt timed out after ${job.request.timeoutMs}ms`,
+        });
+      }, Math.max(0, timeoutRemainingMs));
+    };
+    const pauseTimeout = () => {
+      if (timeoutSettled || timeoutPaused) return;
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = undefined;
+      }
+      if (timeoutStartedAt !== null) {
+        timeoutRemainingMs = Math.max(0, timeoutRemainingMs - (Date.now() - timeoutStartedAt));
+        timeoutStartedAt = null;
+      }
+      timeoutPaused = true;
+    };
+    const resumeTimeout = () => {
+      if (timeoutSettled || !timeoutPaused) return;
+      timeoutPaused = false;
+      armTimeout();
+    };
+    this.timeoutControls.set(job.attemptId, { pause: pauseTimeout, resume: resumeTimeout });
+    const timeoutPromise = new Promise<AttemptResult>((resolve) => {
+      resolveTimeout = resolve;
+    });
+    const stopPromise = new Promise<AttemptResult>((resolve) => {
+      this.stopResolvers.set(job.attemptId, resolve);
+    });
+    const runtimePromise: Promise<AttemptResult> = workers
+      .dispatch({
+        worker: job.worker,
+        attemptId: job.attemptId,
+        token: job.token,
+        request: job.request,
+        returnPaths: job.returnPaths,
+        onAccepted: () => armTimeout(),
+        signal: controller.signal,
+        reservation,
+      })
+      .catch(
+        (err): AttemptResult => ({
+          status: 'failed',
+          code: 'worker_dispatch_failed',
+          message: String((err as Error)?.message ?? err),
+        }),
+      );
+
+    const result = await Promise.race([runtimePromise, timeoutPromise, stopPromise]);
+    timeoutSettled = true;
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    this.timeoutControls.delete(job.attemptId);
+    this.stopResolvers.delete(job.attemptId);
+    this.controllers.delete(job.attemptId);
+    // The remote attempt may still be running on the worker. finishAttempt
+    // revokes its token and the worker will observe the cancellation through
+    // its status poll. The worker manager owns any late completion payload.
+    await actor.finishAttempt(
+      job.attemptId,
+      timedOut
+        ? {
+            status: 'failed',
+            code: 'timeout',
+            message: `attempt timed out after ${job.request.timeoutMs}ms`,
+          }
+        : result,
+    );
   }
 
   async stop(): Promise<void> {

@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { NodeDefinition } from '@brook/contracts';
+import type { WorkflowNode } from '@brook/contracts';
 import type { AttemptMaterials } from '@brook/agent-runtime';
 import { atomicWrite, ensureDir, toJson } from './fs.js';
 
@@ -41,7 +41,7 @@ function resolveWorkspacePath(workspaceDir: string, rel: string): string {
 export interface CreateMaterialsOptions {
   attemptDir: string;
   workspaceDir: string;
-  nodeDef: NodeDefinition;
+  nodeDef: WorkflowNode;
 }
 
 export async function createAttemptMaterials(

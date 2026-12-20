@@ -3,29 +3,29 @@ import { Link, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   IoSpec,
-  NodeCardTemplate,
-  TemplateValidationIssue,
-  TemplateValidationResult,
+  NodeDefinition,
+  ValidationIssue,
+  ValidationResult,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodeCard, useRuntimes } from '../hooks';
+import { useNode, useRuntimes } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
 import { WorkerEditor } from '../worker-editor';
 
-const passMethods: Array<{ value: NodeCardTemplate['pass_method']; label: string }> = [
+const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
-  { value: 'ai_ready', label: 'Worker ready' },
+  { value: 'ai_ready', label: 'Automation ready' },
   { value: 'review', label: 'Review' },
 ];
 
-export function NodeCardEditorPage() {
-  const { cardId = '' } = useParams();
-  const cardQuery = useNodeCard(cardId);
+export function NodeEditorPage() {
+  const { nodeId = '' } = useParams();
+  const nodeQuery = useNode(nodeId);
   const runtimes = useRuntimes();
   const queryClient = useQueryClient();
 
-  const [draft, setDraft] = useState<NodeCardTemplate | null>(null);
-  const [issues, setIssues] = useState<TemplateValidationIssue[]>([]);
+  const [draft, setDraft] = useState<NodeDefinition | null>(null);
+  const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -33,7 +33,7 @@ export function NodeCardEditorPage() {
   const loadedRevisionRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const data = cardQuery.data;
+    const data = nodeQuery.data;
     if (!data) return;
     if (loadedRevisionRef.current === data.revision && draft) return;
     loadedRevisionRef.current = data.revision;
@@ -42,7 +42,7 @@ export function NodeCardEditorPage() {
     setFeedback(null);
     setFormError(null);
     setDirty(false);
-  }, [cardQuery.data, draft]);
+  }, [nodeQuery.data, draft]);
 
   const runtimeList = runtimes.data ?? [];
 
@@ -52,7 +52,7 @@ export function NodeCardEditorPage() {
     setFormError(null);
   };
 
-  const updateDraft = (updater: (prev: NodeCardTemplate) => NodeCardTemplate) => {
+  const updateDraft = (updater: (prev: NodeDefinition) => NodeDefinition) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
   };
@@ -72,43 +72,43 @@ export function NodeCardEditorPage() {
     setFormError(null);
     setFeedback(null);
     try {
-      const validation = await api<TemplateValidationResult>('/api/node-cards/validate', {
+      const validation = await api<ValidationResult>('/api/nodes/validate', {
         method: 'POST',
-        body: { card: draft },
+        body: { node: draft },
       });
       setIssues([...validation.errors, ...validation.warnings]);
       if (!validation.valid) {
-        setFeedback('Validation failed — node card was not saved.');
+        setFeedback('Validation failed — node was not saved.');
         return;
       }
-      const saved = await api<NodeCardTemplate>(`/api/node-cards/${encodeURIComponent(cardId)}`, {
+      const saved = await api<NodeDefinition>(`/api/nodes/${encodeURIComponent(nodeId)}`, {
         method: 'PUT',
         body: draft,
-        ifMatch: cardQuery.data?.revision ?? draft.revision,
+        ifMatch: nodeQuery.data?.revision ?? draft.revision,
       });
       setDirty(false);
-      setFeedback('Node card saved.');
+      setFeedback('Node saved.');
       loadedRevisionRef.current = saved.revision;
       setDraft((prev) => (prev ? { ...prev, revision: saved.revision } : prev));
-      queryClient.setQueryData(['node-card', cardId], saved);
-      await queryClient.invalidateQueries({ queryKey: ['node-cards'] });
+      queryClient.setQueryData(['library-node', nodeId], saved);
+      await queryClient.invalidateQueries({ queryKey: ['nodes'] });
     } catch (err) {
       setFormError(errorMessage(err));
       loadedRevisionRef.current = null;
-      await queryClient.invalidateQueries({ queryKey: ['node-card', cardId] });
+      await queryClient.invalidateQueries({ queryKey: ['library-node', nodeId] });
     } finally {
       setSaving(false);
     }
   };
 
-  if (cardQuery.isLoading) return <Loading label="Loading node card…" />;
-  if (cardQuery.error) return <ErrorBanner message={errorMessage(cardQuery.error)} />;
+  if (nodeQuery.isLoading) return <Loading label="Loading node…" />;
+  if (nodeQuery.error) return <ErrorBanner message={errorMessage(nodeQuery.error)} />;
   if (!draft) return null;
 
   return (
     <div>
       <PageHeader
-        breadcrumb={<Link to="/node-cards">← Node Card Library</Link>}
+        breadcrumb={<Link to="/nodes">← Node Library</Link>}
         title={
           <span className="title-with-badge">
             {draft.name}
@@ -122,7 +122,7 @@ export function NodeCardEditorPage() {
             disabled={saving || !dirty}
             onClick={() => void save()}
           >
-            {saving ? 'Saving…' : 'Save node card'}
+            {saving ? 'Saving…' : 'Save node'}
           </button>
         }
       />
@@ -131,12 +131,12 @@ export function NodeCardEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        Worker settings copy into new nodes; each node can override them.
+        Automation settings copy into new nodes; each node can override them.
       </InfoBanner>
 
       <div className="card">
         <div className="card-head">
-          <h2>Card definition</h2>
+          <h2>Node definition</h2>
         </div>
         <Field label="Name">
           <input
@@ -152,11 +152,11 @@ export function NodeCardEditorPage() {
           />
         </Field>
         <div className="defaults-grid">
-          <Field label="Pass method" hint="How a node using this card becomes passed.">
+          <Field label="Pass method" hint="How a node using this node becomes passed.">
             <select
               value={draft.pass_method}
               onChange={(event) =>
-                updateDraft((prev) => ({ ...prev, pass_method: event.target.value as NodeCardTemplate['pass_method'] }))
+                updateDraft((prev) => ({ ...prev, pass_method: event.target.value as NodeDefinition['pass_method'] }))
               }
             >
               {passMethods.map((method) => (

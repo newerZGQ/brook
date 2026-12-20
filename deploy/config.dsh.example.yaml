@@ -53,6 +53,7 @@ agentProfiles:
 ai:
   concurrency: 1
 paths:
-  templates: templates
-  nodeCards: node-cards
+  workflows: workflows
+  nodes: nodes
+  blueprints: blueprints
   projects: projects

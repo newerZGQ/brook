@@ -17,7 +17,7 @@ import {
   commentSchema,
   nodeStateSchema,
   projectSchema,
-  workflowSchema,
+  projectWorkflowSchema,
   type AgentQuestion,
   type AgentQuestionCloseReason,
   type AiSpec,
@@ -27,7 +27,7 @@ import {
   type EventActor,
   type EventType,
   type InboxFile,
-  type NodeDefinition,
+  type WorkflowNode,
   type NodeState,
   type ProjectEvent,
   type ProjectMeta,
@@ -39,7 +39,7 @@ import {
   type ReworkImpact,
   type ReworkNodePlan,
   type SseEvent,
-  type WorkflowDefinition,
+  type ProjectWorkflow,
 } from '@brook/contracts';
 import type {
   AttemptRequest,
@@ -67,7 +67,11 @@ import {
   toJson,
   toYaml,
 } from './fs.js';
-import { analyzeGraph, type WorkflowGraphInfo } from './template.js';
+import {
+  analyzeGraph,
+  isReturnPathSelected,
+  type WorkflowGraphInfo,
+} from './workflow.js';
 import {
   activateNode,
   allPredsPassed,
@@ -99,8 +103,8 @@ import { QuestionBroker } from './question-broker.js';
 import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import {
   automatedWorker,
-  renderEnvironmentTemplate,
-  renderInitialInputTemplate,
+  renderEnvironmentValues,
+  renderInitialInputValues,
   workerRetries,
   workerTimeoutSeconds,
 } from './worker.js';
@@ -109,9 +113,11 @@ export interface ProjectActorOptions {
   dir: string;
   scheduler: AttemptEnqueuer;
   attempts: AttemptRegistry;
-  resolveAgent: (ai: AiSpec) => ResolvedAgentProfile;
+  resolveAgent: (ai: AiSpec, targetWorker?: string) => ResolvedAgentProfile;
   /** Owner-configured environment for script workers and AI prompts. */
   resolveEnvironment?: () => Record<string, string>;
+  /** Runtime check used to park automated nodes whose target worker is absent. */
+  workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
   workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
   now?: () => string;
@@ -120,7 +126,7 @@ export interface ProjectActorOptions {
 
 export interface ProjectSnapshot {
   project: ProjectMeta;
-  workflow: WorkflowDefinition;
+  workflow: ProjectWorkflow;
   nodes: Record<string, NodeState>;
   comments: Record<string, Comment[]>;
   changeRequests: ChangeRequest[];
@@ -132,7 +138,7 @@ export interface ProjectSnapshot {
 
 interface LoadedProject {
   meta: ProjectMeta;
-  workflow: WorkflowDefinition;
+  workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
   nodes: Map<string, NodeState>;
   comments: Map<string, Comment[]>;
@@ -344,6 +350,76 @@ export class ProjectActor {
     }
   }
 
+  /** Re-check nodes parked because no worker was available. */
+  async wakeWaitingForWorkers(): Promise<void> {
+    await this.runCommand(
+      (c) => {
+        for (const node of c.draft.nodes.values()) {
+          if (
+            node.status !== 'running' ||
+            node.phase !== 'waiting_for_worker' ||
+            node.waiting_reason !== 'worker_unavailable'
+          ) {
+            continue;
+          }
+          const def = nodeDef(c.engine, node.node_id);
+          const target = def.worker ?? 'local';
+          if (
+            target === 'local' ||
+            !this.options.workerAvailable ||
+            this.options.workerAvailable(target)
+          ) {
+            setNodePhase(c.engine, node, 'ai_drafting', null);
+          }
+        }
+      },
+      { actor: { kind: 'system', id: 'scheduler' } },
+    );
+  }
+
+  /** The execution worker configured for a workflow node. */
+  workerTarget(nodeId: string): string {
+    const state = this.requireLoaded();
+    const def = state.workflow.nodes.find((node) => node.id === nodeId);
+    return def?.worker ?? 'local';
+  }
+
+  /** Park a queued node when its target worker is no longer able to run it. */
+  async parkForWorker(nodeId: string, round: number): Promise<void> {
+    await this.runCommand(
+      (c) => {
+        const node = c.draft.nodes.get(nodeId);
+        if (
+          !node ||
+          node.status !== 'running' ||
+          node.phase !== 'ai_drafting' ||
+          node.round !== round ||
+          node.ai.active_attempt_id
+        ) {
+          return;
+        }
+        setNodePhase(c.engine, node, 'waiting_for_worker', 'worker_unavailable');
+      },
+      { actor: { kind: 'system', id: 'scheduler' } },
+    );
+  }
+
+  async cancelWaitingForWorker(nodeId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand(
+      (c) => {
+        const node = this.requireNode(c, nodeId);
+        this.assertNodeRevision(node, expectedRevision);
+        if (node.status !== 'running' || node.phase !== 'waiting_for_worker') {
+          throw stateConflict('only a node waiting for a worker can be cancelled', {
+            phase: node.phase,
+          });
+        }
+        failNode(c.engine, node, 'dispatch_cancelled');
+      },
+      { actor: { kind: 'owner', id: this.requireLoaded().meta.owner.id } },
+    );
+  }
+
   private async readLastSeq(): Promise<number> {
     let raw: string;
     try {
@@ -366,11 +442,63 @@ export class ProjectActor {
 
   private async load(): Promise<void> {
     const metaRaw = await fs.readFile(path.join(this.progressDir, 'project.yaml'), 'utf8');
-    const meta = projectSchema.parse(YAML.parse(metaRaw));
-    const workflowRaw = await fs.readFile(path.join(this.progressDir, 'workflow.yaml'), 'utf8');
-    let workflow: WorkflowDefinition;
+    const metaData = (YAML.parse(metaRaw) ?? {}) as Record<string, unknown>;
+    let migrated = false;
+    if (metaData.source === undefined) {
+      const legacySource =
+        metaData.source_workflow !== undefined ? metaData.source_workflow : metaData.template;
+      if (legacySource && typeof legacySource === 'object' && !Array.isArray(legacySource)) {
+        const workflow = legacySource as Record<string, unknown>;
+        metaData.source = {
+          segments: [
+            {
+              key: 'main',
+              name: typeof workflow.name === 'string' ? workflow.name : 'Workflow',
+              workflow: legacySource,
+            },
+          ],
+        };
+      }
+    }
+    if (metaData.source_workflow !== undefined || metaData.template !== undefined) {
+      delete metaData.source_workflow;
+      delete metaData.template;
+      migrated = true;
+    }
+
+    let workflowRaw = await fs.readFile(path.join(this.progressDir, 'workflow.yaml'), 'utf8');
+    const workflowData = (YAML.parse(workflowRaw) ?? {}) as Record<string, unknown>;
+    let workflowMigrated = false;
+    if (workflowData.source_template !== undefined || workflowData.source_workflow !== undefined) {
+      delete workflowData.source_template;
+      delete workflowData.source_workflow;
+      workflowMigrated = true;
+    }
+    if (Array.isArray(workflowData.nodes)) {
+      for (const item of workflowData.nodes) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const node = item as Record<string, unknown>;
+        if (node.card !== undefined && node.node_ref === undefined) {
+          node.node_ref = node.card;
+          delete node.card;
+          workflowMigrated = true;
+        }
+      }
+    }
+    if (workflowMigrated) {
+      workflowRaw = toYaml(workflowData);
+    }
+
+    if (migrated || workflowMigrated) {
+      metaData.workflow_sha256 = sha256(workflowRaw);
+      await atomicWrite(path.join(this.progressDir, 'workflow.yaml'), workflowRaw);
+      await atomicWrite(path.join(this.progressDir, 'project.yaml'), toYaml(metaData));
+    }
+
+    const meta = projectSchema.parse(metaData);
+    let workflow: ProjectWorkflow;
     try {
-      workflow = workflowSchema.parse(YAML.parse(workflowRaw));
+      workflow = projectWorkflowSchema.parse(YAML.parse(workflowRaw));
     } catch (err) {
       throw new AppError(
         'internal_error',
@@ -579,6 +707,7 @@ export class ProjectActor {
       nodes: draftNodes,
       probe,
       now: () => now,
+      workerAvailable: this.options.workerAvailable,
       emit,
     };
   }
@@ -765,7 +894,7 @@ export class ProjectActor {
     };
     sse({ type: 'project.changed', projectId });
     for (const nodeId of info.changedNodeIds) {
-      sse({ type: 'node.changed', projectId, nodeId });
+      sse({ type: 'project.node.changed', projectId, nodeId });
     }
     if (
       info.workspaceChanged ||
@@ -910,6 +1039,7 @@ export class ProjectActor {
       if (
         node.phase === 'ai_drafting' ||
         node.phase === 'awaiting_answer' ||
+        node.phase === 'waiting_for_worker' ||
         node.phase === 'waiting_for_human'
       ) {
         throw stateConflict('Submit is not available while AI is running or inputs are missing', {
@@ -1359,7 +1489,7 @@ export class ProjectActor {
 
   private async readReworkDocuments(
     node: NodeState,
-    def: NodeDefinition,
+    def: WorkflowNode,
   ): Promise<{ documents: ReworkDocument[]; previews: ReworkDocumentPreview[] }> {
     const documents: ReworkDocument[] = [];
     const previews: ReworkDocumentPreview[] = [];
@@ -1431,7 +1561,7 @@ export class ProjectActor {
   private applyDecision(
     c: CommandContext,
     node: NodeState,
-    def: NodeDefinition,
+    def: WorkflowNode,
     decision: 'approve' | 'request_changes' | 'reject',
     comment?: string,
     changeRequestId?: string,
@@ -1452,7 +1582,7 @@ export class ProjectActor {
     c.records.set(node.node_id, buildRecord(c.draft.meta, def, node));
   }
 
-  private collectReferences(def: NodeDefinition): ContentDigest[] {
+  private collectReferences(def: WorkflowNode): ContentDigest[] {
     const out: ContentDigest[] = [];
     const seen = new Set<string>();
     const addFile = (rel: string) => {
@@ -1849,7 +1979,7 @@ export class ProjectActor {
   private async buildTask(
     c: CommandContext,
     node: NodeState,
-    def: NodeDefinition,
+    def: WorkflowNode,
     attemptNumber: number,
   ): Promise<TaskPackage> {
     const ai = def.ai;
@@ -1902,8 +2032,8 @@ export class ProjectActor {
       attempt: attemptNumber,
       passMethod: def.pass_method,
       prompt: ai
-        ? renderInitialInputTemplate(
-            renderEnvironmentTemplate(ai.prompt, this.environment()),
+        ? renderInitialInputValues(
+            renderEnvironmentValues(ai.prompt, this.environment()),
             variables,
           )
         : '',
@@ -1951,7 +2081,9 @@ export class ProjectActor {
           failNode(c.engine, node, 'ai_retries_exhausted');
           return null;
         }
-        const attemptNumber = node.ai.attempt + 1;
+      const attemptNumber = node.ai.attempt + 1;
+        const targetWorker = def.worker ?? 'local';
+        const returnPaths = (def.return_paths ?? []).map((item) => item.path);
 
         let profile: ResolvedAgentProfile;
         if (def.script) {
@@ -1966,7 +2098,7 @@ export class ProjectActor {
           };
         } else {
           try {
-            profile = this.options.resolveAgent(def.ai!);
+            profile = this.options.resolveAgent(def.ai!, targetWorker);
           } catch (err) {
             node.ai.attempt = attemptNumber;
             c.emit(
@@ -2089,6 +2221,8 @@ export class ProjectActor {
           request,
           tools,
           runtimeDir,
+          worker: targetWorker,
+          returnPaths,
         };
         return job;
       },
@@ -2098,40 +2232,69 @@ export class ProjectActor {
 
   private async checkAndCommitOutputs(
     node: NodeState,
-    def: NodeDefinition,
+    def: WorkflowNode,
     attemptId: string,
   ): Promise<
     | { ok: true; committed: ContentDigest[] }
-    | { ok: false; reason: string }
+    | { ok: false; code: 'output_contract_failed' | 'return_path_missing'; reason: string }
   > {
     const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
     const stagingDir = path.join(attemptDir, 'staging');
     const stagingRoot = path.resolve(stagingDir);
     const pending: Array<{ path: string; buffer: Buffer; sha256: string; bytes: number }> = [];
+    const isRemote = (def.worker ?? 'local') !== 'local';
+    const returnPaths = def.return_paths ?? [];
     for (const output of def.outputs) {
+      if (
+        isRemote &&
+        !output.required &&
+        !isReturnPathSelected(returnPaths, output.path)
+      ) {
+        continue;
+      }
       const abs = path.resolve(stagingRoot, output.path);
       if (!abs.startsWith(stagingRoot + path.sep)) {
-        return { ok: false, reason: `output path escapes staging: ${output.path}` };
+        return {
+          ok: false,
+          code: 'output_contract_failed',
+          reason: `output path escapes staging: ${output.path}`,
+        };
       }
       const st = await fs.lstat(abs).catch(() => null);
       if (!st) {
         if (output.required) {
-          return { ok: false, reason: `required output was not written: ${output.path}` };
+          return {
+            ok: false,
+            code: 'output_contract_failed',
+            reason: `required output was not written: ${output.path}`,
+          };
         }
         continue;
       }
       if (st.isSymbolicLink() || !st.isFile()) {
-        return { ok: false, reason: `output is not a regular file: ${output.path}` };
+        return {
+          ok: false,
+          code: 'output_contract_failed',
+          reason: `output is not a regular file: ${output.path}`,
+        };
       }
       const buffer = await fs.readFile(abs);
       if (output.required && buffer.length === 0) {
-        return { ok: false, reason: `required output is empty: ${output.path}` };
+        return {
+          ok: false,
+          code: 'output_contract_failed',
+          reason: `required output is empty: ${output.path}`,
+        };
       }
       try {
         const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
         if (text.includes('\0')) throw new Error('NUL byte');
       } catch {
-        return { ok: false, reason: `output is not valid UTF-8 text: ${output.path}` };
+        return {
+          ok: false,
+          code: 'output_contract_failed',
+          reason: `output is not valid UTF-8 text: ${output.path}`,
+        };
       }
       pending.push({
         path: output.path,
@@ -2139,6 +2302,72 @@ export class ProjectActor {
         sha256: sha256(buffer),
         bytes: buffer.length,
       });
+    }
+    // Remote return paths can also commit explicitly selected extra files and
+    // folders. Local execution keeps its historical declared-output contract.
+    if (isRemote) {
+      const pendingPaths = new Set(pending.map((item) => item.path));
+      const addExtraFile = async (relativePath: string) => {
+        if (pendingPaths.has(relativePath)) return;
+        const abs = path.resolve(stagingRoot, relativePath);
+        if (!abs.startsWith(stagingRoot + path.sep)) return;
+        const stat = await fs.lstat(abs).catch(() => null);
+        if (!stat || stat.isSymbolicLink() || !stat.isFile()) return;
+        const buffer = await fs.readFile(abs);
+        pending.push({
+          path: relativePath,
+          buffer,
+          sha256: sha256(buffer),
+          bytes: buffer.length,
+        });
+        pendingPaths.add(relativePath);
+      };
+      const walkExtraFolder = async (relativeFolder: string) => {
+        const absDir = path.resolve(stagingRoot, relativeFolder);
+        if (absDir !== stagingRoot && !absDir.startsWith(stagingRoot + path.sep)) return;
+        const entries = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+          if (entry.isSymbolicLink()) continue;
+          const relativePath = relativeFolder ? `${relativeFolder}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            await walkExtraFolder(relativePath);
+          } else if (entry.isFile()) {
+            await addExtraFile(relativePath);
+          }
+        }
+      };
+      for (const returnPath of returnPaths) {
+        const normalized = returnPath.path.replace(/\/+$/, '');
+        const abs = path.resolve(stagingRoot, normalized);
+        if (!abs.startsWith(stagingRoot + path.sep)) continue;
+        const stat = await fs.lstat(abs).catch(() => null);
+        if (!stat || stat.isSymbolicLink()) continue;
+        if (stat.isFile()) {
+          await addExtraFile(normalized);
+        } else if (stat.isDirectory()) {
+          await walkExtraFolder(normalized);
+        }
+      }
+      for (const returnPath of returnPaths) {
+        if (!returnPath.required) continue;
+        const normalized = returnPath.path.replace(/\/+$/, '');
+        const abs = path.resolve(stagingRoot, normalized);
+        if (!abs.startsWith(stagingRoot + path.sep)) {
+          return {
+            ok: false,
+            code: 'return_path_missing',
+            reason: `required return path is invalid: ${returnPath.path}`,
+          };
+        }
+        const stat = await fs.lstat(abs).catch(() => null);
+        if (!stat || stat.isSymbolicLink()) {
+          return {
+            ok: false,
+            code: 'return_path_missing',
+            reason: `required return path does not exist in the returned content: ${returnPath.path}`,
+          };
+        }
+      }
     }
     for (const item of pending) {
       await atomicWrite(this.resolveWorkspace(item.path), item.buffer);
@@ -2238,7 +2467,7 @@ export class ProjectActor {
                 setNodePhase(c.engine, node, 'human_work', null);
               }
             } else {
-              failure = { code: 'output_contract_failed', detail: contract.reason };
+              failure = { code: contract.code, detail: contract.reason };
             }
           } else if (result.status === 'aborted') {
             failure = {

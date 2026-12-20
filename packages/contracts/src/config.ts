@@ -30,13 +30,14 @@ export const appConfigSchema = z.object({
     .default({}),
   agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
   agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
-  /** Owner-managed variables exposed to script workers and AI prompt templates. */
+  /** Owner-managed variables exposed to script workers and AI prompts. */
   env: environmentVariablesSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({
-      templates: z.string().optional(),
-      nodeCards: z.string().optional(),
+      workflows: z.string().optional(),
+      nodes: z.string().optional(),
+      blueprints: z.string().optional(),
       projects: z.string().optional(),
     })
     .default({}),

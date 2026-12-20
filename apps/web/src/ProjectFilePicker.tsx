@@ -179,8 +179,8 @@ export function ProjectFilePicker({
             </div>
           )}
           <p className="muted small">
-            The selected file's content is copied into the template. Later changes to the project
-            file do not update the template.
+            The selected file's content is copied into the workflow. Later changes to the project
+            file do not update the workflow.
           </p>
         </>
       )}

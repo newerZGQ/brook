@@ -2,10 +2,11 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSettings,
-  NodeCardTemplate,
+  Blueprint,
+  NodeDefinition,
   ProjectEvent,
   ReopenImpact,
-  WorkflowTemplate,
+  WorkflowDefinition,
 } from '@brook/contracts';
 import { api } from './api';
 import type {
@@ -14,12 +15,14 @@ import type {
   InboxAggregate,
   NodeDetail,
   ProfileInfo,
-  NodeCardSummary,
+  NodeSummary,
+  BlueprintSummary,
+  WorkerInfo,
   ProjectResponse,
   ProjectSummary,
   RuntimeInfo,
   SystemInfo,
-  TemplateSummary,
+  WorkflowSummary,
 } from './types';
 
 export function useProjects() {
@@ -71,36 +74,52 @@ export function useInbox(projectId?: string) {
   });
 }
 
-export function useTemplates() {
+export function useWorkflows() {
   return useQuery({
-    queryKey: ['templates'],
-    queryFn: async () => (await api<{ templates: TemplateSummary[] }>('/api/templates')).templates,
-  });
-}
-
-export function useTemplate(templateId: string) {
-  return useQuery({
-    queryKey: ['template', templateId],
-    queryFn: () =>
-      api<WorkflowTemplate>(`/api/templates/${encodeURIComponent(templateId)}`),
-    enabled: !!templateId,
-  });
-}
-
-export function useNodeCards() {
-  return useQuery({
-    queryKey: ['node-cards'],
+    queryKey: ['workflows'],
     queryFn: async () =>
-      (await api<{ cards: NodeCardSummary[] }>('/api/node-cards')).cards,
+      (await api<{ workflows: WorkflowSummary[] }>('/api/workflows')).workflows,
   });
 }
 
-export function useNodeCard(cardId: string) {
+export function useBlueprints() {
   return useQuery({
-    queryKey: ['node-card', cardId],
+    queryKey: ['blueprints'],
+    queryFn: async () =>
+      (await api<{ blueprints: BlueprintSummary[] }>('/api/blueprints')).blueprints,
+  });
+}
+
+export function useBlueprint(blueprintId: string) {
+  return useQuery({
+    queryKey: ['blueprint', blueprintId],
+    queryFn: () => api<Blueprint>(`/api/blueprints/${encodeURIComponent(blueprintId)}`),
+    enabled: !!blueprintId,
+  });
+}
+
+export function useWorkflow(workflowId: string) {
+  return useQuery({
+    queryKey: ['workflow', workflowId],
     queryFn: () =>
-      api<NodeCardTemplate>(`/api/node-cards/${encodeURIComponent(cardId)}`),
-    enabled: !!cardId,
+      api<WorkflowDefinition>(`/api/workflows/${encodeURIComponent(workflowId)}`),
+    enabled: !!workflowId,
+  });
+}
+
+export function useNodes() {
+  return useQuery({
+    queryKey: ['nodes'],
+    queryFn: async () => (await api<{ nodes: NodeSummary[] }>('/api/nodes')).nodes,
+  });
+}
+
+export function useNode(nodeId: string) {
+  return useQuery({
+    queryKey: ['library-node', nodeId],
+    queryFn: () =>
+      api<NodeDefinition>(`/api/nodes/${encodeURIComponent(nodeId)}`),
+    enabled: !!nodeId,
   });
 }
 
@@ -115,6 +134,13 @@ export function useRuntimes() {
   return useQuery({
     queryKey: ['runtimes'],
     queryFn: async () => (await api<{ runtimes: RuntimeInfo[] }>('/api/agent-runtimes')).runtimes,
+  });
+}
+
+export function useWorkers() {
+  return useQuery({
+    queryKey: ['workers'],
+    queryFn: async () => (await api<{ workers: WorkerInfo[] }>('/api/workers')).workers,
   });
 }
 

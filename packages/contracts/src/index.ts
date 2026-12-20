@@ -1,4 +1,6 @@
-export * from './template.js';
+export * from './workflow.js';
+export * from './blueprint.js';
+export * from './worker.js';
 export * from './node.js';
 export * from './question.js';
 export * from './project.js';

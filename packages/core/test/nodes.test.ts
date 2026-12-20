@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { NodeCardLibrary } from '../src/node-card-library.js';
-import { validateNodeCard } from '../src/node-card.js';
+import { NodeLibrary } from '../src/node-library.js';
+import { validateNode } from '../src/node-definition.js';
 
 const dirs: string[] = [];
 
@@ -14,42 +14,42 @@ afterEach(async () => {
 });
 
 async function setupLibrary() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-cards-'));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-nodes-'));
   dirs.push(dir);
-  const library = new NodeCardLibrary({ dir, profileIds: () => ['default', 'engineering'] });
+  const library = new NodeLibrary({ dir, profileIds: () => ['default', 'engineering'] });
   await library.init();
   return library;
 }
 
-describe('node card templates', () => {
-  it('installs built-in reusable cards and lists them', async () => {
+describe('reusable nodes', () => {
+  it('installs built-in reusable nodes and lists them', async () => {
     const library = await setupLibrary();
-    const cards = await library.list();
-    expect(cards.map((card) => card.id)).toEqual(
+    const nodes = await library.list();
+    expect(nodes.map((node) => node.id)).toEqual(
       expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
     );
-    const aiCard = cards.find((card) => card.id === 'ai-draft');
+    const aiCard = nodes.find((node) => node.id === 'ai-draft');
     expect(aiCard?.hasAi).toBe(true);
     expect(aiCard?.defaultAgent).toBe('fake');
     expect(aiCard?.ai?.ask_user_level).toBe('medium');
     expect(aiCard?.outputs.length).toBeGreaterThan(0);
   });
 
-  it('validates the card-level agent question level', () => {
+  it('validates the node-level agent question level', () => {
     const base = {
-      schema: 'node-card/v1',
-      id: 'question-card',
-      name: 'Question Card',
+      schema: 'node/v1',
+      id: 'question-node',
+      name: 'Question Node',
       pass_method: 'ai_ready',
       inputs: [],
       outputs: [{ path: 'artifacts/draft.md', required: true }],
       ai: { agent: 'default', prompt: 'Draft it.', ask_user_level: 'high' },
     } as const;
-    const valid = validateNodeCard(base, { profileIds: ['default'] });
+    const valid = validateNode(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.card?.ai?.ask_user_level).toBe('high');
+    expect(valid.node?.ai?.ask_user_level).toBe('high');
 
-    const invalid = validateNodeCard(
+    const invalid = validateNode(
       {
         ...base,
         ai: { ...base.ai, ask_user_level: 'sometimes' },
@@ -60,10 +60,10 @@ describe('node card templates', () => {
     expect(invalid.result.errors.map((issue) => issue.code)).toContain('schema');
   });
 
-  it('validates local card rules and warns about unknown agent profiles', () => {
-    const invalid = validateNodeCard(
+  it('validates local node rules and warns about unknown agent profiles', () => {
+    const invalid = validateNode(
       {
-        schema: 'node-card/v1',
+        schema: 'node/v1',
         id: 'broken',
         name: 'Broken',
         pass_method: 'ai_ready',
@@ -77,9 +77,9 @@ describe('node card templates', () => {
       expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai']),
     );
 
-    const arbitraryPaths = validateNodeCard(
+    const arbitraryPaths = validateNode(
       {
-        schema: 'node-card/v1',
+        schema: 'node/v1',
         id: 'team-folders',
         name: 'Team Folders',
         pass_method: 'ai_ready',
@@ -91,9 +91,9 @@ describe('node card templates', () => {
     );
     expect(arbitraryPaths.result.valid).toBe(true);
 
-    const unknownAgent = validateNodeCard(
+    const unknownAgent = validateNode(
       {
-        schema: 'node-card/v1',
+        schema: 'node/v1',
         id: 'draft',
         name: 'Draft',
         pass_method: 'ai_ready',
@@ -109,9 +109,9 @@ describe('node card templates', () => {
 
   it('allows rework_carry only on outputs', () => {
     const base = {
-      schema: 'node-card/v1',
-      id: 'rework-card',
-      name: 'Rework Card',
+      schema: 'node/v1',
+      id: 'rework-node',
+      name: 'Rework Node',
       pass_method: 'ai_ready',
       inputs: [],
       outputs: [
@@ -120,11 +120,11 @@ describe('node card templates', () => {
       ],
       ai: { agent: 'default', prompt: 'Draft and review.' },
     } as const;
-    const valid = validateNodeCard(base, { profileIds: ['default'] });
+    const valid = validateNode(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.card?.outputs[1]?.rework_carry).toBe(true);
+    expect(valid.node?.outputs[1]?.rework_carry).toBe(true);
 
-    const invalid = validateNodeCard(
+    const invalid = validateNode(
       {
         ...base,
         inputs: [{ path: 'artifacts/input.md', required: true, rework_carry: true }],
@@ -137,9 +137,9 @@ describe('node card templates', () => {
 
   it('validates TypeScript script workers and rejects competing workers', () => {
     const base = {
-      schema: 'node-card/v1',
-      id: 'script-card',
-      name: 'Script Card',
+      schema: 'node/v1',
+      id: 'script-node',
+      name: 'Script Node',
       pass_method: 'ai_ready',
       inputs: [],
       outputs: [{ path: 'artifacts/scripted.md', required: true }],
@@ -148,11 +148,11 @@ describe('node card templates', () => {
         source: "export default async function (ctx) { await ctx.writeArtifact('artifacts/scripted.md', 'ok'); }",
       },
     } as const;
-    const valid = validateNodeCard(base);
+    const valid = validateNode(base);
     expect(valid.result.valid).toBe(true);
-    expect(valid.card?.script?.language).toBe('typescript');
+    expect(valid.node?.script?.language).toBe('typescript');
 
-    const emptySource = validateNodeCard({
+    const emptySource = validateNode({
       ...base,
       script: { ...base.script, source: '   ' },
     });
@@ -161,24 +161,24 @@ describe('node card templates', () => {
       'script_source_missing',
     );
 
-    const bothWorkers = validateNodeCard({
+    const bothWorkers = validateNode({
       ...base,
       ai: { agent: 'default', prompt: 'Draft it.' },
     });
     expect(bothWorkers.result.valid).toBe(false);
     expect(bothWorkers.result.errors.map((issue) => issue.code)).toContain('multiple_workers');
 
-    const noOutputs = validateNodeCard({
+    const noOutputs = validateNode({
       ...base,
       outputs: [],
     });
     expect(noOutputs.result.valid).toBe(true);
   });
 
-  it('creates, updates with revision checks, and duplicates cards', async () => {
+  it('creates, updates with revision checks, and duplicates nodes', async () => {
     const library = await setupLibrary();
     const created = await library.create({
-      schema: 'node-card/v1',
+      schema: 'node/v1',
       id: 'tech-draft',
       name: 'Technical Draft',
       revision: 1,
@@ -207,10 +207,10 @@ describe('node card templates', () => {
     expect(duplicate.name).toBe('Technical Draft (copy)');
   });
 
-  it('deletes cards and does not reinstall a deleted built-in card', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-cards-'));
+  it('deletes nodes and does not reinstall a deleted built-in node', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-nodes-'));
     dirs.push(dir);
-    const library = new NodeCardLibrary({ dir, profileIds: () => ['default'] });
+    const library = new NodeLibrary({ dir, profileIds: () => ['default'] });
     await library.init();
     await library.delete('owner-submit', 1);
     await expect(library.get('owner-submit')).rejects.toMatchObject({ code: 'not_found' });
@@ -218,10 +218,10 @@ describe('node card templates', () => {
       code: 'revision_conflict',
     });
 
-    const restarted = new NodeCardLibrary({ dir, profileIds: () => ['default'] });
+    const restarted = new NodeLibrary({ dir, profileIds: () => ['default'] });
     await restarted.init();
-    const cards = await restarted.list();
-    expect(cards.some((card) => card.id === 'owner-submit')).toBe(false);
-    expect(cards.some((card) => card.id === 'review')).toBe(true);
+    const nodes = await restarted.list();
+    expect(nodes.some((node) => node.id === 'owner-submit')).toBe(false);
+    expect(nodes.some((node) => node.id === 'review')).toBe(true);
   });
 });

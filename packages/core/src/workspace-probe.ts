@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import type { IoSpec, NodeDefinition } from '@brook/contracts';
+import type { IoSpec, WorkflowNode } from '@brook/contracts';
 import { dirNonEmptySync, fileExistsSync, fileNonEmptySync } from './fs.js';
 import type { WorkspaceProbe } from './state-machine.js';
 
@@ -23,7 +23,7 @@ export class FsWorkspaceProbe implements WorkspaceProbe {
     return this.exists(io, false);
   }
 
-  inputsSatisfied(node: NodeDefinition): boolean {
+  inputsSatisfied(node: WorkflowNode): boolean {
     return node.inputs.filter((i) => i.required).every((i) => {
       const abs = this.resolve(i.path);
       if (i.path.endsWith('/')) return dirNonEmptySync(abs);
@@ -39,11 +39,11 @@ export class FsWorkspaceProbe implements WorkspaceProbe {
     return this.exists(io, true);
   }
 
-  requiredOutputsExist(node: NodeDefinition): boolean {
+  requiredOutputsExist(node: WorkflowNode): boolean {
     return node.outputs.filter((o) => o.required).every((o) => this.outputExists(o));
   }
 
-  requiredOutputsNonEmpty(node: NodeDefinition): boolean {
+  requiredOutputsNonEmpty(node: WorkflowNode): boolean {
     return node.outputs.filter((o) => o.required).every((o) => this.outputNonEmpty(o));
   }
 }

@@ -484,13 +484,17 @@ export function SettingsPage() {
               <dd>
                 <code>{system.data.configFile}</code>
               </dd>
-              <dt>Templates</dt>
+              <dt>Workflows</dt>
               <dd>
-                <code>{system.data.templatesDir}</code>
+                <code>{system.data.workflowsDir}</code>
               </dd>
-              <dt>Node cards</dt>
+              <dt>Nodes</dt>
               <dd>
-                <code>{system.data.nodeCardsDir}</code>
+                <code>{system.data.nodesDir}</code>
+              </dd>
+              <dt>Blueprints</dt>
+              <dd>
+                <code>{system.data.blueprintsDir}</code>
               </dd>
               <dt>Projects</dt>
               <dd>

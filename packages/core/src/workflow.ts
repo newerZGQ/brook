@@ -1,25 +1,26 @@
 import {
-  templateSchema,
+  workflowDefinitionSchema,
   workflowDefaultsSchema,
   type EdgeDefinition,
-  type NodeDefinition,
+  type WorkflowNode,
   type IoSpec,
-  type TemplateValidationIssue,
-  type TemplateValidationResult,
+  type ReturnPathSpec,
+  type ValidationIssue,
+  type ValidationResult,
+  type ProjectWorkflow,
   type WorkflowDefinition,
-  type WorkflowTemplate,
 } from '@brook/contracts';
 import path from 'node:path';
 
-export interface ValidateTemplateOptions {
+export interface ValidateWorkflowOptions {
   runtimeIds?: string[];
   /** Legacy logical agent profile ids. */
   profileIds?: string[];
 }
 
-export interface TemplateValidationOutcome {
-  template?: WorkflowTemplate;
-  result: TemplateValidationResult;
+export interface WorkflowValidationOutcome {
+  workflow?: WorkflowDefinition;
+  result: ValidationResult;
   graph?: WorkflowGraphInfo;
 }
 
@@ -37,17 +38,20 @@ export interface WorkflowGraphInfo {
   topo: string[];
 }
 
-export function resolveDefaults(template: WorkflowTemplate) {
-  return workflowDefaultsSchema.parse(template.defaults ?? {});
+export function resolveDefaults(workflow: WorkflowDefinition) {
+  return workflowDefaultsSchema.parse(workflow.defaults ?? {});
 }
 
-export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinition {
-  const defaults = resolveDefaults(template);
-  const nodes: NodeDefinition[] = template.nodes.map((node) => ({
+export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): ProjectWorkflow {
+  const defaults = resolveDefaults(workflow);
+  const returnPaths = workflow.return_paths.map((item) => ({ ...item }));
+  const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
     ...node,
     inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
     outputs: node.outputs.map((io) => ({ ...io, required: io.required ?? false })),
     max_rounds: node.max_rounds ?? defaults.max_rounds,
+    worker: node.worker ?? workflow.worker ?? 'local',
+    return_paths: returnPaths,
     ...(node.ai
       ? {
           ai: {
@@ -80,22 +84,17 @@ export function normalizeWorkflow(template: WorkflowTemplate): WorkflowDefinitio
   }));
   return {
     schema: 'workflow/v1',
-    name: template.name,
-    ...(template.description ? { description: template.description } : {}),
-    source_template: {
-      id: template.id,
-      name: template.name,
-      revision: template.revision,
-    },
+    name: workflow.name,
+    ...(workflow.description ? { description: workflow.description } : {}),
     defaults,
     nodes,
-    edges: template.edges,
-    rework: template.rework,
+    edges: workflow.edges,
+    rework: workflow.rework,
   };
 }
 
-export function workflowFromTemplate(template: WorkflowTemplate): WorkflowDefinition {
-  return normalizeWorkflow(template);
+export function projectWorkflowFromWorkflow(workflow: WorkflowDefinition): ProjectWorkflow {
+  return normalizeWorkflowDefinition(workflow);
 }
 
 /**
@@ -206,13 +205,28 @@ export function checkInitialInputPath(p: string): string | undefined {
   return undefined;
 }
 
-export function validateTemplate(
+function normalizePathForMatch(value: string): string {
+  return value.replace(/\/+$/, '');
+}
+
+export function isReturnPathSelected(
+  returnPaths: ReturnPathSpec[],
+  relativePath: string,
+): boolean {
+  const candidate = normalizePathForMatch(relativePath);
+  return returnPaths.some((item) => {
+    const selected = normalizePathForMatch(item.path);
+    return selected === candidate || candidate.startsWith(`${selected}/`);
+  });
+}
+
+export function validateWorkflowDefinition(
   input: unknown,
-  options: ValidateTemplateOptions = {},
-): TemplateValidationOutcome {
-  const errors: TemplateValidationIssue[] = [];
-  const warnings: TemplateValidationIssue[] = [];
-  const parsed = templateSchema.safeParse(input);
+  options: ValidateWorkflowOptions = {},
+): WorkflowValidationOutcome {
+  const errors: ValidationIssue[] = [];
+  const warnings: ValidationIssue[] = [];
+  const parsed = workflowDefinitionSchema.safeParse(input);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       errors.push({
@@ -224,24 +238,24 @@ export function validateTemplate(
     }
     return { result: { valid: false, errors, warnings } };
   }
-  const template = parsed.data;
-  const nodeIds = template.nodes.map((n) => n.id);
-  const nodeMap = new Map<string, NodeDefinition>();
+  const workflow = parsed.data;
+  const nodeIds = workflow.nodes.map((n) => n.id);
+  const nodeMap = new Map<string, WorkflowNode>();
 
   if (new Set(nodeIds).size !== nodeIds.length) {
     errors.push({ code: 'duplicate_node_id', message: 'node ids must be unique', severity: 'error' });
   }
-  for (const node of template.nodes) {
+  for (const node of workflow.nodes) {
     if (nodeMap.has(node.id)) continue;
     nodeMap.set(node.id, node);
   }
-  if (template.nodes.length === 0) {
-    errors.push({ code: 'no_nodes', message: 'template must define at least one node', severity: 'error' });
+  if (workflow.nodes.length === 0) {
+    errors.push({ code: 'no_nodes', message: 'workflow must define at least one node', severity: 'error' });
   }
 
   const seenInitialInputPaths = new Set<string>();
   const seenInitialInputNames = new Set<string>();
-  for (const [i, doc] of template.initial_inputs.entries()) {
+  for (const [i, doc] of workflow.initial_inputs.entries()) {
     if (doc.type === 'string') {
       const path = doc.path ?? '';
       const name = doc.name?.trim() ?? '';
@@ -324,7 +338,7 @@ export function validateTemplate(
   }
 
   const seenEdges = new Set<string>();
-  for (const [i, edge] of template.edges.entries()) {
+  for (const [i, edge] of workflow.edges.entries()) {
     if (!nodeMap.has(edge.from)) {
       errors.push({
         code: 'edge_source_missing',
@@ -358,7 +372,7 @@ export function validateTemplate(
     seenEdges.add(key);
   }
 
-  const graph = analyzeGraph(nodeIds, template.edges);
+  const graph = analyzeGraph(nodeIds, workflow.edges);
   if (!graph) {
     errors.push({
       code: 'cycle_or_invalid_graph',
@@ -382,7 +396,7 @@ export function validateTemplate(
       reachable.add(id);
       for (const next of graph.succs.get(id) ?? []) stack.push(next);
     }
-    for (const node of template.nodes) {
+    for (const node of workflow.nodes) {
       if (!reachable.has(node.id)) {
         errors.push({
           code: 'unreachable_node',
@@ -395,7 +409,7 @@ export function validateTemplate(
   }
 
   const outputOwner = new Map<string, string>();
-  for (const node of template.nodes) {
+  for (const node of workflow.nodes) {
     for (const [i, io] of node.outputs.entries()) {
       const problem = checkIoPath(io.path, 'output');
       if (problem) {
@@ -441,7 +455,7 @@ export function validateTemplate(
   }
 
   // Worker and pass-method rules.
-  for (const node of template.nodes) {
+  for (const node of workflow.nodes) {
     if (node.ai && node.script) {
       errors.push({
         code: 'multiple_workers',
@@ -485,7 +499,7 @@ export function validateTemplate(
         errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI or script worker`, nodeId: node.id, severity: 'error' });
       }
     }
-    const reworkTarget = template.rework[node.id];
+    const reworkTarget = workflow.rework[node.id];
     if (node.pass_method === 'review') {
       if (!reworkTarget) {
         errors.push({ code: 'review_without_rework', message: `review node "${node.id}" must declare a rework target`, nodeId: node.id, severity: 'error' });
@@ -495,7 +509,7 @@ export function validateTemplate(
     }
   }
 
-  for (const [reviewId, targetId] of Object.entries(template.rework)) {
+  for (const [reviewId, targetId] of Object.entries(workflow.rework)) {
     const review = nodeMap.get(reviewId);
     if (!review) {
       errors.push({ code: 'rework_source_missing', message: `rework source "${reviewId}" does not exist`, nodeId: reviewId, severity: 'error' });
@@ -517,9 +531,65 @@ export function validateTemplate(
     }
   }
 
+  const allReturnPaths = new Set<string>(
+    [...workflow.return_paths, ...workflow.nodes.flatMap((node) => node.return_paths ?? [])].map(
+      (item) => item.path,
+    ),
+  );
+  for (const returnPath of allReturnPaths) {
+    const problem = checkIoPath(returnPath, 'input');
+    if (problem) {
+      errors.push({
+        code: 'invalid_return_path',
+        message: `return path "${returnPath}": ${problem}`,
+        severity: 'error',
+      });
+      continue;
+    }
+    const normalized = path.posix.normalize(returnPath);
+    if (normalized === 'records' || normalized.startsWith('records/')) {
+      errors.push({
+        code: 'return_path_reserved',
+        message: `return path "${returnPath}" cannot point at system records`,
+        severity: 'error',
+      });
+    }
+  }
+
+  // Required outputs always return. Other remote output files must be selected
+  // explicitly when a downstream node requires them.
+  for (const node of workflow.nodes) {
+    const targetWorker = node.worker ?? workflow.worker ?? 'local';
+    const returnPaths = node.return_paths ?? workflow.return_paths;
+    if (targetWorker === 'local') continue;
+    const descendants = new Set(graph?.downstream.get(node.id) ?? [node.id]);
+    for (const output of node.outputs) {
+      if (output.required || isReturnPathSelected(returnPaths, output.path)) continue;
+      for (const descendantId of descendants) {
+        if (descendantId === node.id) continue;
+        const descendant = nodeMap.get(descendantId);
+        if (!descendant) continue;
+        const consumed = descendant.inputs.some(
+          (input) =>
+            input.required &&
+            (input.path === output.path ||
+              (input.path.endsWith('/') && output.path.startsWith(input.path))),
+        );
+        if (consumed) {
+          errors.push({
+            code: 'output_not_returned',
+            message: `output "${output.path}" of remote node "${node.id}" is required by downstream node "${descendant.id}" but is not covered by the workflow's return paths`,
+            nodeId: node.id,
+            severity: 'error',
+          });
+        }
+      }
+    }
+  }
+
   const valid = errors.length === 0;
   return {
-    template,
+    workflow,
     graph: graph && valid ? graph : graph,
     result: { valid, errors, warnings },
   };

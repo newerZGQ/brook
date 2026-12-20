@@ -2,11 +2,11 @@ import type {
   AgentQuestion,
   InboxFile,
   InboxItem,
-  NodeDefinition,
+  WorkflowNode,
   NodeState,
   ProjectMeta,
   ProjectStatus,
-  WorkflowDefinition,
+  ProjectWorkflow,
 } from '@brook/contracts';
 import { hasAutomatedWorker } from './worker.js';
 
@@ -29,7 +29,7 @@ export function deriveProjectStatus(nodes: Iterable<NodeState>): ProjectStatus {
 
 export function buildInbox(
   project: ProjectMeta,
-  workflow: WorkflowDefinition,
+  workflow: ProjectWorkflow,
   nodes: Map<string, NodeState>,
   now: string,
   questions?: Map<string, AgentQuestion[]>,
@@ -114,7 +114,7 @@ const decisionLabels: Record<string, string> = {
 
 export function buildRecord(
   project: ProjectMeta,
-  def: NodeDefinition,
+  def: WorkflowNode,
   node: NodeState,
 ): string {
   const decision = node.last_decision;

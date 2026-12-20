@@ -17,46 +17,46 @@ import ReactFlow, {
 import type {
   InitialInputDocument,
   IoSpec,
-  NodeCardSummary,
-  NodeDefinition,
-  TemplateValidationIssue,
-  TemplateValidationResult,
-  WorkflowTemplate,
+  NodeSummary,
+  WorkflowNode,
+  ValidationIssue,
+  ValidationResult,
+  WorkflowDefinition,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
-import { useNodeCards, useRuntimes, useTemplate } from '../hooks';
+import { useNodes, useRuntimes, useWorkflow, useWorkers } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
 import { ProjectFilePicker, type PickedProjectFile } from '../ProjectFilePicker';
 import { WorkerEditor } from '../worker-editor';
 
-interface TemplateFlowData {
+interface WorkflowFlowData {
   title: string;
   passMethod: string;
-  worker: string | null;
+  automation: string | null;
   selected: boolean;
 }
 
-function TemplateFlowNode({ data }: NodeProps<TemplateFlowData>) {
+function WorkflowFlowNode({ data }: NodeProps<WorkflowFlowData>) {
   return (
-    <div className={`flow-node template-flow-node ${data.selected ? 'selected' : ''}`}>
+    <div className={`flow-node workflow-flow-node ${data.selected ? 'selected' : ''}`}>
       <Handle type="target" position={Position.Top} />
       <div className="flow-node-title">{data.title}</div>
       <div className="flow-node-meta">{data.passMethod}</div>
-      {data.worker && <div className="flow-node-pass">Worker: {data.worker}</div>}
+      {data.automation && <div className="flow-node-pass">Automation: {data.automation}</div>}
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
 }
 
-const nodeTypes = { template: TemplateFlowNode };
+const nodeTypes = { workflow: WorkflowFlowNode };
 
-function autoLayout(template: WorkflowTemplate): Record<string, { x: number; y: number }> {
-  const ids = template.nodes.map((n) => n.id);
+function autoLayout(workflow: WorkflowDefinition): Record<string, { x: number; y: number }> {
+  const ids = workflow.nodes.map((n) => n.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-  for (let i = 0; i < template.nodes.length; i += 1) {
+  for (let i = 0; i < workflow.nodes.length; i += 1) {
     let changed = false;
-    for (const edge of template.edges) {
+    for (const edge of workflow.edges) {
       if (!layer.has(edge.from) || !layer.has(edge.to)) continue;
       const next = (layer.get(edge.from) ?? 0) + 1;
       if (next > (layer.get(edge.to) ?? 0)) {
@@ -82,13 +82,17 @@ function autoLayout(template: WorkflowTemplate): Record<string, { x: number; y: 
   return positions;
 }
 
-const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }> = [
+const passMethods: Array<{ value: WorkflowNode['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
-  { value: 'ai_ready', label: 'Worker ready' },
+  { value: 'ai_ready', label: 'Automation ready' },
   { value: 'review', label: 'Review' },
 ];
 
-function passMethodLabel(method: NodeDefinition['pass_method']): string {
+function returnPathKey(value: string): string {
+  return value.replace(/\/+$/, '');
+}
+
+function passMethodLabel(method: WorkflowNode['pass_method']): string {
   return passMethods.find((entry) => entry.value === method)?.label ?? method;
 }
 
@@ -148,18 +152,19 @@ function initialInputNameError(name: string): string | null {
   return null;
 }
 
-export function TemplateEditorPage() {
-  const { templateId = '' } = useParams();
-  const templateQuery = useTemplate(templateId);
+export function WorkflowEditorPage() {
+  const { workflowId = '' } = useParams();
+  const workflowQuery = useWorkflow(workflowId);
   const runtimes = useRuntimes();
-  const nodeCardsQuery = useNodeCards();
+  const nodesQuery = useNodes();
+  const workersQuery = useWorkers();
   const queryClient = useQueryClient();
 
-  const [draft, setDraft] = useState<WorkflowTemplate | null>(null);
+  const [draft, setDraft] = useState<WorkflowDefinition | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [idInput, setIdInput] = useState('');
-  const [issues, setIssues] = useState<TemplateValidationIssue[]>([]);
+  const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -180,9 +185,11 @@ export function TemplateEditorPage() {
   const [inputError, setInputError] = useState<string | null>(null);
   const [uploadingInputs, setUploadingInputs] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [returnPathDraft, setReturnPathDraft] = useState('');
+  const [returnPathRequired, setReturnPathRequired] = useState(false);
 
   useEffect(() => {
-    const data = templateQuery.data;
+    const data = workflowQuery.data;
     if (!data) return;
     if (loadedRevisionRef.current === data.revision && draft) return;
     loadedRevisionRef.current = data.revision;
@@ -195,7 +202,7 @@ export function TemplateEditorPage() {
     setFeedback(null);
     setFormError(null);
     setDirty(false);
-  }, [templateQuery.data, draft]);
+  }, [workflowQuery.data, draft]);
 
   useEffect(() => {
     setIdInput(selectedId ?? '');
@@ -211,7 +218,7 @@ export function TemplateEditorPage() {
     ? draft?.nodes.find((node) => node.id === selectedEdge.to) ?? null
     : null;
   const runtimeList = runtimes.data ?? [];
-  const cardList = nodeCardsQuery.data ?? [];
+  const nodeList = nodesQuery.data ?? [];
   const runtimeName = (id: string | null | undefined): string => {
     if (!id) return 'Agent';
     const runtime = runtimeList.find((entry) => entry.id === id);
@@ -224,12 +231,46 @@ export function TemplateEditorPage() {
     setFormError(null);
   };
 
-  const updateDraft = (updater: (prev: WorkflowTemplate) => WorkflowTemplate) => {
+  const updateDraft = (updater: (prev: WorkflowDefinition) => WorkflowDefinition) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
   };
+  const addReturnPath = (raw: string, required = false) => {
+    const value = returnPathKey(raw.trim());
+    if (!value || !draft) return;
+    if (draft.return_paths.some((item) => returnPathKey(item.path) === value)) {
+      setFormError(`Return path already selected: ${value}`);
+      return;
+    }
+    updateDraft((prev) => ({
+      ...prev,
+      return_paths: [...prev.return_paths, { path: value, required }],
+    }));
+    setReturnPathDraft('');
+    setReturnPathRequired(false);
+    setFormError(null);
+  };
+  const removeReturnPath = (value: string) => {
+    updateDraft((prev) => ({
+      ...prev,
+      return_paths: prev.return_paths.filter(
+        (item) => returnPathKey(item.path) !== returnPathKey(value),
+      ),
+    }));
+  };
+  const setReturnPathMustExist = (value: string, required: boolean) => {
+    updateDraft((prev) => ({
+      ...prev,
+      return_paths: prev.return_paths.map((item) =>
+        returnPathKey(item.path) === returnPathKey(value)
+          ? { ...item, required }
+          : item,
+      ),
+    }));
+  };
+  const workerList = workersQuery.data ?? [];
 
-  const updateNode = (nodeId: string, patch: Partial<NodeDefinition>) => {
+  const updateNode = (nodeId: string, patch: Partial<WorkflowNode>) => {
     updateDraft((prev) => ({
       ...prev,
       nodes: prev.nodes.map((node) => (node.id === nodeId ? { ...node, ...patch } : node)),
@@ -447,7 +488,7 @@ export function TemplateEditorPage() {
     });
   };
 
-  const setPassMethod = (nodeId: string, method: NodeDefinition['pass_method']) => {
+  const setPassMethod = (nodeId: string, method: WorkflowNode['pass_method']) => {
     updateDraft((prev) => {
       const rework = { ...prev.rework };
       if (method !== 'review') delete rework[nodeId];
@@ -505,7 +546,7 @@ export function TemplateEditorPage() {
     setFormError(null);
   };
 
-  const addNode = () => {
+  const addBlankNode = () => {
     if (!draft) return;
     let index = draft.nodes.length + 1;
     let id = `step-${index}`;
@@ -513,7 +554,7 @@ export function TemplateEditorPage() {
       index += 1;
       id = `step-${index}`;
     }
-    const node: NodeDefinition = {
+    const workflowNode: WorkflowNode = {
       id,
       title: `Step ${index}`,
       pass_method: 'owner_submit',
@@ -521,7 +562,7 @@ export function TemplateEditorPage() {
       outputs: [],
     };
     const maxX = Math.max(0, ...Object.values(positions).map((p) => p.x));
-    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
+    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, workflowNode] }));
     setPositions((prev) => ({ ...prev, [id]: { x: maxX + 260, y: 0 } }));
     setSelectedId(id);
   };
@@ -545,47 +586,47 @@ export function TemplateEditorPage() {
     return { x, y };
   };
 
-  const addNodeFromCard = (card: NodeCardSummary) => {
+  const addNode = (node: NodeSummary) => {
     if (!draft) return;
-    const id = uniqueNodeId(card.id);
-    const defaultAgent = card.ai
-      ? runtimeList.some((runtime) => runtime.id === card.ai!.agent)
-        ? card.ai!.agent
-        : runtimeList[0]?.id ?? card.ai!.agent
+    const id = uniqueNodeId(node.id);
+    const defaultAgent = node.ai
+      ? runtimeList.some((runtime) => runtime.id === node.ai!.agent)
+        ? node.ai!.agent
+        : runtimeList[0]?.id ?? node.ai!.agent
       : undefined;
-    const node: NodeDefinition = {
+    const workflowNode: WorkflowNode = {
       id,
-      title: card.name,
-      pass_method: card.pass_method,
-      inputs: card.inputs.map((io) => ({ ...io })),
-      outputs: card.outputs.map((io) => ({ ...io })),
-      ...(card.max_rounds !== undefined ? { max_rounds: card.max_rounds } : {}),
-      ...(card.ai
+      title: node.name,
+      pass_method: node.pass_method,
+      inputs: node.inputs.map((io) => ({ ...io })),
+      outputs: node.outputs.map((io) => ({ ...io })),
+      ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
+      ...(node.ai
         ? {
             ai: {
               agent: defaultAgent ?? defaultAgentId(),
-              ...(card.ai.model ? { model: card.ai.model } : {}),
-              ...(card.ai.provider ? { provider: card.ai.provider } : {}),
-              ...(card.ai.reasoningEffort
-                ? { reasoningEffort: card.ai.reasoningEffort }
+              ...(node.ai.model ? { model: node.ai.model } : {}),
+              ...(node.ai.provider ? { provider: node.ai.provider } : {}),
+              ...(node.ai.reasoningEffort
+                ? { reasoningEffort: node.ai.reasoningEffort }
                 : {}),
-              ...(card.ai.maxTokens !== undefined ? { maxTokens: card.ai.maxTokens } : {}),
-              prompt: card.ai.prompt,
-              ...(card.ai.retries !== undefined ? { retries: card.ai.retries } : {}),
-              ...(card.ai.timeout_seconds !== undefined
-                ? { timeout_seconds: card.ai.timeout_seconds }
+              ...(node.ai.maxTokens !== undefined ? { maxTokens: node.ai.maxTokens } : {}),
+              prompt: node.ai.prompt,
+              ...(node.ai.retries !== undefined ? { retries: node.ai.retries } : {}),
+              ...(node.ai.timeout_seconds !== undefined
+                ? { timeout_seconds: node.ai.timeout_seconds }
                 : {}),
-              ...(card.ai.ask_user_level !== undefined
-                ? { ask_user_level: card.ai.ask_user_level }
+              ...(node.ai.ask_user_level !== undefined
+                ? { ask_user_level: node.ai.ask_user_level }
                 : {}),
             },
           }
         : {}),
-      ...(card.script ? { script: structuredClone(card.script) } : {}),
-      card: { id: card.id, name: card.name, revision: card.revision },
+      ...(node.script ? { script: structuredClone(node.script) } : {}),
+      node_ref: { id: node.id, name: node.name, revision: node.revision },
     };
     const position = nextNodePosition();
-    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node] }));
+    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, workflowNode] }));
     setPositions((prev) => ({ ...prev, [id]: position }));
     setSelectedId(id);
     setFormError(null);
@@ -632,8 +673,8 @@ export function TemplateEditorPage() {
     runtimeList[0]?.id ??
     'fake';
 
-  const setIo = (node: NodeDefinition, field: 'inputs' | 'outputs', list: IoSpec[]) => {
-    updateNode(node.id, { [field]: list } as Partial<NodeDefinition>);
+  const setIo = (node: WorkflowNode, field: 'inputs' | 'outputs', list: IoSpec[]) => {
+    updateNode(node.id, { [field]: list } as Partial<WorkflowNode>);
   };
 
   const save = async () => {
@@ -642,50 +683,50 @@ export function TemplateEditorPage() {
     setFormError(null);
     setFeedback(null);
     try {
-      const validation = await api<TemplateValidationResult>('/api/templates/validate', {
+      const validation = await api<ValidationResult>('/api/workflows/validate', {
         method: 'POST',
-        body: { template: draft },
+        body: { workflow: draft },
       });
         setIssues([...validation.errors, ...validation.warnings]);
         if (!validation.valid) {
-          setFeedback('Validation failed — template was not saved.');
+          setFeedback('Validation failed — workflow was not saved.');
           return;
       }
-      const saved = await api<WorkflowTemplate>(
-        `/api/templates/${encodeURIComponent(templateId)}`,
+      const saved = await api<WorkflowDefinition>(
+        `/api/workflows/${encodeURIComponent(workflowId)}`,
         {
           method: 'PUT',
           body: draft,
-          ifMatch: templateQuery.data?.revision ?? draft.revision,
+          ifMatch: workflowQuery.data?.revision ?? draft.revision,
         },
       );
       setDirty(false);
-      setFeedback('Template saved.');
+      setFeedback('Workflow saved.');
       // Keep the local draft (and its save feedback) in sync with the server
       // response without triggering the reset-on-reload effect below.
       loadedRevisionRef.current = saved.revision;
       setDraft((prev) => (prev ? { ...prev, revision: saved.revision } : prev));
-      queryClient.setQueryData(['template', templateId], saved);
-      await queryClient.invalidateQueries({ queryKey: ['templates'] });
+      queryClient.setQueryData(['workflow', workflowId], saved);
+      await queryClient.invalidateQueries({ queryKey: ['workflows'] });
     } catch (err) {
       setFormError(errorMessage(err));
       loadedRevisionRef.current = null;
-      await queryClient.invalidateQueries({ queryKey: ['template', templateId] });
+      await queryClient.invalidateQueries({ queryKey: ['workflow', workflowId] });
     } finally {
       setSaving(false);
     }
   };
 
-  const rfNodes: Node<TemplateFlowData>[] = useMemo(() => {
+  const rfNodes: Node<WorkflowFlowData>[] = useMemo(() => {
     if (!draft) return [];
     return draft.nodes.map((node) => ({
       id: node.id,
-      type: 'template',
+      type: 'workflow',
       position: positions[node.id] ?? { x: 0, y: 0 },
       data: {
         title: node.title,
         passMethod: passMethodLabel(node.pass_method),
-        worker: node.ai ? runtimeName(node.ai.agent) : node.script ? 'Script' : null,
+        automation: node.ai ? runtimeName(node.ai.agent) : node.script ? 'Script' : null,
         selected: node.id === selectedId,
       },
       selected: node.id === selectedId,
@@ -762,14 +803,14 @@ export function TemplateEditorPage() {
     setFormError(null);
   };
 
-  if (templateQuery.isLoading) return <Loading label="Loading template…" />;
-  if (templateQuery.error) return <ErrorBanner message={errorMessage(templateQuery.error)} />;
+  if (workflowQuery.isLoading) return <Loading label="Loading workflow…" />;
+  if (workflowQuery.error) return <ErrorBanner message={errorMessage(workflowQuery.error)} />;
   if (!draft) return null;
 
   return (
     <div>
       <PageHeader
-        breadcrumb={<Link to="/templates">← Template Library</Link>}
+        breadcrumb={<Link to="/workflows">← Workflow Library</Link>}
         title={
           <span className="title-with-badge">
             {draft.name}
@@ -783,7 +824,7 @@ export function TemplateEditorPage() {
             disabled={saving || !dirty}
             onClick={() => void save()}
           >
-            {saving ? 'Saving…' : 'Save template'}
+            {saving ? 'Saving…' : 'Save workflow'}
           </button>
         }
       />
@@ -795,15 +836,15 @@ export function TemplateEditorPage() {
         Changes only apply to new projects.
       </InfoBanner>
 
-      <div className="card template-config-card">
+      <div className="card workflow-config-card">
         <div className="card-head">
-          <h2>Template</h2>
+          <h2>Workflow</h2>
           <div className="button-row">
             <button
               type="button"
               className="button small"
               aria-expanded={!configCollapsed}
-              title={configCollapsed ? 'Expand template information' : 'Collapse template information'}
+              title={configCollapsed ? 'Expand workflow information' : 'Collapse workflow information'}
               onClick={() => setConfigCollapsed((value) => !value)}
             >
               {configCollapsed ? 'Expand' : 'Collapse'}
@@ -812,7 +853,7 @@ export function TemplateEditorPage() {
         </div>
         {!configCollapsed && (
           <>
-        <div className="template-config-fields">
+        <div className="workflow-config-fields">
           <Field label="Name">
             <input
               value={draft.name}
@@ -881,6 +922,96 @@ export function TemplateEditorPage() {
               }
             />
           </Field>
+          <Field
+            label="Default execution worker"
+            hint="Automated nodes run on this execution worker unless they override it. Leave empty for local."
+          >
+            <input
+              list="workflow-worker-options"
+              value={draft.worker ?? ''}
+              placeholder="local"
+              onChange={(event) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  worker: event.target.value.trim() || undefined,
+                }))
+              }
+            />
+            <datalist id="workflow-worker-options">
+              <option value="local" />
+              {workerList.map((worker) => (
+                <option key={worker.name} value={worker.name} />
+              ))}
+            </datalist>
+          </Field>
+        </div>
+        <div className="sidebar-section">
+          <div className="card-head">
+            <h3>Return paths</h3>
+          </div>
+          <p className="muted small">
+            Choose paths that remote attempts should send back. A path may name a file or folder
+            and may not exist when the workflow is saved. Mark it Required to fail the attempt
+            when the path is missing at runtime. Required outputs, the result, execution logs,
+            and session records always return. This does not affect local execution.
+          </p>
+          <div className="io-row">
+            <input
+              value={returnPathDraft}
+              placeholder="artifacts/report.md or artifacts"
+              aria-label="Path to return"
+              onChange={(event) => setReturnPathDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  addReturnPath(returnPathDraft, returnPathRequired);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="button small"
+              disabled={!returnPathDraft.trim()}
+              onClick={() => addReturnPath(returnPathDraft, returnPathRequired)}
+            >
+              Add path
+            </button>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={returnPathRequired}
+                onChange={(event) => setReturnPathRequired(event.target.checked)}
+              />
+              Required
+            </label>
+          </div>
+          {(draft.return_paths ?? []).length > 0 && (
+            <div className="return-path-list">
+              {draft.return_paths.map((item) => (
+                <span className="return-path-item" key={item.path}>
+                  <code>{item.path}</code>
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={item.required}
+                      onChange={(event) =>
+                        setReturnPathMustExist(item.path, event.target.checked)
+                      }
+                    />
+                    Required
+                  </label>
+                  <button
+                    type="button"
+                    className="button small"
+                    aria-label={`Remove return path ${item.path}`}
+                    onClick={() => removeReturnPath(item.path)}
+                  >
+                    Remove
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="sidebar-section">
           <div className="card-head">
@@ -983,9 +1114,9 @@ export function TemplateEditorPage() {
         </div>
       )}
 
-      <div className="template-editor">
-        <div className="card template-canvas-card">
-          <div className="flow-canvas template-flow-canvas">
+      <div className="workflow-editor">
+        <div className="card workflow-canvas-card">
+          <div className="flow-canvas workflow-flow-canvas">
             <ReactFlow
               key={flowKey}
               nodes={rfNodes}
@@ -1027,34 +1158,34 @@ export function TemplateEditorPage() {
           </div>
         </div>
 
-        <div className="template-sidebar">
+        <div className="workflow-sidebar">
           <div className="card">
             <div className="card-head">
-              <h2>Node cards</h2>
-              <Link to="/node-cards" className="muted small">
-                Manage cards
+              <h2>Nodes</h2>
+              <Link to="/nodes" className="muted small">
+                Manage nodes
               </Link>
             </div>
-            {cardList.length === 0 ? (
-              <p className="muted small">No node cards yet. Create one in the Node Card Library.</p>
+            {nodeList.length === 0 ? (
+              <p className="muted small">No nodes yet. Create one in the Node Library.</p>
             ) : (
-              <div className="node-card-palette-list">
-                {cardList.map((card) => (
+              <div className="node-palette-list">
+                {nodeList.map((node) => (
                   <button
-                    key={card.id}
+                    key={node.id}
                     type="button"
-                    className="node-card-button"
-                    title={card.description || `Add node from ${card.name}`}
-                    onClick={() => addNodeFromCard(card)}
+                    className="node-palette-button"
+                    title={node.description || `Add node from ${node.name}`}
+                    onClick={() => addNode(node)}
                   >
-                    <span className="node-card-button-title">{card.name}</span>
+                    <span className="node-palette-button-title">{node.name}</span>
                     <span className="muted small">
-                      {passMethodLabel(card.pass_method)}
-                      {card.hasAi
-                        ? ` · ${runtimeName(card.ai?.agent ?? card.defaultAgent)}${
-                            card.ai?.model ? ` / ${card.ai.model}` : ''
+                      {passMethodLabel(node.pass_method)}
+                      {node.hasAi
+                        ? ` · ${runtimeName(node.ai?.agent ?? node.defaultAgent)}${
+                            node.ai?.model ? ` / ${node.ai.model}` : ''
                           }`
-                        : card.script
+                        : node.script
                           ? ' · TypeScript script'
                           : ''}
                     </span>
@@ -1088,7 +1219,7 @@ export function TemplateEditorPage() {
               ))}
             </div>
             <div className="button-row quick-node-actions">
-              <button type="button" className="button small" onClick={addNode}>
+              <button type="button" className="button small" onClick={addBlankNode}>
                 + Add node
               </button>
             </div>
@@ -1152,16 +1283,16 @@ export function TemplateEditorPage() {
                   onChange={(event) => updateNode(selectedNode.id, { title: event.target.value })}
                 />
               </Field>
-              {selectedNode.card && (
+              {selectedNode.node_ref && (
                 <p className="muted small">
-                  From node card “{selectedNode.card.name}”. Changes to the card do not modify existing nodes.
+                  From node “{selectedNode.node_ref.name}”. Changes to the node do not modify existing workflow nodes.
                 </p>
               )}
               <Field label="Pass method" hint="How this node becomes passed.">
                 <select
                   value={selectedNode.pass_method}
                   onChange={(event) =>
-                    setPassMethod(selectedNode.id, event.target.value as NodeDefinition['pass_method'])
+                    setPassMethod(selectedNode.id, event.target.value as WorkflowNode['pass_method'])
                   }
                 >
                   {passMethods.map((method) => (
@@ -1184,6 +1315,29 @@ export function TemplateEditorPage() {
                   }
                 />
               </Field>
+              {(selectedNode.ai || selectedNode.script) && (
+                <Field
+                  label="Execution worker"
+                  hint={`Leave empty to use the workflow default (${draft.worker ?? 'local'}).`}
+                >
+                  <input
+                    list="workflow-node-worker-options"
+                    value={selectedNode.worker ?? ''}
+                    placeholder={draft.worker ?? 'local'}
+                    onChange={(event) =>
+                      updateNode(selectedNode.id, {
+                        worker: event.target.value.trim() || undefined,
+                      })
+                    }
+                  />
+                  <datalist id="workflow-node-worker-options">
+                    <option value="local" />
+                    {workerList.map((worker) => (
+                      <option key={worker.name} value={worker.name} />
+                    ))}
+                  </datalist>
+                </Field>
+              )}
               {selectedNode.pass_method === 'review' && (
                 <Field label="Rework target" hint="Required for review nodes; must be an ancestor.">
                   <select

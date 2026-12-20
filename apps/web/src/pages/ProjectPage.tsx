@@ -104,11 +104,11 @@ function eventLabel(
     case 'node.phase_changed':
       return `Phase changed${node}`;
     case 'node.ai.attempt_started':
-      return `Worker run started${node}`;
+      return `Automation run started${node}`;
     case 'node.ai.attempt_finished':
-      return `Worker run finished${node}`;
+      return `Automation run finished${node}`;
     case 'node.ai.attempt_aborted_by_owner':
-      return `Worker run stopped by owner${node}`;
+      return `Automation run stopped by owner${node}`;
     case 'node.ai.question_asked':
       return `Agent question asked${node}`;
     case 'node.ai.question_answered':
@@ -284,7 +284,11 @@ export function ProjectPage() {
       <PageHeader
         breadcrumb={<Link to="/projects">← Projects</Link>}
         title={meta.name}
-        subtitle={<>Template: {meta.template.name}</>}
+        subtitle={
+          meta.source.blueprint
+            ? <>Blueprint: {meta.source.blueprint.name}</>
+            : <>Workflow: {meta.source.segments[0]?.workflow.name ?? 'Unknown'}</>
+        }
         actions={
           <>
             <Link className="button" to={`/projects/${projectId}/files`}>
@@ -306,11 +310,22 @@ export function ProjectPage() {
           </>
         }
       />
+      {(meta.source.blueprint || meta.source.segments.length > 1) && (
+        <div className="muted small" style={{ marginBottom: 12 }}>
+          Sources:{' '}
+          {meta.source.segments
+            .map(
+              (segment) =>
+                `${segment.name} (${segment.workflow.id} rev ${segment.workflow.revision})`,
+            )
+            .join(' · ')}
+        </div>
+      )}
       <ErrorBanner message={start.error ? errorMessage(start.error) : null} />
       {corrupt && (
         <div className="banner error">
           This project&apos;s workflow file was changed after creation, so it is locked. Restore it or create a
-          new project from the template.
+          new project from the workflow.
         </div>
       )}
       {!meta.started_at && !corrupt && (
@@ -387,7 +402,8 @@ export function ProjectPage() {
                     <div className="node-list-main">
                       <div className="node-list-title">{def.title}</div>
                       <div className="muted small">
-                        <PassMethodLabel method={def.pass_method} />
+                        <PassMethodLabel method={def.pass_method} /> · Runs on{' '}
+                        <code>{def.worker ?? 'local'}</code>
                       </div>
                       {preview && (
                         <div className="question-preview">

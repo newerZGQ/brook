@@ -5,7 +5,7 @@ import type {
   AskUserLevel,
   ChangeRequest,
   Comment,
-  NodeDefinition,
+  WorkflowNode,
   NodeState,
 } from '@brook/contracts';
 import { askUserLevelLimit } from '@brook/contracts';
@@ -48,7 +48,7 @@ export interface AttemptSummary {
 export interface NodeDetail {
   projectId: string;
   nodeId: string;
-  definition: NodeDefinition;
+  definition: WorkflowNode;
   state: NodeState;
   inputs: IoAvailability[];
   outputs: IoAvailability[];
@@ -113,7 +113,7 @@ function ioStatus(
 }
 
 function availableActions(
-  def: NodeDefinition,
+  def: WorkflowNode,
   node: NodeState,
   probe: FsWorkspaceProbe,
   hasAncestors: boolean,
@@ -131,10 +131,14 @@ function availableActions(
   if (node.status === 'running' && node.phase === 'awaiting_answer') {
     actions.push('stop-agent');
   }
+  if (node.status === 'running' && node.phase === 'waiting_for_worker') {
+    actions.push('cancel-waiting');
+  }
   if (node.status === 'running' && def.pass_method === 'owner_submit') {
     if (
       node.phase !== 'ai_drafting' &&
       node.phase !== 'awaiting_answer' &&
+      node.phase !== 'waiting_for_worker' &&
       node.phase !== 'waiting_for_human' &&
       probe.inputsSatisfied(def) &&
       probe.requiredOutputsNonEmpty(def)
@@ -252,6 +256,8 @@ export async function buildNodeDetail(
     attempts: await readAttempts(projectDir, nodeId),
     outputsLocked:
       state.status === 'running' &&
-      (state.phase === 'ai_drafting' || state.phase === 'awaiting_answer'),
+      (state.phase === 'ai_drafting' ||
+        state.phase === 'awaiting_answer' ||
+        state.phase === 'waiting_for_worker'),
   };
 }

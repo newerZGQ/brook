@@ -1,0 +1,340 @@
+import {
+  blueprintSchema,
+  workflowDefaultsSchema,
+  type Blueprint,
+  type BlueprintEndpoint,
+  type InitialInputDocument,
+  type ProjectSource,
+  type ProjectWorkflow,
+  type ValidationIssue,
+  type ValidationResult,
+  type WorkflowDefinition,
+} from '@brook/contracts';
+import {
+  normalizeWorkflowDefinition,
+  validateWorkflowDefinition,
+  type ValidateWorkflowOptions,
+} from './workflow.js';
+
+export interface BlueprintCompilation {
+  result: ValidationResult;
+  workflow?: ProjectWorkflow;
+  initialInputs: InitialInputDocument[];
+  source: ProjectSource;
+}
+
+export function sourceFromWorkflow(workflow: WorkflowDefinition): ProjectSource {
+  return {
+    segments: [
+      {
+        key: 'main',
+        name: workflow.name,
+        workflow: {
+          id: workflow.id,
+          name: workflow.name,
+          revision: workflow.revision,
+        },
+      },
+    ],
+  };
+}
+
+export function projectWorkflowKey(input: { segmentIndex: number; nodeId: string }): string {
+  return `seg-${input.segmentIndex + 1}-${input.nodeId}`;
+}
+
+function inputSignature(input: InitialInputDocument): string {
+  return JSON.stringify({
+    type: input.type,
+    path: input.path ?? '',
+    name: input.name ?? '',
+    content: input.type === 'file' ? input.content : '',
+    value: input.type === 'string' ? input.value ?? '' : '',
+    encoding: input.type === 'file' ? input.encoding : 'utf8',
+  });
+}
+
+function error(
+  errors: ValidationIssue[],
+  code: string,
+  message: string,
+  nodeId?: string,
+): void {
+  errors.push({
+    code,
+    message,
+    ...(nodeId ? { nodeId } : {}),
+    severity: 'error',
+  });
+}
+
+/**
+ * Validate a blueprint and compile its segment snapshots into one project
+ * workflow. Compilation is deterministic and does not read workflow libraries:
+ * the blueprint contains all source definitions it needs.
+ */
+export function compileBlueprint(
+  input: Blueprint,
+  options: ValidateWorkflowOptions = {},
+): BlueprintCompilation {
+  const parsed = blueprintSchema.safeParse(input);
+  const source: ProjectSource = {
+    blueprint: { id: typeof input.id === 'string' ? input.id : '', name: input.name ?? '' },
+    segments: Array.isArray(input.segments)
+      ? input.segments.map((segment) => ({
+          key: segment.key,
+          name: segment.name,
+          workflow: {
+            id: segment.workflow.id,
+            name: segment.workflow.name,
+            revision: segment.workflow.revision,
+          },
+        }))
+      : [],
+  };
+  if (!parsed.success) {
+    return {
+      result: {
+        valid: false,
+        errors: parsed.error.issues.map((issue) => ({
+          code: 'schema',
+          message: `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+          path: issue.path.join('.'),
+          severity: 'error' as const,
+        })),
+        warnings: [],
+      },
+      initialInputs: [],
+      source,
+    };
+  }
+
+  const blueprint = parsed.data;
+  const errors: ValidationIssue[] = [];
+  const warnings: ValidationIssue[] = [];
+  const initialInputs: InitialInputDocument[] = [];
+  const initialInputPaths = new Map<string, string>();
+  const initialStringNames = new Map<string, string>();
+  const compiledNodes = [];
+  const compiledEdges = [];
+  const compiledRework: Record<string, string> = {};
+  const segmentIndexes = new Map<string, number>();
+  const nodeIds = new Map<string, string>();
+  const refKey = (endpoint: BlueprintEndpoint): string => `${endpoint.segment}\0${endpoint.node}`;
+
+  for (const [index, segment] of blueprint.segments.entries()) {
+    if (segmentIndexes.has(segment.key)) {
+      error(errors, 'duplicate_segment_key', `segment key "${segment.key}" is duplicated`);
+      continue;
+    }
+    segmentIndexes.set(segment.key, index);
+
+    let normalized;
+    try {
+      normalized = normalizeWorkflowDefinition(segment.workflow);
+    } catch (err) {
+      error(
+        errors,
+        'workflow_invalid',
+        `segment "${segment.key}" (${segment.workflow.id}): ${String((err as Error).message ?? err)}`,
+      );
+      continue;
+    }
+
+    for (const node of normalized.nodes) {
+      const compiledId = projectWorkflowKey({ segmentIndex: index, nodeId: node.id });
+      if (compiledId.length > 80) {
+        error(
+          errors,
+          'compiled_node_id_too_long',
+          `segment "${segment.key}" node "${node.id}" produces a node id longer than 80 characters`,
+        );
+      }
+      const key = `${segment.key}\0${node.id}`;
+      if (nodeIds.has(key)) {
+        error(errors, 'duplicate_node_id', `segment "${segment.key}" declares node "${node.id}" twice`);
+        continue;
+      }
+      nodeIds.set(key, compiledId);
+      compiledNodes.push({
+        ...node,
+        id: compiledId,
+        source_segment: segment.key,
+        source_node: node.id,
+      });
+    }
+    for (const edge of normalized.edges) {
+      const from = nodeIds.get(`${segment.key}\0${edge.from}`);
+      const to = nodeIds.get(`${segment.key}\0${edge.to}`);
+      if (!from || !to) {
+        error(
+          errors,
+          'edge_target_missing',
+          `segment "${segment.key}" edge ${edge.from} -> ${edge.to} references a missing node`,
+        );
+        continue;
+      }
+      compiledEdges.push({ from, to });
+    }
+    for (const [fromId, toId] of Object.entries(normalized.rework)) {
+      const from = nodeIds.get(`${segment.key}\0${fromId}`);
+      const to = nodeIds.get(`${segment.key}\0${toId}`);
+      if (!from || !to) {
+        error(
+          errors,
+          'rework_target_missing',
+          `segment "${segment.key}" rework ${fromId} -> ${toId} references a missing node`,
+        );
+        continue;
+      }
+      compiledRework[from] = to;
+    }
+
+    for (const item of segment.workflow.initial_inputs) {
+      const path = item.path ?? '';
+      const label = `segment "${segment.key}" initial input${path ? ` ${path}` : ''}`;
+      if (!path) {
+        error(errors, 'initial_input_path_missing', `${label}: path is missing`);
+        continue;
+      }
+      const previousPath = initialInputPaths.get(path);
+      if (previousPath !== undefined && previousPath !== inputSignature(item)) {
+        error(
+          errors,
+          'initial_input_conflict',
+          `${label} conflicts with another initial input at the same path`,
+        );
+        continue;
+      }
+      if (item.type === 'string') {
+        const name = item.name?.trim() ?? '';
+        if (!name) {
+          error(errors, 'initial_input_name_missing', `${label}: string name is missing`);
+          continue;
+        }
+        const previousName = initialStringNames.get(name);
+        if (previousName !== undefined && previousName !== path) {
+          error(
+            errors,
+            'initial_input_name_conflict',
+            `${label} reuses string input name "${name}" from another path`,
+          );
+          continue;
+        }
+        initialStringNames.set(name, path);
+      }
+      if (previousPath === inputSignature(item)) continue;
+      initialInputPaths.set(path, inputSignature(item));
+      initialInputs.push(item);
+    }
+  }
+
+  for (const handoff of blueprint.handoffs) {
+    const from = nodeIds.get(refKey(handoff.from));
+    const to = nodeIds.get(refKey(handoff.to));
+    if (!from || !to) {
+      error(
+        errors,
+        'handoff_target_missing',
+        `handoff ${handoff.from.segment}/${handoff.from.node} -> ${handoff.to.segment}/${handoff.to.node} references a missing node`,
+      );
+      continue;
+    }
+    if (handoff.from.segment === handoff.to.segment) {
+      error(
+        errors,
+        'handoff_within_segment',
+        `handoff ${handoff.from.segment}/${handoff.from.node} -> ${handoff.to.segment}/${handoff.to.node} must cross workflows`,
+      );
+      continue;
+    }
+    compiledEdges.push({ from, to });
+  }
+
+  if (blueprint.segments.length > 1) {
+    const parent = new Map(blueprint.segments.map((segment) => [segment.key, segment.key]));
+    const find = (key: string): string => {
+      let current = key;
+      while (parent.get(current) !== current) {
+        const next = parent.get(current)!;
+        parent.set(current, parent.get(next) ?? next);
+        current = next;
+      }
+      return current;
+    };
+    const union = (left: string, right: string): void => {
+      const a = find(left);
+      const b = find(right);
+      if (a !== b) parent.set(a, b);
+    };
+    for (const handoff of blueprint.handoffs) {
+      if (segmentIndexes.has(handoff.from.segment) && segmentIndexes.has(handoff.to.segment)) {
+        union(handoff.from.segment, handoff.to.segment);
+      }
+    }
+    const roots = new Set(blueprint.segments.map((segment) => find(segment.key)));
+    if (roots.size > 1) {
+      error(
+        errors,
+        'segments_disconnected',
+        'all workflow segments must be connected into one project flow by handoffs',
+      );
+    }
+  }
+
+  for (const rework of blueprint.rework) {
+    const from = nodeIds.get(refKey(rework.from));
+    const to = nodeIds.get(refKey(rework.to));
+    if (!from || !to) {
+      error(
+        errors,
+        'rework_target_missing',
+        `rework ${rework.from.segment}/${rework.from.node} -> ${rework.to.segment}/${rework.to.node} references a missing node`,
+      );
+      continue;
+    }
+    // A blueprint may explicitly choose a cross-segment default target for a
+    // review node; the combined validation below still requires it to be an
+    // ancestor of that review node.
+    compiledRework[from] = to;
+  }
+
+  const combined: WorkflowDefinition = {
+    schema: 'workflow-definition/v1',
+    id: blueprint.id,
+    name: blueprint.name,
+    revision: 1,
+    ...(blueprint.description ? { description: blueprint.description } : {}),
+    initial_inputs: initialInputs,
+    return_paths: [],
+    defaults: workflowDefaultsSchema.parse({}),
+    nodes: compiledNodes,
+    edges: compiledEdges,
+    rework: compiledRework,
+  };
+  const validation = validateWorkflowDefinition(combined, options);
+  const allErrors = [...errors, ...validation.result.errors.filter((item) => !item.code.startsWith('unknown_'))];
+  const allWarnings = [...warnings, ...validation.result.warnings];
+  const valid = allErrors.length === 0;
+  if (!validation.workflow || !valid) {
+    return {
+      result: { valid: false, errors: allErrors, warnings: allWarnings },
+      initialInputs,
+      source,
+    };
+  }
+  return {
+    result: { valid, errors: [], warnings: allWarnings },
+    workflow: {
+      schema: 'workflow/v1',
+      name: blueprint.name,
+      ...(blueprint.description ? { description: blueprint.description } : {}),
+      defaults: workflowDefaultsSchema.parse(validation.workflow.defaults ?? {}),
+      nodes: validation.workflow.nodes,
+      edges: validation.workflow.edges,
+      rework: validation.workflow.rework,
+    },
+    initialInputs,
+    source,
+  };
+}

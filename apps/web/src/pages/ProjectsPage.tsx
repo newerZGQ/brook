@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api';
-import { useProjects, useTemplates } from '../hooks';
+import { useBlueprints, useProjects, useWorkflows } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -19,23 +19,31 @@ import type { ProjectResponse, ProjectSummary } from '../types';
 
 export function ProjectsPage() {
   const projects = useProjects();
-  const templates = useTemplates();
+  const workflows = useWorkflows();
+  const blueprints = useBlueprints();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
-  const [templateId, setTemplateId] = useState('');
+  const [sourceKind, setSourceKind] = useState<'blueprint' | 'workflow'>('workflow');
+  const [blueprintId, setBlueprintId] = useState('');
+  const [workflowId, setWorkflowId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const templateList = templates.data ?? [];
-  const effectiveTemplateId =
-    templateId || templateList.find((t) => t.id === 'requirements-development')?.id || templateList[0]?.id || '';
+  const workflowList = workflows.data ?? [];
+  const blueprintList = blueprints.data ?? [];
+  const effectiveBlueprintId = blueprintId || blueprintList[0]?.id || '';
+  const effectiveWorkflowId =
+    workflowId || workflowList.find((t) => t.id === 'requirements-development')?.id || workflowList[0]?.id || '';
 
   const createProject = useMutation({
     mutationFn: () =>
       api<ProjectResponse>('/api/projects', {
         method: 'POST',
-        body: { name, templateId: effectiveTemplateId },
+        body:
+          sourceKind === 'blueprint'
+            ? { name, blueprintId: effectiveBlueprintId }
+            : { name, workflowId: effectiveWorkflowId },
       }),
     onSuccess: (project) => {
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -48,7 +56,9 @@ export function ProjectsPage() {
   const openCreate = () => {
     setFormError(null);
     setName('');
-    setTemplateId(effectiveTemplateId);
+    setSourceKind(blueprintList.length > 0 ? 'blueprint' : 'workflow');
+    setBlueprintId(effectiveBlueprintId);
+    setWorkflowId(effectiveWorkflowId);
     setShowCreate(true);
   };
 
@@ -75,7 +85,7 @@ export function ProjectsPage() {
             </button>
           }
         >
-          <p>Create a project from a workflow template to get started.</p>
+          <p>Create a project from a workflow to get started.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
@@ -97,7 +107,11 @@ export function ProjectsPage() {
               <button
                 type="button"
                 className="button primary"
-                disabled={!name.trim() || !effectiveTemplateId || createProject.isPending}
+                disabled={
+                  !name.trim() ||
+                  (sourceKind === 'blueprint' ? !effectiveBlueprintId : !effectiveWorkflowId) ||
+                  createProject.isPending
+                }
                 onClick={() => {
                   setFormError(null);
                   createProject.mutate();
@@ -117,22 +131,66 @@ export function ProjectsPage() {
               autoFocus
             />
           </Field>
-          <Field
-            label="Workflow template"
-            hint="Copied into the project with its initial inputs. The project is not started automatically."
-          >
-            <select
-              value={effectiveTemplateId}
-              onChange={(event) => setTemplateId(event.target.value)}
-            >
-              {templateList.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name}
-                </option>
-              ))}
-            </select>
+          <Field label="Start from">
+            <div className="button-row">
+              <label className="checkbox">
+                <input
+                  type="radio"
+                  checked={sourceKind === 'blueprint'}
+                  disabled={blueprintList.length === 0}
+                  onChange={() => setSourceKind('blueprint')}
+                />
+                Blueprint
+              </label>
+              <label className="checkbox">
+                <input
+                  type="radio"
+                  checked={sourceKind === 'workflow'}
+                  disabled={workflowList.length === 0}
+                  onChange={() => setSourceKind('workflow')}
+                />
+                Single workflow
+              </label>
+            </div>
           </Field>
-          {templates.error && <ErrorBanner message={errorMessage(templates.error)} />}
+          {sourceKind === 'blueprint' ? (
+            <Field
+              label="Blueprint"
+              hint="The blueprint's workflows and connections are copied into the project. The project is not started automatically."
+            >
+              <select
+                value={effectiveBlueprintId}
+                onChange={(event) => setBlueprintId(event.target.value)}
+              >
+                {blueprintList.map((blueprint) => (
+                  <option key={blueprint.id} value={blueprint.id}>
+                    {blueprint.name}
+                    {blueprint.validation.valid ? '' : ' (invalid)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : (
+            <Field
+              label="Workflow"
+              hint="Copied into the project with its initial inputs. The project is not started automatically."
+            >
+              <select
+                value={effectiveWorkflowId}
+                onChange={(event) => setWorkflowId(event.target.value)}
+              >
+                {workflowList.map((workflow) => (
+                  <option key={workflow.id} value={workflow.id}>
+                    {workflow.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {sourceKind === 'blueprint' && blueprints.error && (
+            <ErrorBanner message={errorMessage(blueprints.error)} />
+          )}
+          {workflows.error && <ErrorBanner message={errorMessage(workflows.error)} />}
         </Modal>
       )}
     </div>
@@ -148,7 +206,9 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
             {project.name}
           </Link>
           <div className="muted small">
-            Template: {project.template.name}
+            {project.source.blueprint
+              ? `Blueprint: ${project.source.blueprint.name}`
+              : `Workflow: ${project.source.segments[0]?.workflow.name ?? 'Unknown'}`}
           </div>
         </div>
         <ProjectStatusBadge status={project.status} />

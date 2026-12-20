@@ -33,8 +33,9 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     env: {},
     ai: { concurrency: 1 },
     paths: {
-      templates: path.join(appDataDir, 'templates'),
-      nodeCards: path.join(appDataDir, 'node-cards'),
+      workflows: path.join(appDataDir, 'workflows'),
+      nodes: path.join(appDataDir, 'nodes'),
+      blueprints: path.join(appDataDir, 'blueprints'),
       projects: path.join(appDataDir, 'projects'),
     },
   });
@@ -56,6 +57,62 @@ function applyEnvOverrides(config: AppConfig): AppConfig {
   return config;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Move the two old default library directories and rewrite their path keys.
+ * Custom directories are left where they are; only the config keys are renamed.
+ */
+async function migrateLegacyPathKeys(
+  appDataDir: string,
+  raw: Record<string, unknown>,
+): Promise<boolean> {
+  if (!isRecord(raw.paths)) return false;
+  const paths = raw.paths;
+  let changed = false;
+
+  const pairs = [
+    { legacy: 'templates', current: 'workflows', legacyDir: 'templates', currentDir: 'workflows' },
+    { legacy: 'nodeCards', current: 'nodes', legacyDir: 'node-cards', currentDir: 'nodes' },
+  ] as const;
+
+  for (const pair of pairs) {
+    if (!(pair.legacy in paths)) continue;
+    const legacyValue = paths[pair.legacy];
+    if (paths[pair.current] === undefined && typeof legacyValue === 'string' && legacyValue.length > 0) {
+      const legacyAbsolute = path.isAbsolute(legacyValue)
+        ? path.normalize(legacyValue)
+        : path.resolve(appDataDir, legacyValue);
+      const legacyDefault = path.join(appDataDir, pair.legacyDir);
+      const currentDefault = path.join(appDataDir, pair.currentDir);
+      if (legacyAbsolute === path.normalize(legacyDefault)) {
+        const oldExists = await fs.access(legacyDefault).then(() => true).catch(() => false);
+        const newExists = await fs.access(currentDefault).then(() => true).catch(() => false);
+        let useCurrent = false;
+        if (oldExists && !newExists) {
+          await fs.rename(legacyDefault, currentDefault);
+          useCurrent = true;
+        } else if (!oldExists && newExists) {
+          useCurrent = true;
+        } else if (!oldExists && !newExists) {
+          useCurrent = true;
+        }
+        // When both directories exist, keep the configured old one rather than
+        // silently switching to a possibly unrelated directory.
+        paths[pair.current] = useCurrent ? currentDefault : legacyAbsolute;
+      } else {
+        paths[pair.current] = legacyValue;
+      }
+    }
+    delete paths[pair.legacy];
+    changed = true;
+  }
+
+  return changed;
+}
+
 export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -68,9 +125,24 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
     await atomicWrite(configPath, toYaml(created));
     return created;
   }
-  const parsed = applyEnvOverrides(appConfigSchema.parse(YAML.parse(raw) ?? {}));
-  parsed.paths.templates = resolvePath(appDataDir, parsed.paths.templates, path.join(appDataDir, 'templates'));
-  parsed.paths.nodeCards = resolvePath(appDataDir, parsed.paths.nodeCards, path.join(appDataDir, 'node-cards'));
+  let fileObject = YAML.parse(raw) ?? {};
+  let migrated = false;
+  if (isRecord(fileObject)) {
+    migrated = await migrateLegacyPathKeys(appDataDir, fileObject);
+    if (migrated) {
+      await atomicWrite(configPath, toYaml(fileObject));
+    }
+  } else {
+    fileObject = {};
+  }
+  const parsed = applyEnvOverrides(appConfigSchema.parse(fileObject));
+  parsed.paths.workflows = resolvePath(appDataDir, parsed.paths.workflows, path.join(appDataDir, 'workflows'));
+  parsed.paths.nodes = resolvePath(appDataDir, parsed.paths.nodes, path.join(appDataDir, 'nodes'));
+  parsed.paths.blueprints = resolvePath(
+    appDataDir,
+    parsed.paths.blueprints,
+    path.join(appDataDir, 'blueprints'),
+  );
   parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
   return parsed;
 }

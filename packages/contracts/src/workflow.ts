@@ -20,7 +20,7 @@ export const initialInputTypeSchema = z.enum(['file', 'string']);
 export type InitialInputType = z.infer<typeof initialInputTypeSchema>;
 
 /**
- * An initial input that every project created from the template starts with.
+ * An initial input that every project created from the workflow starts with.
  *
  * - `file` inputs carry a workspace-relative `path` and are materialized under
  *   `workspace/` at project creation. Text documents use UTF-8; uploaded
@@ -64,8 +64,8 @@ export const aiSpecSchema = z.object({
   retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),
   /**
-   * Card/node-level agent question policy. Missing means `off` for legacy
-   * definitions; new AI cards/nodes are created with an explicit level.
+   * Workflow-node or reusable-node question policy. Missing means `off` for
+   * legacy definitions; new definitions use an explicit level.
    */
   ask_user_level: askUserLevelSchema.optional(),
 });
@@ -84,21 +84,40 @@ export const scriptSpecSchema = z.object({
 });
 export type ScriptSpec = z.infer<typeof scriptSpecSchema>;
 
-export const nodeIdSchema = z
+export const workflowNodeIdSchema = z
   .string()
   .min(1)
   .max(80)
   .regex(/^[a-z0-9][a-z0-9-]*$/, 'node id must match ^[a-z0-9][a-z0-9-]*$');
 
-export const nodeCardRefSchema = z.object({
+export const workerTargetSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'worker name must match ^[a-z0-9][a-z0-9-]*$');
+
+export const nodeRefSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
 });
-export type NodeCardRef = z.infer<typeof nodeCardRefSchema>;
+export type NodeRef = z.infer<typeof nodeRefSchema>;
 
-export const nodeDefSchema = z.object({
-  id: nodeIdSchema,
+export const returnPathSpecSchema = z.object({
+  /** Workspace-relative file or folder path. It may not exist at definition time. */
+  path: z.string().min(1),
+  /** A required path must be present in the returned attempt content. */
+  required: z.boolean().default(false),
+});
+export type ReturnPathSpec = z.infer<typeof returnPathSpecSchema>;
+
+const returnPathValueSchema = z.union([
+  z.string().min(1).transform((value) => ({ path: value, required: false })),
+  returnPathSpecSchema,
+]);
+
+export const workflowNodeSchema = z.object({
+  id: workflowNodeIdSchema,
   title: z.string().min(1),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
@@ -106,14 +125,21 @@ export const nodeDefSchema = z.object({
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
-  /** Provenance when the node was instantiated from a reusable node card. */
-  card: nodeCardRefSchema.optional(),
+  /** Provenance when this workflow node was instantiated from a reusable node. */
+  node_ref: nodeRefSchema.optional(),
+  /** Origin inside a reusable workflow before blueprint compilation. */
+  source_segment: z.string().optional(),
+  source_node: z.string().optional(),
+  /** Execution worker override. Absent uses the workflow default. */
+  worker: workerTargetSchema.optional(),
+  /** Paths returned from remote attempts, copied during compilation. */
+  return_paths: z.array(returnPathValueSchema).optional(),
 });
-export type NodeDefinition = z.infer<typeof nodeDefSchema>;
+export type WorkflowNode = z.infer<typeof workflowNodeSchema>;
 
 export const edgeSchema = z.object({
-  from: nodeIdSchema,
-  to: nodeIdSchema,
+  from: workflowNodeIdSchema,
+  to: workflowNodeIdSchema,
 });
 export type EdgeDefinition = z.infer<typeof edgeSchema>;
 
@@ -124,36 +150,40 @@ export const workflowDefaultsSchema = z.object({
 });
 export type WorkflowDefaults = z.infer<typeof workflowDefaultsSchema>;
 
-export const templateSchema = z.object({
-  schema: z.literal('workflow-template/v1'),
+export const workflowDefinitionSchema = z.object({
+  schema: z.literal('workflow-definition/v1'),
   id: z.string().min(1).max(100),
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
   /** Documents copied into `workspace/` whenever a project is created. */
   initial_inputs: z.array(initialInputDocumentSchema).default([]),
+  /** Default execution worker for automated nodes. `local` when absent. */
+  worker: workerTargetSchema.optional(),
+  /** Extra paths returned from remote attempts. Required outputs always return. */
+  return_paths: z.array(returnPathValueSchema).default([]),
   defaults: workflowDefaultsSchema.optional(),
-  nodes: z.array(nodeDefSchema).min(1),
+  nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   rework: z.record(z.string(), z.string()).default({}),
 });
-export type WorkflowTemplate = z.infer<typeof templateSchema>;
+export type WorkflowDefinition = z.infer<typeof workflowDefinitionSchema>;
 
-export const templateRefSchema = z.object({
+export const workflowRefSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
 });
-export type TemplateRef = z.infer<typeof templateRefSchema>;
+export type WorkflowRef = z.infer<typeof workflowRefSchema>;
 
 /**
- * Reusable node card template. A card holds the reusable configuration of one
- * workflow node (pass method, declared I/O, AI prompt, default agent profile,
- * limits). Adding a card to a workflow instantiates one node; the node can
- * then override fields, including which agent profile it uses.
+ * Reusable node definition. It holds the reusable configuration of one
+ * workflow node (pass method, declared I/O, AI prompt, agent runtime, limits).
+ * Adding it to a workflow instantiates one node; the instantiated workflow
+ * node can then override fields.
  */
-export const nodeCardSchema = z.object({
-  schema: z.literal('node-card/v1'),
+export const nodeSchema = z.object({
+  schema: z.literal('node/v1'),
   id: z.string().min(1).max(100),
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
@@ -165,38 +195,37 @@ export const nodeCardSchema = z.object({
   script: scriptSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
 });
-export type NodeCardTemplate = z.infer<typeof nodeCardSchema>;
+export type NodeDefinition = z.infer<typeof nodeSchema>;
 
 
-export const workflowSchema = z.object({
+export const projectWorkflowSchema = z.object({
   schema: z.literal('workflow/v1'),
   name: z.string().min(1),
   description: z.string().optional(),
-  source_template: templateRefSchema,
   defaults: workflowDefaultsSchema,
-  nodes: z.array(nodeDefSchema).min(1),
+  nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   rework: z.record(z.string(), z.string()).default({}),
 });
-export type WorkflowDefinition = z.infer<typeof workflowSchema>;
+export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
 
-export const templateValidationIssueSchema = z.object({
+export const validationIssueSchema = z.object({
   code: z.string(),
   message: z.string(),
   nodeId: z.string().optional(),
   path: z.string().optional(),
   severity: z.enum(['error', 'warning']).default('error'),
 });
-export type TemplateValidationIssue = z.infer<typeof templateValidationIssueSchema>;
+export type ValidationIssue = z.infer<typeof validationIssueSchema>;
 
-export const templateValidationResultSchema = z.object({
+export const validationResultSchema = z.object({
   valid: z.boolean(),
-  errors: z.array(templateValidationIssueSchema),
-  warnings: z.array(templateValidationIssueSchema),
+  errors: z.array(validationIssueSchema),
+  warnings: z.array(validationIssueSchema),
 });
-export type TemplateValidationResult = z.infer<typeof templateValidationResultSchema>;
+export type ValidationResult = z.infer<typeof validationResultSchema>;
 
-export const nodeCardSummarySchema = z.object({
+export const nodeSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
@@ -210,6 +239,6 @@ export const nodeCardSummarySchema = z.object({
   hasAi: z.boolean(),
   hasScript: z.boolean(),
   defaultAgent: z.string().optional(),
-  validation: templateValidationResultSchema,
+  validation: validationResultSchema,
 });
-export type NodeCardSummary = z.infer<typeof nodeCardSummarySchema>;
+export type NodeSummary = z.infer<typeof nodeSummarySchema>;

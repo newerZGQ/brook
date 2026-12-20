@@ -43,7 +43,7 @@ export interface TaskPackage {
   attempt: number;
   passMethod: string;
   prompt: string;
-  /** String initial inputs from the template, keyed by input name. */
+  /** String initial inputs from the workflow, keyed by input name. */
   variables: Record<string, string>;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
   outputs: Array<{ path: string; required: boolean; description?: string }>;
@@ -62,7 +62,7 @@ export interface TaskPackage {
     content: string;
   }>;
   openComments: Array<{ id: string; body: string }>;
-  /** Card/node-level question policy; `off` means no interactive human. */
+  /** Node-level question policy; `off` means no interactive human. */
   askUserLevel: AskUserLevel;
   /** Maximum number of questions the agent may create in this node round. */
   questionLimit: number;

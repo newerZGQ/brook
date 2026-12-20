@@ -83,7 +83,7 @@ through `CODEX_HOME` or `CODEX_API_KEY`/`OPENAI_API_KEY`. See
 `deploy/config.codex.example.yaml`. Use `sandboxMode`, `approvalPolicy`,
 `networkAccessEnabled`, and `webSearchMode` in the runtime options to tighten or adjust
 the Codex thread policy. To mix runtimes in one workflow, bind one logical agent profile
-to `runtime: dsh` and another to `runtime: codex`; each template node selects its agent
+to `runtime: dsh` and another to `runtime: codex`; each workflow node selects its agent
 profile independently.
 
 Run the app with the deployment environment configured:

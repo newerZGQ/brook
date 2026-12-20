@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { NodeState, WorkflowDefinition } from '@brook/contracts';
-import { REQUIREMENTS_DEVELOPMENT_TEMPLATE } from '../src/builtin-template.js';
-import { validateTemplate, workflowFromTemplate, analyzeGraph } from '../src/template.js';
+import type { NodeState, ProjectWorkflow } from '@brook/contracts';
+import { REQUIREMENTS_DEVELOPMENT_WORKFLOW } from '../src/builtin-workflow.js';
+import { validateWorkflowDefinition, projectWorkflowFromWorkflow, analyzeGraph } from '../src/workflow.js';
 import {
   applyReopen,
   applyRequestChanges,
@@ -55,9 +55,9 @@ function initialNode(nodeId: string): NodeState {
 }
 
 function setup() {
-  const outcome = validateTemplate(REQUIREMENTS_DEVELOPMENT_TEMPLATE);
+  const outcome = validateWorkflowDefinition(REQUIREMENTS_DEVELOPMENT_WORKFLOW);
   expect(outcome.result.valid).toBe(true);
-  const workflow: WorkflowDefinition = workflowFromTemplate(outcome.template!);
+  const workflow: ProjectWorkflow = projectWorkflowFromWorkflow(outcome.workflow!);
   const graph = analyzeGraph(
     workflow.nodes.map((n) => n.id),
     workflow.edges,

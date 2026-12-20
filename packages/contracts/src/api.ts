@@ -23,7 +23,10 @@ export type ApiError = z.infer<typeof apiErrorSchema>;
 
 export const createProjectSchema = z.object({
   name: z.string().min(1).max(200),
-  templateId: z.string().min(1),
+  workflowId: z.string().min(1).optional(),
+  blueprintId: z.string().min(1).optional(),
+}).refine((value) => Boolean(value.workflowId) !== Boolean(value.blueprintId), {
+  message: 'provide exactly one of workflowId or blueprintId',
 });
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 
@@ -56,12 +59,14 @@ export const createFileBodySchema = z.object({
 export const sseEventSchema = z.object({
   type: z.enum([
     'project.changed',
+    'project.node.changed',
     'node.changed',
     'inbox.changed',
     'workspace.changed',
     'attempt.changed',
-    'template.changed',
-    'node-card.changed',
+    'workflow.changed',
+    'blueprint.changed',
+    'worker.changed',
   ]),
   projectId: z.string().optional(),
   nodeId: z.string().optional(),

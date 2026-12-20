@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { WorkflowTemplate } from '@brook/contracts';
+import type { NodeDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useTemplates } from '../hooks';
+import { useNodes } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -12,88 +12,76 @@ import {
   Modal,
   PageHeader,
 } from '../components';
-import type { TemplateSummary } from '../types';
+import type { NodeSummary } from '../types';
 
-function starterTemplate(id: string, name: string): WorkflowTemplate {
+function starterNode(id: string, name: string): NodeDefinition {
   return {
-    schema: 'workflow-template/v1',
+    schema: 'node/v1',
     id,
     name,
     revision: 1,
     description: '',
-    initial_inputs: [
-      {
-        type: 'file',
-        path: 'inputs/notes.md',
-        description: 'Starting document for every project created from this template.',
-        content: '# Notes\n\nReplace this starter document with the initial input for the workflow.\n',
-        encoding: 'utf8',
-      },
-    ],
-    defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
-    nodes: [
-      {
-        id: 'step-1',
-        title: 'Step 1',
-        pass_method: 'owner_submit',
-        inputs: [],
-        outputs: [],
-      },
-    ],
-    edges: [],
-    rework: {},
+    pass_method: 'owner_submit',
+    inputs: [],
+    outputs: [],
   };
 }
 
-export function TemplatesPage() {
-  const templates = useTemplates();
+const passMethodLabels: Record<string, string> = {
+  owner_submit: 'Owner submit',
+  ai_ready: 'Automation ready',
+  review: 'Review',
+};
+
+export function NodesPage() {
+  const nodes = useNodes();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
-  const [showDuplicate, setShowDuplicate] = useState<TemplateSummary | null>(null);
+  const [showDuplicate, setShowDuplicate] = useState<NodeSummary | null>(null);
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
-  const [showDelete, setShowDelete] = useState<TemplateSummary | null>(null);
+  const [showDelete, setShowDelete] = useState<NodeSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
     mutationFn: () =>
-      api<WorkflowTemplate>('/api/templates', {
+      api<NodeDefinition>('/api/nodes', {
         method: 'POST',
-        body: { template: starterTemplate(newId.trim(), newName.trim()) },
+        body: { node: starterNode(newId.trim(), newName.trim()) },
       }),
-    onSuccess: (template) => {
-      void queryClient.invalidateQueries({ queryKey: ['templates'] });
+    onSuccess: (node) => {
+      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
       setShowCreate(false);
-      navigate(`/templates/${template.id}`);
+      navigate(`/nodes/${node.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const duplicate = useMutation({
     mutationFn: () =>
-      api<WorkflowTemplate>(`/api/templates/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
+      api<NodeDefinition>(`/api/nodes/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
         body: { newId: duplicateId.trim() },
       }),
-    onSuccess: (template) => {
-      void queryClient.invalidateQueries({ queryKey: ['templates'] });
+    onSuccess: (node) => {
+      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
       setShowDuplicate(null);
-      navigate(`/templates/${template.id}`);
+      navigate(`/nodes/${node.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const remove = useMutation({
     mutationFn: () =>
-      api<{ ok: boolean }>(`/api/templates/${encodeURIComponent(showDelete?.id ?? '')}`, {
+      api<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(showDelete?.id ?? '')}`, {
         method: 'DELETE',
         body: {},
         ifMatch: showDelete?.revision,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['templates'] });
+      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
       setShowDelete(null);
     },
     onError: (err) => setError(errorMessage(err)),
@@ -102,8 +90,8 @@ export function TemplatesPage() {
   return (
     <div>
       <PageHeader
-        title="Template Library"
-        subtitle="Templates for new projects; changes do not affect projects already created."
+        title="Node Library"
+        subtitle="Reusable nodes for workflows."
         actions={
           <button
             type="button"
@@ -115,52 +103,56 @@ export function TemplatesPage() {
               setShowCreate(true);
             }}
           >
-            New template
+            New node
           </button>
         }
       />
-      <ErrorBanner message={templates.error ? errorMessage(templates.error) : null} />
-      {templates.isLoading ? (
-        <Loading label="Loading templates…" />
-      ) : (templates.data ?? []).length === 0 ? (
-        <EmptyState title="No templates">
-          <p>Create a template to define a fixed workflow before creating projects.</p>
+      <ErrorBanner message={nodes.error ? errorMessage(nodes.error) : null} />
+      {nodes.isLoading ? (
+        <Loading label="Loading nodes…" />
+      ) : (nodes.data ?? []).length === 0 ? (
+        <EmptyState title="No nodes">
+          <p>Create a node to reuse it while assembling workflows.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
-          {(templates.data ?? []).map((template) => (
-            <div className="card template-card" key={template.id}>
+          {(nodes.data ?? []).map((node) => (
+            <div className="card node-item" key={node.id}>
               <div className="project-card-head">
                 <div>
-                  <Link to={`/templates/${template.id}`} className="card-title">
-                    {template.name}
+                  <Link to={`/nodes/${node.id}`} className="card-title">
+                    {node.name}
                   </Link>
                   <div className="muted small">
-                    {template.nodeCount} node{template.nodeCount === 1 ? '' : 's'} ·{' '}
-                    {template.initialInputCount} initial input{template.initialInputCount === 1 ? '' : 's'}
+                    {passMethodLabels[node.pass_method] ?? node.pass_method}
+                    {node.hasAi
+                      ? ` · AI automation${node.ai?.model ? ` / ${node.ai.model}` : ''}`
+                      : node.script
+                        ? ' · Script automation'
+                        : ' · Manual'}
                   </div>
                 </div>
-                {!template.validation.valid && <span className="pill bad">Invalid</span>}
+                {!node.validation.valid && <span className="pill bad">Invalid</span>}
               </div>
-              {template.description && <p className="muted small">{template.description}</p>}
-              {!template.validation.valid && (
+              {node.description && <p className="muted small">{node.description}</p>}
+              {!node.validation.valid && (
                 <div className="banner error">
-                  {template.validation.errors.slice(0, 3).map((issue) => (
+                  {node.validation.errors.slice(0, 3).map((issue) => (
                     <div key={issue.code + issue.message}>{issue.message}</div>
                   ))}
                 </div>
               )}
               <div className="button-row">
-                <Link className="button" to={`/templates/${template.id}`}>
-                  Edit template
+                <Link className="button" to={`/nodes/${node.id}`}>
+                  Edit node
                 </Link>
                 <button
                   type="button"
                   className="button ghost"
                   onClick={() => {
                     setError(null);
-                    setDuplicateId(`${template.id}-copy`);
-                    setShowDuplicate(template);
+                    setDuplicateId(`${node.id}-copy`);
+                    setShowDuplicate(node);
                   }}
                 >
                   Duplicate
@@ -170,7 +162,7 @@ export function TemplatesPage() {
                   className="button danger"
                   onClick={() => {
                     setError(null);
-                    setShowDelete(template);
+                    setShowDelete(node);
                   }}
                 >
                   Delete
@@ -183,7 +175,7 @@ export function TemplatesPage() {
 
       {showCreate && (
         <Modal
-          title="New template"
+          title="New node"
           onClose={() => setShowCreate(false)}
           footer={
             <>
@@ -196,19 +188,19 @@ export function TemplatesPage() {
                 disabled={!newId.trim() || !newName.trim() || create.isPending}
                 onClick={() => create.mutate()}
               >
-                {create.isPending ? 'Creating…' : 'Create template'}
+                {create.isPending ? 'Creating…' : 'Create node'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Template id" hint="Lowercase letters, digits, and hyphens.">
-            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="my-workflow" autoFocus />
+          <Field label="Node id" hint="Lowercase letters, digits, and hyphens.">
+            <input value={newId} onChange={(event) => setNewId(event.target.value)} placeholder="ai-draft" autoFocus />
           </Field>
           <Field label="Name">
-            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" />
+            <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" />
           </Field>
-          <p className="muted small">Starts with one owner-submit node and one initial input.</p>
+          <p className="muted small">Starts as an owner-submit node.</p>
         </Modal>
       )}
 
@@ -227,13 +219,13 @@ export function TemplatesPage() {
                 disabled={!duplicateId.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
-                {duplicate.isPending ? 'Duplicating…' : 'Duplicate template'}
+                {duplicate.isPending ? 'Duplicating…' : 'Duplicate node'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="New template id">
+          <Field label="New node id">
             <input value={duplicateId} onChange={(event) => setDuplicateId(event.target.value)} autoFocus />
           </Field>
           <p className="muted small">Creates an independent copy.</p>
@@ -255,15 +247,13 @@ export function TemplatesPage() {
                 disabled={remove.isPending}
                 onClick={() => remove.mutate()}
               >
-                {remove.isPending ? 'Deleting…' : 'Delete template'}
+                {remove.isPending ? 'Deleting…' : 'Delete node'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <p>
-            Existing projects keep their workflow; new projects can no longer use this template.
-          </p>
+          <p>Nodes already instantiated from this node keep their configuration.</p>
           <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}

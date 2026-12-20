@@ -1,13 +1,13 @@
-import type { NodeCardTemplate } from '@brook/contracts';
+import type { NodeDefinition } from '@brook/contracts';
 
 /**
- * Built-in reusable node cards installed into a fresh application data
+ * Built-in reusable nodes installed into a fresh application data
  * directory. They cover the three pass methods and can be edited or duplicated
- * like user-created cards.
+ * like user-created nodes.
  */
-export const BUILTIN_NODE_CARDS: NodeCardTemplate[] = [
+export const BUILTIN_NODES: NodeDefinition[] = [
   {
-    schema: 'node-card/v1',
+    schema: 'node/v1',
     id: 'owner-submit',
     name: 'Owner Submit',
     revision: 1,
@@ -17,7 +17,7 @@ export const BUILTIN_NODE_CARDS: NodeCardTemplate[] = [
     outputs: [],
   },
   {
-    schema: 'node-card/v1',
+    schema: 'node/v1',
     id: 'ai-draft',
     name: 'AI Draft',
     revision: 2,
@@ -32,7 +32,7 @@ export const BUILTIN_NODE_CARDS: NodeCardTemplate[] = [
     },
   },
   {
-    schema: 'node-card/v1',
+    schema: 'node/v1',
     id: 'review',
     name: 'Review',
     revision: 1,

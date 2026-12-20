@@ -154,91 +154,139 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   // ---------------------------------------------------------------------------
-  // Node card templates, workflow templates, and runtime introspection
+  // Reusable nodes, workflows, and runtime introspection
   // ---------------------------------------------------------------------------
 
-  app.get('/api/node-cards', async () => ({ cards: await service.listNodeCards() }));
+  app.get('/api/nodes', async () => ({ nodes: await service.listNodes() }));
 
-  app.post('/api/node-cards', async (req) => {
-    const body = req.body as { card?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
-    return service.createNodeCard(input);
+  app.post('/api/nodes', async (req) => {
+    const body = req.body as { node?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
+    return service.createNode(input);
   });
 
-  app.get('/api/node-cards/:id', async (req) => {
+  app.get('/api/nodes/:id', async (req) => {
     const { id } = req.params as { id: string };
-    return service.getNodeCard(id);
+    return service.getNode(id);
   });
 
-  app.put('/api/node-cards/:id', async (req) => {
+  app.put('/api/nodes/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    const body = req.body as { card?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
-    return service.updateNodeCard(id, input, revision);
+    const body = req.body as { node?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
+    return service.updateNode(id, input, revision);
   });
 
-  app.post('/api/node-cards/:id/duplicate', async (req) => {
+  app.post('/api/nodes/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { newId?: string };
-    return service.duplicateNodeCard(id, typeof body.newId === 'string' ? body.newId : undefined);
+    return service.duplicateNode(id, typeof body.newId === 'string' ? body.newId : undefined);
   });
 
-  app.delete('/api/node-cards/:id', async (req) => {
+  app.delete('/api/nodes/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    await service.deleteNodeCard(id, revision);
+    await service.deleteNode(id, revision);
     return { ok: true };
   });
 
-  app.post('/api/node-cards/validate', async (req) => {
-    const body = req.body as { card?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'card' in body ? body.card : body;
-    return service.validateNodeCard(input);
+  app.post('/api/nodes/validate', async (req) => {
+    const body = req.body as { node?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
+    return service.validateNode(input);
   });
 
-  app.get('/api/templates', async () => ({ templates: await service.listTemplates() }));
+  app.get('/api/workflows', async () => ({ workflows: await service.listWorkflows() }));
 
-  app.post('/api/templates', async (req) => {
-    const body = req.body as { template?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'template' in body ? body.template : body;
-    return service.createTemplate(input);
+  app.post('/api/workflows', async (req) => {
+    const body = req.body as { workflow?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'workflow' in body ? body.workflow : body;
+    return service.createWorkflow(input);
   });
 
-  app.get('/api/templates/:id', async (req) => {
+  app.get('/api/workflows/:id', async (req) => {
     const { id } = req.params as { id: string };
-    return service.getTemplate(id);
+    return service.getWorkflow(id);
   });
 
-  app.put('/api/templates/:id', async (req) => {
+  app.put('/api/workflows/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    const body = req.body as { template?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'template' in body ? body.template : body;
-    return service.updateTemplate(id, input, revision);
+    const body = req.body as { workflow?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'workflow' in body ? body.workflow : body;
+    return service.updateWorkflow(id, input, revision);
   });
 
-  app.post('/api/templates/:id/duplicate', async (req) => {
+  app.post('/api/workflows/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { newId?: string };
-    return service.duplicateTemplate(id, typeof body.newId === 'string' ? body.newId : undefined);
+    return service.duplicateWorkflow(id, typeof body.newId === 'string' ? body.newId : undefined);
   });
 
-  app.delete('/api/templates/:id', async (req) => {
+  app.delete('/api/workflows/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    await service.deleteTemplate(id, revision);
+    await service.deleteWorkflow(id, revision);
     return { ok: true };
   });
 
-  app.post('/api/templates/validate', async (req) => {
-    const body = req.body as { template?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'template' in body ? body.template : body;
-    return service.validateTemplate(input);
+  app.post('/api/workflows/validate', async (req) => {
+    const body = req.body as { workflow?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'workflow' in body ? body.workflow : body;
+    return service.validateWorkflow(input);
+  });
+
+  // Blueprints assemble workflow snapshots into a reusable project flow.
+  app.get('/api/blueprints', async () => ({ blueprints: await service.listBlueprints() }));
+
+  app.post('/api/blueprints', async (req) => {
+    const body = req.body as { blueprint?: unknown } | undefined;
+    const input =
+      body && typeof body === 'object' && 'blueprint' in body ? body.blueprint : body;
+    return service.createBlueprint(input);
+  });
+
+  app.get('/api/blueprints/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getBlueprint(id);
+  });
+
+  app.put('/api/blueprints/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as { blueprint?: unknown } | undefined;
+    const input =
+      body && typeof body === 'object' && 'blueprint' in body ? body.blueprint : body;
+    return service.updateBlueprint(id, input);
+  });
+
+  app.post('/api/blueprints/:id/duplicate', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { newId?: string };
+    return service.duplicateBlueprint(id, typeof body.newId === 'string' ? body.newId : undefined);
+  });
+
+  app.delete('/api/blueprints/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    await service.deleteBlueprint(id);
+    return { ok: true };
+  });
+
+  app.post('/api/blueprints/validate', async (req) => {
+    const body = req.body as { blueprint?: unknown } | undefined;
+    const input =
+      body && typeof body === 'object' && 'blueprint' in body ? body.blueprint : body;
+    return service.validateBlueprint(input);
+  });
+
+  app.post('/api/blueprints/:id/segments/:segmentKey/update', async (req) => {
+    const { id, segmentKey } = req.params as { id: string; segmentKey: string };
+    return service.updateBlueprintSegment(id, segmentKey);
   });
 
   app.get('/api/agent-runtimes', async () => ({ runtimes: await service.runtimeInfos() }));
   app.get('/api/agent-profiles', async () => ({ profiles: service.profileInfos() }));
+  app.get('/api/workers', async () => ({ workers: service.workers.list() }));
   app.get('/api/agent-settings', async () => buildAgentSettings(service));
   app.put('/api/agent-settings', async (req) => {
     const body = agentSettingsUpdateSchema.parse(req.body ?? {});
@@ -328,6 +376,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
     return projectResponse(await service.stopAgent(id, nodeId, revision));
+  });
+
+  app.post('/api/projects/:id/nodes/:nodeId/cancel-waiting', async (req) => {
+    const { id, nodeId } = req.params as { id: string; nodeId: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.cancelWaiting(id, nodeId, revision));
   });
 
   app.post(
@@ -503,6 +558,36 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   // ---------------------------------------------------------------------------
   // Internal Worker Tool API
   // ---------------------------------------------------------------------------
+
+  app.post('/internal/workers/register', async (req) => {
+    const worker = service.workers.register(req.body as never);
+    return { ok: true, worker };
+  });
+
+  app.post('/internal/workers/:name/heartbeat', async (req) => {
+    const { name } = req.params as { name: string };
+    return { ok: true, worker: service.workers.heartbeat(name) };
+  });
+
+  app.get('/internal/workers/:name/jobs', async (req) => {
+    const { name } = req.params as { name: string };
+    const query = req.query as { wait?: string };
+    const wait = Math.min(30000, Math.max(0, Number(query.wait ?? 25000) || 0));
+    return { job: await service.workers.poll(name, wait) };
+  });
+
+  app.get('/internal/workers/:name/jobs/:attemptId/status', async (req) => {
+    const { name, attemptId } = req.params as { name: string; attemptId: string };
+    const auth = String(req.headers.authorization ?? '');
+    const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+    return service.workers.jobStatus(name, attemptId, token);
+  });
+
+  app.post('/internal/workers/:name/jobs/:attemptId/complete', async (req) => {
+    const { name, attemptId } = req.params as { name: string; attemptId: string };
+    await service.workers.complete(name, attemptId, req.body as never);
+    return { ok: true };
+  });
 
   app.post('/internal/attempts/:attemptId/tool', async (req, reply) => {
     const { attemptId } = req.params as { attemptId: string };

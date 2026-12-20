@@ -97,15 +97,15 @@ export function WorkerEditor({
   return (
     <div className="sidebar-section">
       <div className="card-head">
-        <h3>Worker</h3>
+        <h3>Automation</h3>
       </div>
-      <Field label="Worker type" hint="Manual, AI, or script execution.">
+      <Field label="Automation type" hint="Manual, AI, or script execution.">
         <select
           value={mode}
           onChange={(event) => changeMode(event.target.value as WorkerMode)}
         >
           <option value="none">None (manual)</option>
-          <option value="ai">AI worker</option>
+          <option value="ai">AI automation</option>
           <option value="script">TypeScript script</option>
         </select>
       </Field>
@@ -114,21 +114,20 @@ export function WorkerEditor({
         <>
           <Field
             label="Agent"
-            hint="Choose which agent runs this step."
+            hint="Runtime id used by this node. It must be installed on the execution worker, which may have runtimes the coordinator does not."
           >
-            <select
+            <input
+              list="agent-runtime-options"
               value={ai.agent}
               onChange={(event) => updateAi({ agent: event.target.value })}
-            >
-              {!runtimeList.some((runtime) => runtime.id === ai.agent) && (
-                <option value={ai.agent}>Unavailable agent</option>
-              )}
+            />
+            <datalist id="agent-runtime-options">
               {runtimeList.map((runtime) => (
                 <option key={runtime.id} value={runtime.id}>
                   {runtime.displayName ?? agentAdapterLabel(runtime.adapter)}
                 </option>
               ))}
-            </select>
+            </datalist>
           </Field>
           <Field
             label="Model"

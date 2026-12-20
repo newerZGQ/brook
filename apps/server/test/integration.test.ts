@@ -63,7 +63,7 @@ async function createProject(app: FastifyInstance, name = 'Payments PRD') {
   const res = await app.inject({
     method: 'POST',
     url: '/api/projects',
-    payload: { name, templateId: 'requirements-development' },
+    payload: { name, workflowId: 'requirements-development' },
   });
   expect(res.statusCode).toBe(200);
   return res.json() as ProjectSnapshot;
@@ -372,8 +372,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       const profile = config.agentProfiles['product-writer'];
       if (profile) profile.options.fakeDelayMs = 3000;
     });
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'timeout-smoke',
       name: 'Timeout Smoke',
       revision: 1,
@@ -397,16 +397,16 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       edges: [],
       rework: {},
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Timeout Test', templateId: 'timeout-smoke' },
+      payload: { name: 'Timeout Test', workflowId: 'timeout-smoke' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -556,20 +556,20 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(dev.statusCode).toBe(200);
   });
 
-  it('manages node card templates and assembles them into a workflow template', async () => {
+  it('manages nodes and assembles them into a workflow', async () => {
     const { app } = await setup();
-    const builtins = await app.inject({ method: 'GET', url: '/api/node-cards' });
+    const builtins = await app.inject({ method: 'GET', url: '/api/nodes' });
     expect(builtins.statusCode).toBe(200);
-    expect(builtins.json().cards.map((card: { id: string }) => card.id)).toEqual(
+    expect(builtins.json().nodes.map((node: { id: string }) => node.id)).toEqual(
       expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
     );
 
     const create = await app.inject({
       method: 'POST',
-      url: '/api/node-cards',
+      url: '/api/nodes',
       payload: {
-        card: {
-          schema: 'node-card/v1',
+        node: {
+          schema: 'node/v1',
           id: 'analysis-draft',
           name: 'Analysis Draft',
           revision: 1,
@@ -583,15 +583,15 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(create.statusCode).toBe(200);
     expect(create.json().id).toBe('analysis-draft');
 
-    const cards = await app.inject({ method: 'GET', url: '/api/node-cards' });
-    const summary = cards.json().cards.find((card: { id: string }) => card.id === 'analysis-draft');
+    const nodes = await app.inject({ method: 'GET', url: '/api/nodes' });
+    const summary = nodes.json().nodes.find((node: { id: string }) => node.id === 'analysis-draft');
     expect(summary.defaultAgent).toBe('engineering');
     expect(summary.inputs).toEqual([]);
     expect(summary.outputs).toEqual([{ path: 'artifacts/analysis.md', required: true }]);
 
     const updated = await app.inject({
       method: 'PUT',
-      url: '/api/node-cards/analysis-draft',
+      url: '/api/nodes/analysis-draft',
       headers: header(1),
       payload: {
         ...create.json(),
@@ -604,7 +604,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const stale = await app.inject({
       method: 'PUT',
-      url: '/api/node-cards/analysis-draft',
+      url: '/api/nodes/analysis-draft',
       headers: header(1),
       payload: { ...updated.json(), description: 'stale' },
     });
@@ -612,11 +612,11 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const invalid = await app.inject({
       method: 'POST',
-      url: '/api/node-cards/validate',
+      url: '/api/nodes/validate',
       payload: {
-        card: {
-          schema: 'node-card/v1',
-          id: 'bad-card',
+        node: {
+          schema: 'node/v1',
+          id: 'bad-node',
           name: 'Bad',
           pass_method: 'ai_ready',
           inputs: [],
@@ -628,12 +628,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const assembled = await app.inject({
       method: 'POST',
-      url: '/api/templates',
+      url: '/api/workflows',
       payload: {
-        template: {
-          schema: 'workflow-template/v1',
-          id: 'card-assembled',
-          name: 'Card Assembled',
+        workflow: {
+          schema: 'workflow-definition/v1',
+          id: 'node-assembled',
+          name: 'Node Assembled',
           revision: 1,
           initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
           nodes: [
@@ -644,7 +644,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
               inputs: [],
               outputs: [{ path: 'artifacts/analysis.md', required: true }],
               ai: { agent: 'product-writer', prompt: 'Write the analysis.' },
-              card: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
+              node_ref: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
             },
             {
               id: 'review',
@@ -652,7 +652,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
               pass_method: 'review',
               inputs: [{ path: 'artifacts/analysis.md', required: true }],
               outputs: [],
-              card: { id: 'review', name: 'Review', revision: 1 },
+              node_ref: { id: 'review', name: 'Review', revision: 1 },
             },
           ],
           edges: [{ from: 'analysis-draft', to: 'review' }],
@@ -661,22 +661,22 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       },
     });
     expect(assembled.statusCode).toBe(200);
-    expect(assembled.json().nodes[0].card.id).toBe('analysis-draft');
+    expect(assembled.json().nodes[0].node_ref.id).toBe('analysis-draft');
     expect(assembled.json().nodes[0].ai.agent).toBe('product-writer');
   });
 
-  it('validates templates and enforces optimistic concurrency', async () => {
+  it('validates workflows and enforces optimistic concurrency', async () => {
     const { app } = await setup();
-    const templates = await app.inject({ method: 'GET', url: '/api/templates' });
-    expect(templates.json().templates.map((t: { id: string }) => t.id)).toContain(
+    const workflows = await app.inject({ method: 'GET', url: '/api/workflows' });
+    expect(workflows.json().workflows.map((t: { id: string }) => t.id)).toContain(
       'requirements-development',
     );
     const invalid = await app.inject({
       method: 'POST',
-      url: '/api/templates/validate',
+      url: '/api/workflows/validate',
       payload: {
-        schema: 'workflow-template/v1',
-        id: 'invalid-template',
+        schema: 'workflow-definition/v1',
+        id: 'invalid-workflow',
         name: 'Invalid',
         revision: 1,
         nodes: [
@@ -700,22 +700,22 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(codes).toContain('rework_carry_on_input');
     expect(codes).not.toContain('no_initial_inputs');
 
-    const original = await app.inject({ method: 'GET', url: '/api/templates/requirements-development' });
-    const template = original.json();
+    const original = await app.inject({ method: 'GET', url: '/api/workflows/requirements-development' });
+    const workflow = original.json();
     const updated = await app.inject({
       method: 'PUT',
-      url: '/api/templates/requirements-development',
-      headers: header(template.revision),
-      payload: { ...template, description: 'Updated description' },
+      url: '/api/workflows/requirements-development',
+      headers: header(workflow.revision),
+      payload: { ...workflow, description: 'Updated description' },
     });
     expect(updated.statusCode).toBe(200);
-    expect(updated.json().revision).toBe(template.revision + 1);
+    expect(updated.json().revision).toBe(workflow.revision + 1);
 
     const stale = await app.inject({
       method: 'PUT',
-      url: '/api/templates/requirements-development',
-      headers: header(template.revision),
-      payload: { ...template, description: 'Stale update' },
+      url: '/api/workflows/requirements-development',
+      headers: header(workflow.revision),
+      payload: { ...workflow, description: 'Stale update' },
     });
     expect(stale.statusCode).toBe(409);
   });
@@ -724,9 +724,9 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const { app } = await setup();
     const missing = await app.inject({
       method: 'POST',
-      url: '/api/templates/validate',
+      url: '/api/workflows/validate',
       payload: {
-        schema: 'workflow-template/v1',
+        schema: 'workflow-definition/v1',
         id: 'missing-initial-inputs',
         name: 'Missing Initial Inputs',
         revision: 1,
@@ -741,9 +741,9 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const badPaths = await app.inject({
       method: 'POST',
-      url: '/api/templates/validate',
+      url: '/api/workflows/validate',
       payload: {
-        schema: 'workflow-template/v1',
+        schema: 'workflow-definition/v1',
         id: 'bad-initial-inputs',
         name: 'Bad Initial Inputs',
         revision: 1,
@@ -767,8 +767,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(badCodes).toContain('initial_input_empty');
 
     const binary = Buffer.from([0, 1, 2, 255]).toString('base64');
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'initial-inputs',
       name: 'Initial Inputs',
       revision: 1,
@@ -796,16 +796,16 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       edges: [],
       rework: {},
     };
-    const createdTemplate = await app.inject({
+    const createdWorkflow = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(createdTemplate.statusCode).toBe(200);
+    expect(createdWorkflow.statusCode).toBe(200);
     const createdProject = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Initial Inputs Project', templateId: 'initial-inputs' },
+      payload: { name: 'Initial Inputs Project', workflowId: 'initial-inputs' },
     });
     expect(createdProject.statusCode).toBe(200);
     const projectId = createdProject.json().project.id as string;
@@ -836,8 +836,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
   it('allows arbitrary workspace paths for inputs and outputs', async () => {
     const { app, service } = await setup();
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'arbitrary-paths',
       name: 'Arbitrary Paths',
       revision: 1,
@@ -859,14 +859,14 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const reserved = await app.inject({
       method: 'POST',
-      url: '/api/templates/validate',
+      url: '/api/workflows/validate',
       payload: {
-        ...template,
+        ...workflow,
         id: 'reserved-paths',
         initial_inputs: [{ path: 'records/notes.md', content: '# Notes' }],
         nodes: [
           {
-            ...template.nodes[0],
+            ...workflow.nodes[0],
             outputs: [{ path: 'records/report.md', required: true }],
           },
         ],
@@ -877,17 +877,17 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       expect.arrayContaining(['invalid_initial_input_path', 'invalid_output_path']),
     );
 
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
 
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Arbitrary Paths', templateId: 'arbitrary-paths' },
+      payload: { name: 'Arbitrary Paths', workflowId: 'arbitrary-paths' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -935,9 +935,9 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const { app, service } = await setup();
     const bad = await app.inject({
       method: 'POST',
-      url: '/api/templates/validate',
+      url: '/api/workflows/validate',
       payload: {
-        schema: 'workflow-template/v1',
+        schema: 'workflow-definition/v1',
         id: 'bad-string-inputs',
         name: 'Bad String Inputs',
         revision: 1,
@@ -961,8 +961,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(badCodes).toContain('duplicate_initial_input');
     expect(badCodes).toContain('initial_input_empty');
 
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'string-input-smoke',
       name: 'String Input Smoke',
       revision: 1,
@@ -995,16 +995,16 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       edges: [],
       rework: {},
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'String Input Test', templateId: 'string-input-smoke' },
+      payload: { name: 'String Input Test', workflowId: 'string-input-smoke' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -1052,12 +1052,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(text).toContain('missing={{missing}}');
   });
 
-  it('deletes templates and node cards with revision checks', async () => {
+  it('deletes workflows and nodes with revision checks', async () => {
     const { app } = await setup();
-    const template = {
-      schema: 'workflow-template/v1',
-      id: 'delete-template',
-      name: 'Delete Template',
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'delete-workflow',
+      name: 'Delete Workflow',
       revision: 1,
       initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes\nInitial input.' }],
       nodes: [
@@ -1066,36 +1066,36 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       edges: [],
       rework: {},
     };
-    const createdTemplate = await app.inject({
+    const createdWorkflow = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(createdTemplate.statusCode).toBe(200);
-    const staleTemplateDelete = await app.inject({
+    expect(createdWorkflow.statusCode).toBe(200);
+    const staleWorkflowDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/templates/delete-template',
+      url: '/api/workflows/delete-workflow',
       headers: { 'if-match': '0', 'content-type': 'application/json' },
       payload: {},
     });
-    expect(staleTemplateDelete.statusCode).toBe(409);
-    const templateDelete = await app.inject({
+    expect(staleWorkflowDelete.statusCode).toBe(409);
+    const workflowDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/templates/delete-template',
+      url: '/api/workflows/delete-workflow',
       headers: { 'if-match': '1', 'content-type': 'application/json' },
       payload: {},
     });
-    expect(templateDelete.statusCode).toBe(200);
-    const missingTemplate = await app.inject({
+    expect(workflowDelete.statusCode).toBe(200);
+    const missingWorkflow = await app.inject({
       method: 'GET',
-      url: '/api/templates/delete-template',
+      url: '/api/workflows/delete-workflow',
     });
-    expect(missingTemplate.statusCode).toBe(404);
+    expect(missingWorkflow.statusCode).toBe(404);
 
-    const card = {
-      schema: 'node-card/v1',
-      id: 'delete-card',
-      name: 'Delete Card',
+    const node = {
+      schema: 'node/v1',
+      id: 'delete-node',
+      name: 'Delete Node',
       revision: 1,
       pass_method: 'owner_submit',
       inputs: [],
@@ -1103,27 +1103,27 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     };
     const createdCard = await app.inject({
       method: 'POST',
-      url: '/api/node-cards',
-      payload: { card },
+      url: '/api/nodes',
+      payload: { node },
     });
     expect(createdCard.statusCode).toBe(200);
     const staleCardDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/node-cards/delete-card',
+      url: '/api/nodes/delete-node',
       headers: { 'if-match': '0', 'content-type': 'application/json' },
       payload: {},
     });
     expect(staleCardDelete.statusCode).toBe(409);
     const cardDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/node-cards/delete-card',
+      url: '/api/nodes/delete-node',
       headers: { 'if-match': '1', 'content-type': 'application/json' },
       payload: {},
     });
     expect(cardDelete.statusCode).toBe(200);
     const missingCard = await app.inject({
       method: 'GET',
-      url: '/api/node-cards/delete-card',
+      url: '/api/nodes/delete-node',
     });
     expect(missingCard.statusCode).toBe(404);
   });
@@ -1139,14 +1139,14 @@ describe('agent owner questions', () => {
     };
   }
 
-  function singleNodeTemplate(
+  function singleNodeWorkflow(
     id: string,
     askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
     timeoutSeconds = 30,
     retries = 0,
   ) {
     return {
-      schema: 'workflow-template/v1',
+      schema: 'workflow-definition/v1',
       id,
       name: 'Question Smoke',
       revision: 1,
@@ -1175,21 +1175,21 @@ describe('agent owner questions', () => {
 
   async function startSingleNodeProject(
     app: FastifyInstance,
-    templateId: string,
+    workflowId: string,
     askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
     timeoutSeconds = 30,
     retries = 0,
   ): Promise<string> {
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template: singleNodeTemplate(templateId, askUserLevel, timeoutSeconds, retries) },
+      url: '/api/workflows',
+      payload: { workflow: singleNodeWorkflow(workflowId, askUserLevel, timeoutSeconds, retries) },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Question Project', templateId },
+      payload: { name: 'Question Project', workflowId },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -1461,10 +1461,10 @@ describe('agent owner questions', () => {
           deferScheduling: true,
         })
       ).service;
-      await first.createTemplate(singleNodeTemplate('question-restart', 'medium', 30, 1));
+      await first.createWorkflow(singleNodeWorkflow('question-restart', 'medium', 30, 1));
       const created = await first.createProject({
         name: 'Restart Project',
-        templateId: 'question-restart',
+        workflowId: 'question-restart',
       });
       const projectPath = (await first.listProjects()).find(
         (project) => project.id === created.project.id,
@@ -1541,8 +1541,8 @@ describe('agent owner questions', () => {
 describe('generic rework', () => {
   it('carries marked output documents upstream and lets any node rework any ancestor', async () => {
     const { app, service } = await setup();
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'rework-demo',
       name: 'Rework Demo',
       revision: 1,
@@ -1591,16 +1591,16 @@ describe('generic rework', () => {
       ],
       rework: { client: 'server' },
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const createdRes = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Rework Demo Project', templateId: 'rework-demo' },
+      payload: { name: 'Rework Demo Project', workflowId: 'rework-demo' },
     });
     expect(createdRes.statusCode).toBe(200);
     const created = createdRes.json() as ProjectSnapshot;
@@ -1730,8 +1730,8 @@ describe('generic rework', () => {
 describe('direct node agent configuration', () => {
   it('runs a node with a direct agent runtime and model without a profile', async () => {
     const { app, service } = await setup();
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'direct-agent-smoke',
       name: 'Direct Agent Smoke',
       revision: 1,
@@ -1756,16 +1756,16 @@ describe('direct node agent configuration', () => {
       edges: [],
       rework: {},
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const createdRes = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Direct Agent Project', templateId: 'direct-agent-smoke' },
+      payload: { name: 'Direct Agent Project', workflowId: 'direct-agent-smoke' },
     });
     expect(createdRes.statusCode).toBe(200);
     const created = createdRes.json() as ProjectSnapshot;
@@ -2034,8 +2034,8 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       "  console.log('script completed');",
       '}',
     ].join('\n');
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'script-worker-smoke',
       name: 'Script Worker Smoke',
       revision: 1,
@@ -2059,16 +2059,16 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       edges: [],
       rework: {},
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Script Worker Test', templateId: 'script-worker-smoke' },
+      payload: { name: 'Script Worker Test', workflowId: 'script-worker-smoke' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -2111,8 +2111,8 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     });
     expect(envRes.statusCode).toBe(200);
 
-    const template = {
-      schema: 'workflow-template/v1',
+    const workflow = {
+      schema: 'workflow-definition/v1',
       id: 'prompt-env-smoke',
       name: 'Prompt Env Smoke',
       revision: 1,
@@ -2136,16 +2136,16 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       edges: [],
       rework: {},
     };
-    const templateRes = await app.inject({
+    const workflowRes = await app.inject({
       method: 'POST',
-      url: '/api/templates',
-      payload: { template },
+      url: '/api/workflows',
+      payload: { workflow },
     });
-    expect(templateRes.statusCode).toBe(200);
+    expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Prompt Env Test', templateId: 'prompt-env-smoke' },
+      payload: { name: 'Prompt Env Test', workflowId: 'prompt-env-smoke' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
@@ -2174,7 +2174,7 @@ describe('agent adapter catalog and defaults', () => {
   it('registers every built-in SDK adapter and exposes ready default profiles', async () => {
     let dshHome = '';
     const { app } = await setup((config) => {
-      const appDataDir = path.dirname(config.paths.templates ?? '');
+      const appDataDir = path.dirname(config.paths.workflows ?? '');
       dshHome = path.join(appDataDir, 'dsh-home');
       config.agentRuntimes.dsh!.options = {
         ...config.agentRuntimes.dsh!.options,
@@ -2206,6 +2206,607 @@ describe('agent adapter catalog and defaults', () => {
     await expect(readdir(path.join(dshHome, 'profiles'))).resolves.toContain(
       'workflow-worker',
     );
+  });
+});
+
+describe('project blueprints', () => {
+  function workflow(
+    id: string,
+    node: { id: string; title: string },
+    fresh = false,
+  ) {
+    return {
+      schema: 'workflow-definition/v1' as const,
+      id,
+      name: id,
+      revision: 1,
+      initial_inputs: [
+        {
+          type: 'file' as const,
+          path: 'inputs/shared.md',
+          content: '# Shared\n',
+          encoding: 'utf8' as const,
+        },
+      ],
+      defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
+      nodes: [
+        {
+          id: node.id,
+          title: node.title,
+          pass_method: id === 'blueprint-a' ? ('ai_ready' as const) : ('owner_submit' as const),
+          inputs: [],
+          outputs:
+            id === 'blueprint-a'
+              ? [{ path: fresh ? `artifacts/${id}-new.md` : 'artifacts/a.md', required: true }]
+              : [],
+          ...(id === 'blueprint-a'
+            ? {
+                ai: {
+                  agent: 'fake',
+                  prompt: 'Write the draft.',
+                  ask_user_level: 'off' as const,
+                },
+              }
+            : {}),
+        },
+      ],
+      edges: [],
+      rework: {},
+    };
+  }
+
+  it('assembles workflow snapshots, edits a segment explicitly, and reuses the blueprint', async () => {
+    const { app, service } = await setup();
+    for (const definition of [
+      workflow('blueprint-a', { id: 'draft', title: 'Draft' }),
+      workflow('blueprint-b', { id: 'finish', title: 'Finish' }),
+    ]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: { workflow: definition },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+    const a = (
+      await app.inject({ method: 'GET', url: '/api/workflows/blueprint-a' })
+    ).json();
+    const b = (
+      await app.inject({ method: 'GET', url: '/api/workflows/blueprint-b' })
+    ).json();
+    const disconnected = await app.inject({
+      method: 'POST',
+      url: '/api/blueprints/validate',
+      payload: {
+        blueprint: {
+          schema: 'blueprint/v1',
+          id: 'disconnected',
+          name: 'Disconnected',
+          segments: [
+            { key: 'a', name: 'A', workflow: a },
+            { key: 'b', name: 'B', workflow: b },
+          ],
+          handoffs: [],
+          rework: [],
+        },
+      },
+    });
+    expect(disconnected.json().valid).toBe(false);
+    expect(
+      disconnected.json().errors.map((issue: { code: string }) => issue.code),
+    ).toContain('segments_disconnected');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/blueprints',
+      payload: {
+        blueprint: {
+          schema: 'blueprint/v1',
+          id: 'combined',
+          name: 'Combined',
+          segments: [
+            { key: 'a', name: 'A', workflow: a },
+            { key: 'b', name: 'B', workflow: b },
+          ],
+          handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
+          rework: [],
+        },
+      },
+    });
+    expect(created.statusCode).toBe(200);
+
+    const before = await app.inject({ method: 'GET', url: '/api/blueprints' });
+    expect(before.json().blueprints[0].validation.valid).toBe(true);
+    expect(before.json().blueprints[0].availableUpdates).toEqual([]);
+
+    const projectRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Combined project', blueprintId: 'combined' },
+    });
+    expect(projectRes.statusCode).toBe(200);
+    const project = projectRes.json() as ProjectSnapshot;
+    expect(project.project.source.blueprint).toEqual({ id: 'combined', name: 'Combined' });
+    expect(project.project.source.segments.map((segment) => segment.workflow.id)).toEqual([
+      'blueprint-a',
+      'blueprint-b',
+    ]);
+    expect(project.workflow.nodes.map((node) => node.id)).toEqual([
+      'seg-1-draft',
+      'seg-2-finish',
+    ]);
+    expect(project.workflow.edges).toEqual([{ from: 'seg-1-draft', to: 'seg-2-finish' }]);
+
+    const secondRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Second combined project', blueprintId: 'combined' },
+    });
+    expect(secondRes.statusCode).toBe(200);
+    expect(secondRes.json().project.id).not.toBe(project.project.id);
+
+    const currentA = (
+      await app.inject({ method: 'GET', url: '/api/workflows/blueprint-a' })
+    ).json();
+    const updatedWorkflow = await app.inject({
+      method: 'PUT',
+      url: '/api/workflows/blueprint-a',
+      headers: header(currentA.revision),
+      payload: { ...currentA, description: 'Changed source workflow' },
+    });
+    expect(updatedWorkflow.statusCode).toBe(200);
+    const listed = await app.inject({ method: 'GET', url: '/api/blueprints' });
+    expect(listed.json().blueprints[0].availableUpdates).toEqual([
+      {
+        segment: 'a',
+        workflowId: 'blueprint-a',
+        savedRevision: 1,
+        currentRevision: 2,
+      },
+    ]);
+    const updatedSegment = await app.inject({
+      method: 'POST',
+      url: '/api/blueprints/combined/segments/a/update',
+      payload: {},
+    });
+    expect(updatedSegment.statusCode).toBe(200);
+    expect(updatedSegment.json().segments[0].workflow.revision).toBe(2);
+
+    const oldProject = service.getProjectSnapshot(project.project.id);
+    expect(oldProject.project.source.segments[0]?.workflow.revision).toBe(1);
+    expect(oldProject.workflow.name).toBe('Combined');
+
+    const revisionThree = workflow(
+      'blueprint-a',
+      { id: 'draft-renamed', title: 'Draft' },
+      true,
+    );
+    const changed = await app.inject({
+      method: 'PUT',
+      url: '/api/workflows/blueprint-a',
+      headers: header(2),
+      payload: revisionThree,
+    });
+    expect(changed.statusCode).toBe(200);
+    const blocked = await app.inject({
+      method: 'POST',
+      url: '/api/blueprints/combined/segments/a/update',
+      payload: {},
+    });
+    expect(blocked.statusCode).toBe(422);
+
+    const removeSource = await app.inject({
+      method: 'DELETE',
+      url: '/api/workflows/blueprint-a',
+      headers: header(3),
+      payload: {},
+    });
+    expect(removeSource.statusCode).toBe(200);
+    const afterSourceRemoval = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Snapshot project', blueprintId: 'combined' },
+    });
+    expect(afterSourceRemoval.statusCode).toBe(200);
+  });
+
+  it('refuses conflicting initial inputs while compiling a blueprint', async () => {
+    const { app } = await setup();
+    const a = workflow('blueprint-a', { id: 'draft', title: 'Draft' });
+    const b = {
+      ...workflow('blueprint-b', { id: 'finish', title: 'Finish' }),
+      initial_inputs: [
+        { type: 'file' as const, path: 'inputs/shared.md', content: '# Different\n', encoding: 'utf8' as const },
+      ],
+    };
+    for (const definition of [a, b]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/workflows',
+        payload: { workflow: definition },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+    const wa = (await app.inject({ method: 'GET', url: '/api/workflows/blueprint-a' })).json();
+    const wb = (await app.inject({ method: 'GET', url: '/api/workflows/blueprint-b' })).json();
+    const blueprint = {
+      schema: 'blueprint/v1',
+      id: 'conflict',
+      name: 'Conflict',
+      segments: [
+        { key: 'a', name: 'A', workflow: wa },
+        { key: 'b', name: 'B', workflow: wb },
+      ],
+      handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
+      rework: [],
+    };
+    const validation = await app.inject({
+      method: 'POST',
+      url: '/api/blueprints/validate',
+      payload: { blueprint },
+    });
+    expect(validation.json().valid).toBe(false);
+    expect(validation.json().errors.map((issue: { code: string }) => issue.code)).toContain(
+      'initial_input_conflict',
+    );
+    await app.inject({
+      method: 'POST',
+      url: '/api/blueprints',
+      payload: { blueprint },
+    });
+    const project = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Should fail', blueprintId: 'conflict' },
+    });
+    expect(project.statusCode).toBe(422);
+  });
+});
+
+describe('execution workers', () => {
+  it('waits for a named worker, dispatches the attempt, and commits returned outputs', async () => {
+    const { app, service } = await setup();
+    const workflowRes = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v1',
+          id: 'remote-worker-test',
+          name: 'Remote Worker Test',
+          revision: 1,
+          return_paths: [{ path: 'artifacts/extra', required: true }],
+          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
+          nodes: [
+            {
+              id: 'draft',
+              title: 'Draft',
+              pass_method: 'ai_ready',
+              worker: 'worker-a',
+              inputs: [],
+              outputs: [{ path: 'artifacts/remote.md', required: true }],
+              ai: {
+                agent: 'fake',
+                prompt: 'Draft remotely.',
+                ask_user_level: 'off',
+              },
+            },
+          ],
+          edges: [],
+          rework: {},
+        },
+      },
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Remote project', workflowId: 'remote-worker-test' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(service, projectId, (state) => state.nodes.draft?.phase === 'waiting_for_worker');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const stillWaiting = service.getProjectSnapshot(projectId);
+    expect(stillWaiting.nodes.draft?.phase).toBe('waiting_for_worker');
+    expect(stillWaiting.nodes.draft?.status).toBe('running');
+
+    const register = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        name: 'worker-a',
+        protocolVersion: 3,
+        version: 'test',
+        runtimes: ['fake'],
+        concurrency: 1,
+      },
+    });
+    expect(register.statusCode).toBe(200);
+    const duplicate = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        name: 'worker-a',
+        protocolVersion: 3,
+        runtimes: ['fake'],
+        concurrency: 1,
+      },
+    });
+    expect(duplicate.statusCode).toBe(409);
+    const localName = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        name: 'local',
+        protocolVersion: 3,
+        runtimes: ['fake'],
+        concurrency: 1,
+      },
+    });
+    expect(localName.statusCode).toBe(400);
+
+    let job: {
+      attemptId: string;
+      token: string;
+      worker: string;
+      returnPaths: string[];
+      request: { nodeId: string; profile: { runtimeId: string } };
+    } | null = null;
+    for (let i = 0; i < 20 && !job; i += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/worker-a/jobs?wait=500',
+      });
+      expect(poll.statusCode).toBe(200);
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    expect(job!.worker).toBe('worker-a');
+    expect(job!.returnPaths).toEqual(['artifacts/extra']);
+    expect(job!.request.nodeId).toBe('draft');
+    expect(job!.request.profile.runtimeId).toBe('fake');
+    const waiting = await app.inject({
+      method: 'GET',
+      url: `/internal/workers/worker-a/jobs/${job!.attemptId}/status`,
+      headers: { authorization: `Bearer ${job!.token}` },
+    });
+    expect(waiting.statusCode).toBe(200);
+    expect(waiting.json().cancel).toBe(false);
+
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/worker-a/jobs/${job!.attemptId}/complete`,
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'remote draft' },
+        files: [
+          {
+            path: 'artifacts/remote.md',
+            data: Buffer.from('# Created on worker-a\n').toString('base64'),
+          },
+          {
+            path: 'artifacts/extra/worker-note.txt',
+            data: Buffer.from('selected extra file\n').toString('base64'),
+          },
+          {
+            path: 'artifacts/unselected.txt',
+            data: Buffer.from('must not be committed\n').toString('base64'),
+          },
+        ],
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    await waitFor(service, projectId, (state) => state.nodes.draft?.status === 'passed');
+    const content = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,
+    });
+    expect(content.statusCode).toBe(200);
+    expect(content.json().content).toBe('# Created on worker-a\n');
+    const selectedExtra = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/extra/worker-note.txt`,
+    });
+    expect(selectedExtra.statusCode).toBe(200);
+    expect(selectedExtra.json().content).toBe('selected extra file\n');
+    const unselectedExtra = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/unselected.txt`,
+    });
+    expect(unselectedExtra.statusCode).toBe(404);
+    const workerList = await app.inject({ method: 'GET', url: '/api/workers' });
+    expect(workerList.json().workers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'local', local: true, online: true }),
+        expect.objectContaining({ name: 'worker-a', online: true }),
+      ]),
+    );
+  });
+
+  it('cancels a node that is waiting for an absent worker without creating an attempt', async () => {
+    const { app, service } = await setup();
+    const workflowRes = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v1',
+          id: 'worker-cancel-test',
+          name: 'Worker Cancel Test',
+          revision: 1,
+          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
+          nodes: [
+            {
+              id: 'draft',
+              title: 'Draft',
+              pass_method: 'ai_ready',
+              worker: 'no-such-worker',
+              inputs: [],
+              outputs: [{ path: 'artifacts/cancel.md', required: true }],
+              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
+            },
+          ],
+          edges: [],
+          rework: {},
+        },
+      },
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Cancel waiting project', workflowId: 'worker-cancel-test' },
+    });
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    const waiting = await waitFor(
+      service,
+      projectId,
+      (state) => state.nodes.draft?.phase === 'waiting_for_worker',
+    );
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/nodes/draft`,
+    });
+    expect(detail.json().availableActions).toContain('cancel-waiting');
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/nodes/draft/cancel-waiting`,
+      headers: header(waiting.nodes.draft!.revision),
+      payload: {},
+    });
+    expect(cancelled.statusCode).toBe(200);
+    expect(cancelled.json().nodes.draft.status).toBe('failed');
+    expect(cancelled.json().nodes.draft.failure_reason).toBe('dispatch_cancelled');
+    expect(cancelled.json().nodes.draft.ai.attempt).toBe(0);
+  });
+
+  it('fails a remote attempt when a required return path does not exist', async () => {
+    const { app, service } = await setup();
+    const workflowRes = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v1',
+          id: 'required-return-test',
+          name: 'Required Return Path Test',
+          revision: 1,
+          return_paths: [{ path: 'artifacts/required-extra', required: true }],
+          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
+          nodes: [
+            {
+              id: 'draft',
+              title: 'Draft',
+              pass_method: 'ai_ready',
+              worker: 'worker-a',
+              inputs: [],
+              outputs: [{ path: 'artifacts/remote.md', required: true }],
+              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
+            },
+          ],
+          edges: [],
+          rework: {},
+        },
+      },
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Required return project', workflowId: 'required-return-test' },
+    });
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    await waitFor(service, projectId, (state) => state.nodes.draft?.phase === 'waiting_for_worker');
+    const register = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        name: 'worker-a',
+        protocolVersion: 3,
+        version: 'test',
+        runtimes: ['fake'],
+        concurrency: 1,
+      },
+    });
+    expect(register.statusCode).toBe(200);
+
+    let job: {
+      attemptId: string;
+      token: string;
+      request: { nodeId: string };
+    } | null = null;
+    for (let index = 0; index < 20 && !job; index += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/worker-a/jobs?wait=500',
+      });
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/worker-a/jobs/${job!.attemptId}/complete`,
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'remote draft' },
+        files: [
+          {
+            path: 'artifacts/remote.md',
+            data: Buffer.from('# Required output only\n').toString('base64'),
+          },
+        ],
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    const failed = await waitFor(
+      service,
+      projectId,
+      (state) => state.nodes.draft?.status === 'failed',
+    );
+    expect(failed.nodes.draft.failure_reason).toBe('ai_retries_exhausted');
+    const events = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=200`,
+    });
+    expect(
+      (events.json().events as Array<{ type: string; data?: Record<string, unknown> }>).some(
+        (event) =>
+          event.type === 'node.ai.attempt_finished' &&
+          event.data?.status === 'failed' &&
+          event.data?.code === 'return_path_missing',
+      ),
+    ).toBe(true);
+    const notCommitted = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,
+    });
+    expect(notCommitted.statusCode).toBe(404);
   });
 });
 

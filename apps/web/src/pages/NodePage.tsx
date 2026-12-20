@@ -26,7 +26,8 @@ type NodeAction =
   | 'retry'
   | 'reopen'
   | 'rework'
-  | 'stop-agent';
+  | 'stop-agent'
+  | 'cancel-waiting';
 
 interface ActionVariables {
   action: NodeAction;
@@ -39,6 +40,7 @@ const failureLabels: Record<string, string> = {
   rejected: 'Rejected by owner',
   ai_retries_exhausted: 'AI retries exhausted',
   aborted_by_owner: 'Stopped by owner',
+  dispatch_cancelled: 'Waiting cancelled by owner',
 };
 
 const attemptStatusLabels: Record<string, string> = {
@@ -77,6 +79,7 @@ const waitingLabels: Record<string, string> = {
   missing_inputs: 'Required inputs are missing',
   upstream_rework: 'Waiting for upstream rework',
   review_rework: 'Waiting for reworked content',
+  worker_unavailable: 'Waiting for its execution worker',
 };
 
 const reworkTriggerLabels: Record<string, string> = {
@@ -162,11 +165,19 @@ function IoTable({
 function statusBanner(detail: NodeDetail) {
   const { state, definition, ai } = detail;
   if (state.status === 'running' && state.phase === 'ai_drafting') {
-    const workerName = ai.workerKind === 'script' ? 'Script' : ai.workerKind === 'ai' ? 'AI' : 'Worker';
+    const workerName = ai.workerKind === 'script' ? 'Script automation' : ai.workerKind === 'ai' ? 'AI automation' : 'Automation';
     return (
       <InfoBanner>
         {workerName} is running this step for round {state.round}
         {!state.ai.active_attempt_id ? ' (queued)' : ''}. Editing declared outputs is locked while it runs.
+      </InfoBanner>
+    );
+  }
+  if (state.status === 'running' && state.phase === 'waiting_for_worker') {
+    return (
+      <InfoBanner>
+        Waiting for execution worker <code>{definition.worker ?? 'local'}</code> to accept this round. No
+        execution timeout is running while the worker is unavailable.
       </InfoBanner>
     );
   }
@@ -436,7 +447,12 @@ export function NodePage() {
             {definition.title} <NodeStatusBadge node={state} />
           </span>
         }
-        subtitle={<PassMethodLabel method={definition.pass_method} />}
+        subtitle={
+          <>
+            <PassMethodLabel method={definition.pass_method} /> · Execution worker:{' '}
+            <code>{definition.worker ?? 'local'}</code>
+          </>
+        }
         actions={
           <Link className="button" to={`/projects/${projectId}/files`}>
             Files
@@ -494,6 +510,30 @@ export function NodePage() {
             <div className="card-head">
               <h2>Owner actions</h2>
             </div>
+            {can('cancel-waiting') && (
+              <div className="action-panel">
+                <p className="muted small">
+                  This node has no active attempt yet. Cancelling marks the round failed and
+                  leaves the target worker unchanged.
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button danger"
+                    disabled={action.isPending}
+                    onClick={() =>
+                      action.mutate({
+                        action: 'cancel-waiting',
+                        body: {},
+                        revision: state.revision,
+                      })
+                    }
+                  >
+                    Cancel waiting
+                  </button>
+                </div>
+              </div>
+            )}
             {definition.pass_method === 'review' && state.phase === 'awaiting_review' && (
               <div className="action-panel">
                 <Field
@@ -635,9 +675,9 @@ export function NodePage() {
             <div className="card-head">
               <h2>Worker</h2>
               {definition.ai ? (
-                <span className="muted small">AI worker</span>
+                <span className="muted small">AI automation</span>
               ) : definition.script ? (
-                <span className="muted small">Script worker</span>
+                <span className="muted small">Script automation</span>
               ) : (
                 <span className="muted small">Manual</span>
               )}
@@ -739,7 +779,7 @@ export function NodePage() {
               )
             ) : (
               <p className="muted small">
-                No worker configured. Complete this step manually.
+                No automation configured. Complete this step manually.
               </p>
             )}
           </div>
@@ -947,6 +987,13 @@ export function NodePage() {
                 <dd>{definition.max_rounds ?? node.state.round}</dd>
                 <dt>Rework target</dt>
                 <dd>{node.reworkTarget ? nodeTitle(node.reworkTarget) : '—'}</dd>
+                <dt>Return paths</dt>
+                <dd>
+                  {definition.return_paths
+                    ?.map((item) => `${item.path}${item.required ? ' (required)' : ''}`)
+                    .join(', ') ||
+                    'Required outputs and run records only'}
+                </dd>
               </dl>
             </details>
           </div>
@@ -1050,7 +1097,7 @@ export function NodePage() {
             </table>
           )}
           <p className="muted small">
-            Marked outputs are snapshotted when the rework starts and injected into the upstream worker attempt as
+            Marked outputs are snapshotted when the rework starts and injected into the upstream automation attempt as
             read-only documents. They are not declared inputs of the target node.
           </p>
 
@@ -1162,7 +1209,7 @@ export function NodePage() {
         >
           <p>
             Reopening <strong>{definition.title}</strong> starts a new round for the affected nodes below. Nodes
-            with an AI or script worker run again automatically, and passed downstream content is invalidated.
+            with an AI or script automation run again automatically, and passed downstream content is invalidated.
           </p>
           <table className="io-table">
             <thead>
