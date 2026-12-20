@@ -8,9 +8,16 @@ import type {
   ValidationResult,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNode, useNodes, useRuntimes, useSkills } from '../hooks';
+import {
+  useNode,
+  useNodes,
+  useRuntimes,
+  useSkills,
+  useWorkerPresets,
+  useWorkers,
+} from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
-import { WorkerEditor } from '../worker-editor';
+import { WorkerEditor, type WorkerValue } from '../worker-editor';
 
 const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
@@ -23,6 +30,8 @@ export function NodeEditorPage() {
   const nodeQuery = useNode(nodeId);
   const runtimes = useRuntimes();
   const skills = useSkills();
+  const workers = useWorkers();
+  const workerPresets = useWorkerPresets();
   const nodes = useNodes();
   const queryClient = useQueryClient();
 
@@ -47,6 +56,14 @@ export function NodeEditorPage() {
   }, [nodeQuery.data, draft]);
 
   const runtimeList = runtimes.data ?? [];
+  const availableWorkerTargets = [
+    ...new Set([
+      'local',
+      ...(workerPresets.data ?? []).map((preset) => preset.name),
+      ...(workers.data ?? []).map((worker) => worker.name),
+      ...(draft?.worker ? [draft.worker] : []),
+    ]),
+  ];
   const usedBy = nodes.data?.find((node) => node.id === nodeId)?.usedByWorkflows ?? 0;
 
   const markDirty = () => {
@@ -184,6 +201,31 @@ export function NodeEditorPage() {
               }
             />
           </Field>
+          <Field
+            label="Execution worker override"
+            hint="Leave at the workflow default unless this node must run on a specific worker. Push nodes must target the worker holding their source files; pull nodes target the worker that receives them."
+          >
+            <select
+              value={draft.worker ?? ''}
+              onChange={(event) =>
+                updateDraft((prev) => {
+                  if (!event.target.value) {
+                    const next = { ...prev };
+                    delete next.worker;
+                    return next;
+                  }
+                  return { ...prev, worker: event.target.value };
+                })
+              }
+            >
+              <option value="">Use workflow default</option>
+              {availableWorkerTargets.map((name) => (
+                <option key={name} value={name}>
+                  {name === 'local' ? 'Local (coordinator)' : name}
+                </option>
+              ))}
+            </select>
+          </Field>
         </div>
 
         <div className="sidebar-section">
@@ -307,18 +349,25 @@ export function NodeEditorPage() {
               <WorkerEditor
                 ai={draft.ai}
                 script={draft.script}
+                push={draft.push}
+                pull={draft.pull}
                 runtimeList={runtimeList}
                 skills={skills.data ?? []}
                 defaultAgent={defaultAgentId()}
           defaultRetries={2}
           defaultTimeoutSeconds={1800}
-          onChange={(next) =>
+          onChange={(next: WorkerValue) =>
             updateDraft((prev) => {
               const updated = { ...prev };
               if (next.ai) updated.ai = next.ai;
               else delete updated.ai;
               if (next.script) updated.script = next.script;
               else delete updated.script;
+              if (next.push) updated.push = next.push;
+              else delete updated.push;
+              if (next.pull) updated.pull = next.pull;
+              else delete updated.pull;
+              if (next.push || next.pull) updated.pass_method = 'ai_ready';
               return updated;
             })
           }

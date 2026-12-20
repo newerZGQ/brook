@@ -12,6 +12,7 @@ export * from './skill-library.js';
 export * from './state-machine.js';
 export * from './worker.js';
 export * from './script-runtime.js';
+export * from './transfer.js';
 export * from './workspace-probe.js';
 export * from './projections.js';
 export * from './attempt-tools.js';

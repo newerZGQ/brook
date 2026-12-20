@@ -85,6 +85,26 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           },
         }
       : {}),
+    ...(node.push
+      ? {
+          push: {
+            source: node.push.source,
+            target: node.push.target,
+            retries: node.push.retries ?? defaults.ai_retries,
+            timeout_seconds: node.push.timeout_seconds ?? defaults.ai_timeout_seconds,
+          },
+        }
+      : {}),
+    ...(node.pull
+      ? {
+          pull: {
+            source: node.pull.source,
+            target: node.pull.target,
+            retries: node.pull.retries ?? defaults.ai_retries,
+            timeout_seconds: node.pull.timeout_seconds ?? defaults.ai_timeout_seconds,
+          },
+        }
+      : {}),
   }));
   return {
     schema: 'workflow/v1',
@@ -264,6 +284,11 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
   }
   if (isDir && normalized !== p) return 'path must be normalized';
   return undefined;
+}
+
+export function isReservedWorkspacePath(p: string): boolean {
+  const normalized = path.posix.normalize(p);
+  return normalized === 'records' || normalized.startsWith('records/');
 }
 
 export function checkInitialInputPath(p: string): string | undefined {
@@ -512,10 +537,11 @@ export function validateWorkflowDefinition(
 
   // Worker and pass-method rules.
   for (const node of workflow.nodes) {
-    if (node.ai && node.script) {
+    const automationCount = [node.ai, node.script, node.push, node.pull].filter(Boolean).length;
+    if (automationCount > 1) {
       errors.push({
         code: 'multiple_workers',
-        message: `node "${node.id}" cannot have both an AI worker and a script worker`,
+        message: `node "${node.id}" cannot combine AI, script, push, and pull automation`,
         nodeId: node.id,
         severity: 'error',
       });
@@ -571,9 +597,51 @@ export function validateWorkflowDefinition(
         }
       }
     }
+    for (const [field, spec, side] of [
+      ['push', node.push, 'source'],
+      ['push', node.push, 'target'],
+      ['pull', node.pull, 'source'],
+      ['pull', node.pull, 'target'],
+    ] as const) {
+      if (!spec) continue;
+      const value = spec[side];
+      const problem = checkIoPath(value, side === 'target' ? 'output' : 'input');
+      if (problem || isReservedWorkspacePath(value)) {
+        errors.push({
+          code: `invalid_${field}_path`,
+          message:
+            `node "${node.id}" ${field} ${side} (${value}): ` +
+            (problem ?? 'paths cannot use the system-managed records/ folder'),
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+    }
+    for (const [field, spec] of [
+      ['push', node.push],
+      ['pull', node.pull],
+    ] as const) {
+      if (!spec) continue;
+      if (spec.source.endsWith('/') !== spec.target.endsWith('/')) {
+        errors.push({
+          code: 'transfer_kind_mismatch',
+          message: `node "${node.id}" ${field} source and target must both be files or both be directories (use a trailing slash for directories)`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+      if (node.pass_method !== 'ai_ready') {
+        errors.push({
+          code: 'transfer_pass_method',
+          message: `node "${node.id}" ${field} automation must use pass method "Automation ready"`,
+          nodeId: node.id,
+          severity: 'error',
+        });
+      }
+    }
     if (node.pass_method === 'ai_ready') {
-      if (!node.ai && !node.script) {
-        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no AI or script worker`, nodeId: node.id, severity: 'error' });
+      if (!node.ai && !node.script && !node.push && !node.pull) {
+        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no automation`, nodeId: node.id, severity: 'error' });
       }
     }
     const reworkTarget = workflow.rework[node.id];

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AiSpec, ScriptSpec, SkillSummary } from '@brook/contracts';
+import type { AiSpec, ScriptSpec, SkillSummary, TransferSpec } from '@brook/contracts';
 import { Link } from 'react-router-dom';
 import type { RuntimeInfo } from './types';
 import { errorMessage } from './api';
@@ -7,19 +7,25 @@ import { agentAdapterLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
 import { useRuntimeModels } from './hooks';
 
-export type WorkerMode = 'none' | 'ai' | 'script';
+export type WorkerMode = 'none' | 'ai' | 'script' | 'push' | 'pull';
 
 export interface WorkerValue {
   ai?: AiSpec;
   script?: ScriptSpec;
+  push?: TransferSpec;
+  pull?: TransferSpec;
 }
 
 export function workerModeOf(value: {
   ai?: unknown;
   script?: unknown;
+  push?: unknown;
+  pull?: unknown;
 }): WorkerMode {
   if (value.ai) return 'ai';
   if (value.script) return 'script';
+  if (value.push) return 'push';
+  if (value.pull) return 'pull';
   return 'none';
 }
 
@@ -36,6 +42,8 @@ const CUSTOM_MODEL_VALUE = '__custom_model__';
 export function WorkerEditor({
   ai,
   script,
+  push,
+  pull,
   runtimeList,
   defaultAgent,
   skills,
@@ -45,6 +53,8 @@ export function WorkerEditor({
 }: {
   ai?: AiSpec;
   script?: ScriptSpec;
+  push?: TransferSpec;
+  pull?: TransferSpec;
   runtimeList: RuntimeInfo[];
   defaultAgent: string;
   skills: SkillSummary[];
@@ -52,7 +62,7 @@ export function WorkerEditor({
   defaultTimeoutSeconds: number;
   onChange: (next: WorkerValue) => void;
 }) {
-  const mode = workerModeOf({ ai, script });
+  const mode = workerModeOf({ ai, script, push, pull });
   const selectedRuntime = ai ? runtimeList.find((runtime) => runtime.id === ai.agent) : undefined;
   const modelDiscoverySupported =
     selectedRuntime?.adapter === 'builtin:dsh' || selectedRuntime?.adapter === 'builtin:codex';
@@ -98,6 +108,28 @@ export function WorkerEditor({
       });
       return;
     }
+    if (next === 'push') {
+      onChange({
+        push: push ?? {
+          source: '',
+          target: '',
+          retries: defaultRetries,
+          timeout_seconds: defaultTimeoutSeconds,
+        },
+      });
+      return;
+    }
+    if (next === 'pull') {
+      onChange({
+        pull: pull ?? {
+          source: '',
+          target: '',
+          retries: defaultRetries,
+          timeout_seconds: defaultTimeoutSeconds,
+        },
+      });
+      return;
+    }
     onChange({
       script: script ?? {
         language: 'typescript',
@@ -129,12 +161,27 @@ export function WorkerEditor({
     onChange({ script: { ...script, ...patch } });
   };
 
+  const updateTransfer = (
+    direction: 'push' | 'pull',
+    patch: Partial<TransferSpec>,
+  ) => {
+    const current = direction === 'push' ? push : pull;
+    if (!current) return;
+    onChange({ [direction]: { ...current, ...patch } });
+  };
+
+  const transfer = mode === 'push' ? push : mode === 'pull' ? pull : undefined;
+  const transferDirection = mode === 'push' ? 'push' : 'pull';
+
   return (
     <div className="sidebar-section">
       <div className="card-head">
         <h3>Automation</h3>
       </div>
-      <Field label="Automation type" hint="Manual, AI, or script execution.">
+      <Field
+        label="Automation type"
+        hint="Manual, AI, script, push-to-coordinator, or pull-from-coordinator execution."
+      >
         <select
           value={mode}
           onChange={(event) => changeMode(event.target.value as WorkerMode)}
@@ -142,6 +189,8 @@ export function WorkerEditor({
           <option value="none">None (manual)</option>
           <option value="ai">AI automation</option>
           <option value="script">TypeScript script</option>
+          <option value="push">Push files to coordinator</option>
+          <option value="pull">Pull files from coordinator</option>
         </select>
       </Field>
 
@@ -379,6 +428,64 @@ export function WorkerEditor({
                 value={script.timeout_seconds ?? 1800}
                 onChange={(event) =>
                   updateScript({ timeout_seconds: Number(event.target.value) })
+                }
+              />
+            </Field>
+          </div>
+        </>
+      )}
+
+      {transfer && (mode === 'push' || mode === 'pull') && (
+        <>
+          <Field
+            label={mode === 'push' ? 'Source path (worker workspace)' : 'Source path (coordinator workspace)'}
+            hint="Workspace-relative file or directory. End a directory path with /."
+          >
+            <input
+              value={transfer.source}
+              placeholder="artifacts/report.md or artifacts/report/"
+              onChange={(event) =>
+                updateTransfer(transferDirection, { source: event.target.value })
+              }
+            />
+          </Field>
+          <Field
+            label={mode === 'push' ? 'Target path (coordinator workspace)' : 'Target path (worker workspace)'}
+            hint="Source and target must both be files or both be directories. Existing files are overwritten."
+          >
+            <input
+              value={transfer.target}
+              placeholder="artifacts/report.md or artifacts/report/"
+              onChange={(event) =>
+                updateTransfer(transferDirection, { target: event.target.value })
+              }
+            />
+          </Field>
+          <p className="muted small">
+            {mode === 'push'
+              ? 'The push node runs on the execution worker that produced the source files and uploads them to the coordinator project workspace. The node auto-passes when the copy succeeds.'
+              : 'The pull node runs on its execution worker and downloads the coordinator project files into that worker workspace. The node auto-passes when the copy succeeds.'}
+          </p>
+          <div className="defaults-grid">
+            <Field label="Retries" hint="Attempts = retries + 1">
+              <input
+                type="number"
+                min={0}
+                value={transfer.retries ?? 0}
+                onChange={(event) =>
+                  updateTransfer(transferDirection, { retries: Number(event.target.value) })
+                }
+              />
+            </Field>
+            <Field label="Timeout (s)">
+              <input
+                type="number"
+                min={1}
+                value={transfer.timeout_seconds ?? 1800}
+                onChange={(event) =>
+                  updateTransfer(transferDirection, {
+                    timeout_seconds: Number(event.target.value),
+                  })
                 }
               />
             </Field>

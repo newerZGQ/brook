@@ -61,7 +61,7 @@ export interface NodeDetail {
   recordFile: { path: string; exists: boolean };
   ai: {
     configured: boolean;
-    workerKind: 'none' | 'ai' | 'script';
+    workerKind: 'none' | 'ai' | 'script' | 'push' | 'pull';
     profileId: string | null;
     agentId: string | null;
     model: string | null;
@@ -242,8 +242,12 @@ export async function buildNodeDetail(
     ai: {
       configured: hasAutomatedWorker(def),
       workerKind: worker?.kind ?? 'none',
-      profileId: def.ai?.agent ?? (def.script ? 'script' : null),
-      agentId: def.ai?.agent ?? (def.script ? 'script' : null),
+      profileId:
+        def.ai?.agent ??
+        (def.script ? 'script' : def.push ? 'push' : def.pull ? 'pull' : null),
+      agentId:
+        def.ai?.agent ??
+        (def.script ? 'script' : def.push ? 'push' : def.pull ? 'pull' : null),
       model: def.ai?.model ?? null,
       maxAttempts,
       askUserLevel,

@@ -78,6 +78,7 @@ import { WorkerPresetLibrary } from './worker-preset-library.js';
 import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
+import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -243,6 +244,9 @@ export class ProductService {
     // nodes, not as an entry in agentRuntimes.
     if (!this.options.runtimes.get(SCRIPT_RUNTIME_ID)) {
       this.options.runtimes.register(SCRIPT_RUNTIME_ID, new ScriptRuntime());
+    }
+    if (!this.options.runtimes.get(TRANSFER_RUNTIME_ID)) {
+      this.options.runtimes.register(TRANSFER_RUNTIME_ID, new TransferRuntime());
     }
     this.workers = new WorkerManager({
       localRuntimes: [...this.options.runtimes.ids()],

@@ -6,7 +6,7 @@ import {
   type ValidationResult,
   type WorkflowNode,
 } from '@brook/contracts';
-import { checkIoPath } from './workflow.js';
+import { checkIoPath, isReservedWorkspacePath } from './workflow.js';
 
 export interface ValidateNodeOptions {
   runtimeIds?: string[];
@@ -78,10 +78,11 @@ export function validateNode(
     }
   }
 
-  if (node.ai && node.script) {
+  const automationCount = [node.ai, node.script, node.push, node.pull].filter(Boolean).length;
+  if (automationCount > 1) {
     errors.push({
       code: 'multiple_workers',
-      message: `node "${node.id}" cannot have both an AI worker and a script worker`,
+      message: `node "${node.id}" cannot combine AI, script, push, and pull automation`,
       path: 'ai',
       severity: 'error',
     });
@@ -119,6 +120,48 @@ export function validateNode(
       });
     }
   }
+  for (const [field, spec, kind] of [
+    ['push', node.push, 'source'],
+    ['push', node.push, 'target'],
+    ['pull', node.pull, 'source'],
+    ['pull', node.pull, 'target'],
+  ] as const) {
+    if (!spec) continue;
+    const value = spec[kind];
+    const problem = checkIoPath(value, kind === 'target' ? 'output' : 'input');
+    if (problem || isReservedWorkspacePath(value)) {
+      errors.push({
+        code: `invalid_${field}_path`,
+        message:
+          `node "${node.id}" ${field} ${kind} (${value}): ` +
+          (problem ?? 'paths cannot use the system-managed records/ folder'),
+        path: `${field}.${kind}`,
+        severity: 'error',
+      });
+    }
+  }
+  for (const [field, spec] of [
+    ['push', node.push],
+    ['pull', node.pull],
+  ] as const) {
+    if (!spec) continue;
+    if (spec.source.endsWith('/') !== spec.target.endsWith('/')) {
+      errors.push({
+        code: `transfer_kind_mismatch`,
+        message: `node "${node.id}" ${field} source and target must both be files or both be directories (use a trailing slash for directories)`,
+        path: `${field}`,
+        severity: 'error',
+      });
+    }
+    if (node.pass_method !== 'ai_ready') {
+      errors.push({
+        code: 'transfer_pass_method',
+        message: `node "${node.id}" ${field} automation must use pass method "Automation ready"`,
+        path: 'pass_method',
+        severity: 'error',
+      });
+    }
+  }
   if (node.ai) {
     if (!node.ai.prompt.trim()) {
       errors.push({
@@ -150,10 +193,10 @@ export function validateNode(
     }
   }
   if (node.pass_method === 'ai_ready') {
-    if (!node.ai && !node.script) {
+    if (!node.ai && !node.script && !node.push && !node.pull) {
       errors.push({
         code: 'ai_ready_without_ai',
-        message: `node "${node.id}" uses ai_ready but has no AI or script worker`,
+        message: `node "${node.id}" uses ai_ready but has no automation`,
         path: 'pass_method',
         severity: 'error',
       });
@@ -180,10 +223,14 @@ export function nodeToSummary(
     outputs: node.outputs,
     ...(node.ai ? { ai: node.ai } : {}),
     ...(node.script ? { script: node.script } : {}),
+    ...(node.push ? { push: node.push } : {}),
+    ...(node.pull ? { pull: node.pull } : {}),
     ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
     ...(node.worker ? { worker: node.worker } : {}),
     hasAi: Boolean(node.ai),
     hasScript: Boolean(node.script),
+    hasPush: Boolean(node.push),
+    hasPull: Boolean(node.pull),
     ...(node.ai ? { defaultAgent: node.ai.agent } : {}),
     validation,
   };
@@ -199,6 +246,8 @@ export function workflowNodeFromNode(node: NodeDefinition): WorkflowNode {
     outputs: node.outputs.map((io) => ({ ...io })),
     ...(node.ai ? { ai: structuredClone(node.ai) } : {}),
     ...(node.script ? { script: structuredClone(node.script) } : {}),
+    ...(node.push ? { push: structuredClone(node.push) } : {}),
+    ...(node.pull ? { pull: structuredClone(node.pull) } : {}),
     ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
     ...(node.worker ? { worker: node.worker } : {}),
     node_ref: { id: node.id, name: node.name, revision: node.revision },

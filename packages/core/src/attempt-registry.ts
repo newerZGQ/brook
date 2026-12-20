@@ -1,4 +1,5 @@
 import type { WorkerToolset } from '@brook/agent-runtime';
+import type { TransferContext } from './transfer.js';
 
 export interface AttemptRecord {
   attemptId: string;
@@ -7,6 +8,8 @@ export interface AttemptRecord {
   round: number;
   token: string;
   tools: WorkerToolset;
+  /** Present only for push/pull transfer attempts. */
+  transfer?: TransferContext;
   active: boolean;
   createdAt: string;
 }

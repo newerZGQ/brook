@@ -126,7 +126,11 @@ export function NodesPage() {
                       ? ` · AI automation${node.ai?.model ? ` / ${node.ai.model}` : ''}`
                       : node.script
                         ? ' · Script automation'
-                        : ' · Manual'}
+                        : node.push
+                          ? ' · Push to coordinator'
+                          : node.pull
+                            ? ' · Pull from coordinator'
+                            : ' · Manual'}
                   </div>
                 </div>
                 {!node.validation.valid && <span className="pill bad">Invalid</span>}

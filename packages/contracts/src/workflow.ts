@@ -87,6 +87,21 @@ export const scriptSpecSchema = z.object({
 });
 export type ScriptSpec = z.infer<typeof scriptSpecSchema>;
 
+/**
+ * A project-internal file handoff. A push copies from the execution worker's
+ * workspace to the coordinator workspace; a pull copies from the coordinator
+ * workspace to the execution worker's workspace. Paths use the same relative
+ * layout on both sides; a trailing slash marks a directory. Existing targets
+ * are overwritten in place (no version history).
+ */
+export const transferSpecSchema = z.object({
+  source: z.string().min(1),
+  target: z.string().min(1),
+  retries: z.number().int().nonnegative().optional(),
+  timeout_seconds: z.number().int().positive().optional(),
+});
+export type TransferSpec = z.infer<typeof transferSpecSchema>;
+
 export const workflowNodeIdSchema = z
   .string()
   .min(1)
@@ -114,6 +129,8 @@ export const workflowNodeSchema = z.object({
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
+  push: transferSpecSchema.optional(),
+  pull: transferSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
   /** Provenance when this workflow node was instantiated from a reusable node. */
   node_ref: nodeRefSchema.optional(),
@@ -179,6 +196,8 @@ export const nodeSchema = z.object({
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
+  push: transferSpecSchema.optional(),
+  pull: transferSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
   /** Execution worker override. Absent uses the workflow default. */
   worker: workerTargetSchema.optional(),
@@ -251,10 +270,14 @@ export const nodeSummarySchema = z.object({
   outputs: z.array(ioSpecSchema).default([]),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
+  push: transferSpecSchema.optional(),
+  pull: transferSpecSchema.optional(),
   max_rounds: z.number().int().positive().optional(),
   worker: workerTargetSchema.optional(),
   hasAi: z.boolean(),
   hasScript: z.boolean(),
+  hasPush: z.boolean(),
+  hasPull: z.boolean(),
   defaultAgent: z.string().optional(),
   /** Number of workflow-library entries currently referencing this node. */
   usedByWorkflows: z.number().int().nonnegative().optional(),

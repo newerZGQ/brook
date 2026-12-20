@@ -102,7 +102,7 @@ export interface NodeDetail {
   recordFile: { path: string; exists: boolean };
   ai: {
     configured: boolean;
-    workerKind: 'none' | 'ai' | 'script';
+    workerKind: 'none' | 'ai' | 'script' | 'push' | 'pull';
     profileId: string | null;
     agentId: string | null;
     model: string | null;

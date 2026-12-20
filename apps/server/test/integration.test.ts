@@ -5,7 +5,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ENV_SECRET_MASK, type AgentSettings, type ReworkImpact } from '@brook/contracts';
+import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
 import {
+  TRANSFER_RUNTIME_ID,
   WORKER_PROTOCOL_VERSION,
   loadAppConfig,
   toYaml,
@@ -128,6 +130,8 @@ async function ensureTestNode(
     outputs: node.outputs ?? [],
     ...(node.ai ? { ai: { ...node.ai, skills: node.ai.skills ?? [] } } : {}),
     ...(node.script ? { script: node.script } : {}),
+    ...(node.push ? { push: node.push } : {}),
+    ...(node.pull ? { pull: node.pull } : {}),
     ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
     ...(node.worker ? { worker: node.worker } : {}),
   };
@@ -2975,7 +2979,7 @@ describe('execution workers', () => {
       (registrations.json().workers as Array<{ name: string }>).filter(
         (worker) => worker.name === 'worker-a',
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     const localName = await app.inject({
       method: 'POST',
       url: '/internal/workers/register',
@@ -3064,7 +3068,7 @@ describe('execution workers', () => {
     );
   });
 
-  it('prefers the most recently registered worker among workers sharing a name', async () => {
+  it('replaces a worker registration with a newer process using the same name', async () => {
     const { app, service } = await setup();
     const register = (instanceId: string) =>
       app.inject({
@@ -3141,8 +3145,7 @@ describe('execution workers', () => {
       url: '/internal/workers/android/jobs?wait=0',
       headers: { 'x-brook-worker-id': 'android-old' },
     });
-    expect(olderPoll.statusCode).toBe(200);
-    expect(olderPoll.json().job).toBeNull();
+    expect(olderPoll.statusCode).toBe(404);
 
     const complete = await app.inject({
       method: 'POST',
@@ -3168,10 +3171,8 @@ describe('execution workers', () => {
     const androidWorkers = (
       workerList.json().workers as Array<{ id: string; name: string }>
     ).filter((worker) => worker.name === 'android');
-    expect(androidWorkers).toHaveLength(2);
-    expect(androidWorkers.map((worker) => worker.id)).toEqual(
-      expect.arrayContaining(['android-old', 'android-new']),
-    );
+    expect(androidWorkers).toHaveLength(1);
+    expect(androidWorkers[0]?.id).toBe('android-new');
   });
 
   it('creates and removes worker presets that workflows can select', async () => {
@@ -3443,6 +3444,315 @@ describe('application data location', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
+  });
+});
+
+describe('push and pull transfer nodes', () => {
+  it('copies directories through local push and pull nodes', async () => {
+    const { app, service } = await setup();
+    const workflowRes = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: 'local-transfer-test',
+      name: 'Local Transfer Test',
+      revision: 1,
+      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
+      worker: 'local',
+      nodes: [
+        {
+          id: 'publish',
+          title: 'Publish',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'shared/dir/', required: true }],
+          push: {
+            source: 'source/dir/',
+            target: 'shared/dir/',
+            retries: 0,
+            timeout_seconds: 5,
+          },
+        },
+        {
+          id: 'fetch',
+          title: 'Fetch',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'copy/dir/', required: true }],
+          pull: {
+            source: 'shared/dir/',
+            target: 'copy/dir/',
+            retries: 0,
+            timeout_seconds: 5,
+          },
+        },
+      ],
+      edges: [{ from: 'publish', to: 'fetch' }],
+      rework: {},
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Local transfer project', workflowId: 'local-transfer-test' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await createFile(app, projectId, 'source/dir/a.txt', 'alpha');
+    await createFile(app, projectId, 'source/dir/nested/b.txt', 'beta');
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(
+      service,
+      projectId,
+      (state) =>
+        state.nodes.publish?.status === 'passed' && state.nodes.fetch?.status === 'passed',
+    );
+    const shared = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=shared/dir/nested/b.txt`,
+    });
+    expect(shared.statusCode).toBe(200);
+    expect(shared.json().content).toBe('beta');
+    const copied = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=copy/dir/nested/b.txt`,
+    });
+    expect(copied.statusCode).toBe(200);
+    expect(copied.json().content).toBe('beta');
+  });
+
+  it('lets a remote worker push a file to the coordinator workspace', async () => {
+    const { app, service } = await setup();
+    const register = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        instanceId: 'push-worker',
+        name: 'worker-a',
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        version: 'test',
+        runtimes: [TRANSFER_RUNTIME_ID],
+        concurrency: 1,
+      },
+    });
+    expect(register.statusCode).toBe(200);
+    const workflowRes = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: 'remote-push-test',
+      name: 'Remote Push Test',
+      revision: 1,
+      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
+      nodes: [
+        {
+          id: 'publish',
+          title: 'Publish',
+          pass_method: 'ai_ready',
+          worker: 'worker-a',
+          inputs: [],
+          outputs: [{ path: 'shared/report.md', required: true }],
+          push: {
+            source: 'artifacts/report.md',
+            target: 'shared/report.md',
+            retries: 0,
+            timeout_seconds: 5,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Remote push project', workflowId: 'remote-push-test' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    let job: {
+      attemptId: string;
+      token: string;
+      request: { task: { transfer?: { kind: string; source: string; target: string } } };
+    } | null = null;
+    for (let index = 0; index < 20 && !job; index += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/worker-a/jobs?wait=500',
+        headers: { 'x-brook-worker-id': 'push-worker' },
+      });
+      expect(poll.statusCode).toBe(200);
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    expect(job!.request.task.transfer).toEqual({
+      kind: 'push',
+      source: 'artifacts/report.md',
+      target: 'shared/report.md',
+    });
+    const written = await app.inject({
+      method: 'POST',
+      url: `/internal/attempts/${job!.attemptId}/tool`,
+      headers: {
+        authorization: `Bearer ${job!.token}`,
+        'x-agent-protocol-version': String(AGENT_PROTOCOL_VERSION),
+      },
+      payload: {
+        tool: 'transferWrite',
+        args: {
+          path: '',
+          data: Buffer.from('# Remote report\n').toString('base64'),
+          offset: 0,
+          final: true,
+        },
+      },
+    });
+    expect(written.statusCode).toBe(200);
+    expect(written.json().ok).toBe(true);
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/worker-a/jobs/${job!.attemptId}/complete`,
+      headers: { 'x-brook-worker-id': 'push-worker' },
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'pushed' },
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    await waitFor(service, projectId, (state) => state.nodes.publish?.status === 'passed');
+    const report = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=shared/report.md`,
+    });
+    expect(report.statusCode).toBe(200);
+    expect(report.json().content).toBe('# Remote report\n');
+  });
+
+  it('lets a remote worker pull a file from the coordinator workspace', async () => {
+    const { app, service } = await setup();
+    const register = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        instanceId: 'pull-worker',
+        name: 'worker-b',
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        version: 'test',
+        runtimes: [TRANSFER_RUNTIME_ID],
+        concurrency: 1,
+      },
+    });
+    expect(register.statusCode).toBe(200);
+    const workflowRes = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: 'remote-pull-test',
+      name: 'Remote Pull Test',
+      revision: 1,
+      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
+      nodes: [
+        {
+          id: 'fetch',
+          title: 'Fetch',
+          pass_method: 'ai_ready',
+          worker: 'worker-b',
+          inputs: [],
+          outputs: [],
+          pull: {
+            source: 'shared/report.md',
+            target: 'artifacts/pulled.md',
+            retries: 0,
+            timeout_seconds: 5,
+          },
+        },
+      ],
+      edges: [],
+      rework: {},
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Remote pull project', workflowId: 'remote-pull-test' },
+    });
+    expect(created.statusCode).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const projectId = snapshot.project.id;
+    await createFile(app, projectId, 'shared/report.md', '# Pull me\n');
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    let job: {
+      attemptId: string;
+      token: string;
+      request: { task: { transfer?: { kind: string; source: string; target: string } } };
+    } | null = null;
+    for (let index = 0; index < 20 && !job; index += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/worker-b/jobs?wait=500',
+        headers: { 'x-brook-worker-id': 'pull-worker' },
+      });
+      expect(poll.statusCode).toBe(200);
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    expect(job!.request.task.transfer).toEqual({
+      kind: 'pull',
+      source: 'shared/report.md',
+      target: 'artifacts/pulled.md',
+    });
+    const toolHeaders = {
+      authorization: `Bearer ${job!.token}`,
+      'x-agent-protocol-version': String(AGENT_PROTOCOL_VERSION),
+    };
+    const listed = await app.inject({
+      method: 'POST',
+      url: `/internal/attempts/${job!.attemptId}/tool`,
+      headers: toolHeaders,
+      payload: { tool: 'transferList', args: {} },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().result).toMatchObject({
+      kind: 'file',
+      files: [{ path: '', bytes: 10 }],
+    });
+    const read = await app.inject({
+      method: 'POST',
+      url: `/internal/attempts/${job!.attemptId}/tool`,
+      headers: toolHeaders,
+      payload: { tool: 'transferRead', args: { path: '', offset: 0, length: 512 * 1024 } },
+    });
+    expect(read.statusCode).toBe(200);
+    expect(Buffer.from(read.json().result.data, 'base64').toString('utf8')).toBe('# Pull me\n');
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/worker-b/jobs/${job!.attemptId}/complete`,
+      headers: { 'x-brook-worker-id': 'pull-worker' },
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'pulled' },
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    await waitFor(service, projectId, (state) => state.nodes.fetch?.status === 'passed');
   });
 });
 

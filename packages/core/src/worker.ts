@@ -3,26 +3,34 @@ import type { WorkflowNode } from '@brook/contracts';
 /** The optional automated work on a workflow node. */
 export type AutomatedWorker =
   | { kind: 'ai'; spec: NonNullable<WorkflowNode['ai']> }
-  | { kind: 'script'; spec: NonNullable<WorkflowNode['script']> };
+  | { kind: 'script'; spec: NonNullable<WorkflowNode['script']> }
+  | { kind: 'push'; spec: NonNullable<WorkflowNode['push']> }
+  | { kind: 'pull'; spec: NonNullable<WorkflowNode['pull']> };
 
 export function automatedWorker(
-  def: Pick<WorkflowNode, 'ai' | 'script'>,
+  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
 ): AutomatedWorker | null {
   if (def.ai) return { kind: 'ai', spec: def.ai };
   if (def.script) return { kind: 'script', spec: def.script };
+  if (def.push) return { kind: 'push', spec: def.push };
+  if (def.pull) return { kind: 'pull', spec: def.pull };
   return null;
 }
 
-export function hasAutomatedWorker(def: Pick<WorkflowNode, 'ai' | 'script'>): boolean {
-  return Boolean(def.ai || def.script);
+export function hasAutomatedWorker(
+  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
+): boolean {
+  return Boolean(def.ai || def.script || def.push || def.pull);
 }
 
-export function workerRetries(def: Pick<WorkflowNode, 'ai' | 'script'>): number {
+export function workerRetries(
+  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
+): number {
   return automatedWorker(def)?.spec.retries ?? 0;
 }
 
 export function workerTimeoutSeconds(
-  def: Pick<WorkflowNode, 'ai' | 'script'>,
+  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
   defaults: { ai_timeout_seconds: number },
 ): number {
   return automatedWorker(def)?.spec.timeout_seconds ?? defaults.ai_timeout_seconds;

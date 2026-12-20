@@ -19,43 +19,42 @@ function registration(
   };
 }
 
-describe('WorkerManager shared worker names', () => {
-  it('keeps multiple registrations per name and prefers the latest one', async () => {
+describe('WorkerManager unique worker names', () => {
+  it('replaces the previous registration and fences the displaced process', async () => {
     const manager = new WorkerManager({ sweepIntervalMs: 60_000 });
     try {
       manager.register(registration('android-old'));
       manager.register(registration('android-new'));
-      expect(manager.list().filter((worker) => worker.name === 'android')).toHaveLength(2);
+      const android = manager.list().filter((worker) => worker.name === 'android');
+      expect(android).toHaveLength(1);
+      expect(android[0]?.id).toBe('android-new');
 
-      const latest = manager.reserve('android');
-      expect(latest?.workerId).toBe('android-new');
-      // The newest worker has no free slot left, so the next reservation uses
-      // the previous registration with the same name.
-      const previous = manager.reserve('android');
-      expect(previous?.workerId).toBe('android-old');
-      latest?.release();
-      previous?.release();
+      const current = manager.reserve('android');
+      expect(current?.workerId).toBe('android-new');
+      current?.release();
 
-      // Re-registering the same process updates its registration instead of
-      // adding another entry, and makes it the most recent worker again.
-      manager.register(registration('android-old'));
-      expect(manager.list().filter((worker) => worker.name === 'android')).toHaveLength(2);
-      const refreshed = manager.reserve('android');
-      expect(refreshed?.workerId).toBe('android-old');
-      refreshed?.release();
+      // The displaced process cannot poll, heartbeat, or register again.
+      expect(() => manager.heartbeat('android', 'android-old')).toThrow();
+      expect(() => manager.register(registration('android-old'))).toThrow();
+
+      // Re-registering the current process keeps its single registration.
+      manager.register(registration('android-new'));
+      expect(manager.list().filter((worker) => worker.name === 'android')).toHaveLength(1);
     } finally {
       await manager.shutdown();
     }
   });
 
-  it('selects the latest worker that advertises the required runtime', async () => {
+  it('reports the runtime of the single registration', async () => {
     const manager = new WorkerManager({ sweepIntervalMs: 60_000 });
     try {
       manager.register(registration('android-capable', { runtimes: ['fake'] }));
-      manager.register(registration('android-other', { runtimes: ['other'] }));
       expect(manager.canRun('android', 'fake')).toBe(true);
+      manager.register(registration('android-other', { runtimes: ['other'] }));
+      expect(manager.canRun('android', 'fake')).toBe(false);
+      expect(manager.canRun('android', 'other')).toBe(true);
       const reservation = manager.reserve('android', 'fake');
-      expect(reservation?.workerId).toBe('android-capable');
+      expect(reservation).toBeNull();
       reservation?.release();
     } finally {
       await manager.shutdown();

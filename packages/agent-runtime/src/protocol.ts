@@ -24,6 +24,19 @@ export interface WorkerToolset {
   writeArtifact(path: string, content: string): Promise<void>;
 }
 
+/**
+ * Project-internal file handoff carried by a transfer node. `source` and
+ * `target` are workspace-relative on their respective sides: a push reads the
+ * worker workspace and writes the coordinator workspace, while a pull reads
+ * the coordinator workspace and writes the worker workspace. A trailing slash
+ * marks a directory.
+ */
+export interface TaskTransfer {
+  kind: 'push' | 'pull';
+  source: string;
+  target: string;
+}
+
 /** A skill snapshot resolved from the project when the attempt starts. */
 export interface TaskSkill {
   id: string;
@@ -87,6 +100,8 @@ export interface TaskPackage {
   /** Skills selected by the node, in the order declared by its definition. */
   skills: TaskSkill[];
   rules: string[];
+  /** Present only for a push/pull transfer node. */
+  transfer?: TaskTransfer;
 }
 
 export interface AttemptMaterials {

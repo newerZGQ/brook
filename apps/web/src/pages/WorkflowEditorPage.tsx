@@ -574,7 +574,15 @@ export function WorkflowEditorPage() {
       data: {
         title: node?.name ?? nodeId,
         passMethod: node ? passMethodLabel(node.pass_method) : 'Missing node',
-        automation: node?.ai ? runtimeName(node.ai.agent) : node?.script ? 'Script' : null,
+        automation: node?.ai
+          ? runtimeName(node.ai.agent)
+          : node?.script
+            ? 'Script'
+            : node?.push
+              ? 'Push'
+              : node?.pull
+                ? 'Pull'
+                : null,
         selected: nodeId === selectedId,
       },
       selected: nodeId === selectedId,
@@ -979,7 +987,11 @@ export function WorkflowEditorPage() {
                           }`
                         : node.script
                           ? ' · TypeScript script'
-                          : ''}
+                          : node.push
+                            ? ' · Push to coordinator'
+                            : node.pull
+                              ? ' · Pull from coordinator'
+                              : ''}
                     </span>
                   </button>
                 ))}
@@ -1075,7 +1087,11 @@ export function WorkflowEditorPage() {
                     ? `AI (${selectedNode.ai.agent})`
                     : selectedNode.script
                       ? 'TypeScript script'
-                      : 'None (manual)'}
+                      : selectedNode.push
+                        ? `Push (${selectedNode.push.source} → ${selectedNode.push.target})`
+                        : selectedNode.pull
+                          ? `Pull (${selectedNode.pull.source} → ${selectedNode.pull.target})`
+                          : 'None (manual)'}
                 </dd>
                 <dt>Skills</dt>
                 <dd>{selectedNode.ai?.skills?.join(', ') || 'None'}</dd>

@@ -10,10 +10,10 @@ import type {
   ResolvedAgentProfile,
   TaskPackage,
 } from '@brook/agent-runtime';
-import { badRequest, notFound } from './errors.js';
+import { badRequest, notFound, stateConflict } from './errors.js';
 import { safeResolve } from './fs.js';
 
-export const WORKER_PROTOCOL_VERSION = 3;
+export const WORKER_PROTOCOL_VERSION = 4;
 export const LOCAL_WORKER_NAME = 'local';
 
 export interface WorkerRegistration {
@@ -192,6 +192,12 @@ async function collectDeclaredFileInputs(request: AttemptRequest): Promise<Worke
  */
 export class WorkerManager {
   private readonly workers = new Map<string, WorkerState>();
+  /**
+   * Registration keys that were displaced by a newer registration with the
+   * same worker name. Requests from these keys are rejected so an old process
+   * cannot keep re-registering and fighting the newer process for the name.
+   */
+  private readonly fenced = new Set<string>();
   private readonly jobs = new Map<string, PendingJob>();
   private readonly sweepTimer: NodeJS.Timeout;
   private disposed = false;
@@ -341,6 +347,12 @@ export class WorkerManager {
     }
     const instanceId = rawInstanceId || randomUUID();
     const key = this.workerKey(name, instanceId);
+    if (this.fenced.has(key)) {
+      throw stateConflict(
+        `worker registration was superseded by a newer process with the same name: ${name}`,
+        { name, instanceId },
+      );
+    }
     const existing = this.workers.get(key);
     const registeredAt = this.now().toISOString();
     const registrationSeq = ++this.nextRegistrationSeq;
@@ -358,6 +370,36 @@ export class WorkerManager {
       existing.registrationSeq = registrationSeq;
       this.changed();
       return this.info(existing);
+    }
+    // A worker name identifies one live execution target. A new process using
+    // the same name takes over immediately; the previous registration is
+    // fenced and its outstanding jobs are failed so the scheduler can retry
+    // against the new process (same persistent workspace by contract).
+    for (const previous of this.statesForName(name)) {
+      if (previous.local || previous.id === instanceId) continue;
+      const previousKey = this.workerKey(previous.name, previous.id);
+      this.fenced.add(previousKey);
+      this.workers.delete(previousKey);
+      for (const waiter of previous.waiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(null);
+      }
+      for (const pending of previous.pending.splice(0)) {
+        this.finishPending(previous, pending, {
+          status: 'failed',
+          code: 'worker_unavailable',
+          message: `worker ${name} was replaced before accepting the attempt`,
+        });
+      }
+      for (const [attemptId, delivered] of [...previous.active.entries()]) {
+        previous.active.delete(attemptId);
+        this.jobs.delete(attemptId);
+        delivered.pending.resolve({
+          status: 'failed',
+          code: 'worker_lost',
+          message: `worker ${name} was replaced by a newer registration`,
+        });
+      }
     }
     const worker: WorkerState = {
       id: instanceId,

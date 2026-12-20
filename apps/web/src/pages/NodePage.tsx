@@ -165,7 +165,16 @@ function IoTable({
 function statusBanner(detail: NodeDetail) {
   const { state, definition, ai } = detail;
   if (state.status === 'running' && state.phase === 'ai_drafting') {
-    const workerName = ai.workerKind === 'script' ? 'Script automation' : ai.workerKind === 'ai' ? 'AI automation' : 'Automation';
+    const workerName =
+      ai.workerKind === 'script'
+        ? 'Script automation'
+        : ai.workerKind === 'ai'
+          ? 'AI automation'
+          : ai.workerKind === 'push'
+            ? 'Push transfer'
+            : ai.workerKind === 'pull'
+              ? 'Pull transfer'
+              : 'Automation';
     return (
       <InfoBanner>
         {workerName} is running this step for round {state.round}
@@ -688,6 +697,10 @@ export function NodePage() {
                 <span className="muted small">AI automation</span>
               ) : definition.script ? (
                 <span className="muted small">Script automation</span>
+              ) : definition.push ? (
+                <span className="muted small">Push to coordinator</span>
+              ) : definition.pull ? (
+                <span className="muted small">Pull from coordinator</span>
               ) : (
                 <span className="muted small">Manual</span>
               )}
@@ -726,6 +739,28 @@ export function NodePage() {
                   <div>{definition.script.timeout_seconds ?? '—'}s per attempt</div>
                 </div>
               </div>
+            ) : definition.push || definition.pull ? (
+              <div className="attempt-grid">
+                <div>
+                  <span className="stat-label">Direction</span>
+                  <div>{definition.push ? 'Worker → coordinator' : 'Coordinator → worker'}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Source</span>
+                  <div className="mono">{definition.push?.source ?? definition.pull?.source}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Target</span>
+                  <div className="mono">{definition.push?.target ?? definition.pull?.target}</div>
+                </div>
+                <div>
+                  <span className="stat-label">Retries / timeout</span>
+                  <div>
+                    {(definition.push ?? definition.pull)?.retries ?? 0} (max {ai.maxAttempts} attempts) ·{' '}
+                    {(definition.push ?? definition.pull)?.timeout_seconds ?? '—'}s
+                  </div>
+                </div>
+              </div>
             ) : null}
             {definition.ai && (
               <details className="prompt-details">
@@ -739,7 +774,7 @@ export function NodePage() {
                 <pre>{definition.script.source}</pre>
               </details>
             )}
-            {definition.ai || definition.script ? (
+            {definition.ai || definition.script || definition.push || definition.pull ? (
               node.attempts.length === 0 ? (
                 <p className="muted small">No attempts recorded yet.</p>
               ) : (
@@ -767,6 +802,8 @@ export function NodePage() {
                         <td className="small">
                           {attempt.runtimeId === '__brook_script__'
                             ? 'Script'
+                            : attempt.runtimeId === '__brook_transfer__'
+                              ? 'Transfer'
                             : attempt.runtimeId
                               ? agentRuntimeIdLabel(attempt.runtimeId)
                               : '—'}

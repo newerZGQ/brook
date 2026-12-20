@@ -102,6 +102,7 @@ import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
 import { QuestionBroker } from './question-broker.js';
 import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
+import { TRANSFER_ADAPTER_VERSION, TRANSFER_RUNTIME_ID } from './transfer.js';
 import {
   automatedWorker,
   renderEnvironmentValues,
@@ -2118,6 +2119,24 @@ export class ProjectActor {
         'A final chat summary does not replace the required output files.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
       ],
+      ...(def.push
+        ? {
+            transfer: {
+              kind: 'push' as const,
+              source: def.push.source,
+              target: def.push.target,
+            },
+          }
+        : {}),
+      ...(def.pull
+        ? {
+            transfer: {
+              kind: 'pull' as const,
+              source: def.pull.source,
+              target: def.pull.target,
+            },
+          }
+        : {}),
     };
   }
 
@@ -2151,6 +2170,13 @@ export class ProjectActor {
               env: this.environment(),
             },
             adapterVersion: SCRIPT_ADAPTER_VERSION,
+          };
+        } else if (def.push || def.pull) {
+          profile = {
+            id: 'stage-transfer',
+            runtimeId: TRANSFER_RUNTIME_ID,
+            options: {},
+            adapterVersion: TRANSFER_ADAPTER_VERSION,
           };
         } else {
           try {
@@ -2245,6 +2271,15 @@ export class ProjectActor {
         const token = randomToken();
         node.ai.attempt = attemptNumber;
         node.ai.active_attempt_id = attemptId;
+        const transferContext =
+          worker.kind === 'push' || worker.kind === 'pull'
+            ? {
+                kind: worker.kind,
+                source: worker.spec.source,
+                target: worker.spec.target,
+                workspaceDir: this.workspaceDir,
+              }
+            : undefined;
         this.options.attempts.register({
           attemptId,
           projectId: c.draft.meta.id,
@@ -2252,6 +2287,7 @@ export class ProjectActor {
           round,
           token,
           tools,
+          ...(transferContext ? { transfer: transferContext } : {}),
           active: true,
           createdAt: c.now,
         });
@@ -2416,7 +2452,7 @@ export class ProjectActor {
           if (result.status === 'succeeded') {
             const targetWorker = def.worker ?? 'local';
             const contract =
-              targetWorker === 'local'
+              targetWorker === 'local' || Boolean(def.push)
                 ? await this.checkWorkspaceOutputs(def)
                 : ({ ok: true, committed: [] } as {
                     ok: true;

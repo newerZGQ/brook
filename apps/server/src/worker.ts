@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import {
   AGENT_PROTOCOL_VERSION,
@@ -10,6 +10,7 @@ import {
   type AttemptHost,
   type AttemptRequest,
   type AttemptResult,
+  type TaskTransfer,
   type WorkerToolset,
 } from '@brook/agent-runtime';
 import {
@@ -22,6 +23,10 @@ import {
   type WorkerReturnedFile,
   SCRIPT_RUNTIME_ID,
   ScriptRuntime,
+  TRANSFER_CHUNK_BYTES,
+  TRANSFER_RUNTIME_ID,
+  transferManifest,
+  type TransferManifest,
 } from '@brook/core';
 import { loadAppConfig, resolveAppDataLocation } from '@brook/core';
 import type { AppConfig } from '@brook/contracts';
@@ -138,6 +143,7 @@ async function callCoordinatorTool(
   token: string,
   tool: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const response = await fetch(
     `${coordinator}/internal/attempts/${encodeURIComponent(attemptId)}/tool`,
@@ -149,6 +155,7 @@ async function callCoordinatorTool(
         'x-agent-protocol-version': String(AGENT_PROTOCOL_VERSION),
       },
       body: JSON.stringify({ tool, args }),
+      ...(signal ? { signal } : {}),
     },
   );
   const payload = (await response.json().catch(() => ({}))) as {
@@ -191,6 +198,235 @@ async function collectDirectory(
   return out;
 }
 
+function transferFailure(err: unknown, signal: AbortSignal): AttemptResult {
+  if (signal.aborted) {
+    return { status: 'failed', code: 'aborted', message: 'transfer stopped' };
+  }
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : 'transfer_failed';
+  return {
+    status: 'failed',
+    code,
+    message: String((err as Error)?.message ?? err),
+  };
+}
+
+async function localTransferTarget(
+  workspaceDir: string,
+  target: string,
+): Promise<{ abs: string; directory: boolean }> {
+  const directory = target.endsWith('/');
+  const abs = await safeResolve(workspaceDir, target);
+  const st = await fs.lstat(abs).catch(() => null);
+  if (st?.isSymbolicLink()) throw new Error('transfer target must not be a symbolic link');
+  if (directory) {
+    if (st && !st.isDirectory()) throw new Error('transfer target is not a directory');
+    await fs.mkdir(abs, { recursive: true });
+  } else {
+    if (st?.isDirectory()) throw new Error('transfer target is a directory');
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+  }
+  return { abs, directory };
+}
+
+async function pushTransferFile(
+  call: (
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Promise<unknown>,
+  sourceAbs: string,
+  relative: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const handle = await fs.open(sourceAbs, 'r');
+  try {
+    const st = await handle.stat();
+    const hash = createHash('sha256');
+    if (st.size === 0) {
+      await call('transferWrite', {
+        path: relative,
+        data: '',
+        offset: 0,
+        final: true,
+        sha256: hash.digest('hex'),
+      });
+      return;
+    }
+    let offset = 0;
+    while (offset < st.size) {
+      if (signal.aborted) throw new Error('transfer aborted');
+      const length = Math.min(TRANSFER_CHUNK_BYTES, st.size - offset);
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      if (bytesRead === 0) throw new Error('unexpected end of transfer source file');
+      hash.update(buffer.subarray(0, bytesRead));
+      const chunkOffset = offset;
+      offset += bytesRead;
+      const final = offset >= st.size;
+      await call('transferWrite', {
+        path: relative,
+        data: buffer.subarray(0, bytesRead).toString('base64'),
+        offset: chunkOffset,
+        ...(final ? { final: true, sha256: hash.digest('hex') } : {}),
+      });
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function runPushTransfer(
+  coordinator: string,
+  attemptId: string,
+  token: string,
+  workspaceDir: string,
+  transfer: TaskTransfer,
+  signal: AbortSignal,
+): Promise<AttemptResult> {
+  const call = (tool: string, args: Record<string, unknown>) =>
+    callCoordinatorTool(coordinator, attemptId, token, tool, args, signal);
+  try {
+    const manifest = await transferManifest(workspaceDir, transfer.source);
+    const sourceDirectory = transfer.source.endsWith('/');
+    const sourceAbs = await safeResolve(workspaceDir, transfer.source);
+    if (sourceDirectory) {
+      if (signal.aborted) throw new Error('transfer aborted');
+      await call('transferWrite', { path: '', directory: true });
+      for (const directory of manifest.directories) {
+        if (signal.aborted) throw new Error('transfer aborted');
+        await call('transferWrite', { path: directory, directory: true });
+      }
+    }
+    let bytes = 0;
+    for (const file of manifest.files) {
+      if (signal.aborted) throw new Error('transfer aborted');
+      const abs = sourceDirectory
+        ? await safeResolve(sourceAbs, file.path).catch(() => {
+            throw new Error('transfer source path escaped its root');
+          })
+        : sourceAbs;
+      await pushTransferFile(call, abs, file.path, signal);
+      bytes += file.bytes;
+    }
+    return {
+      status: 'succeeded',
+      summary: `Pushed ${manifest.files.length} file(s) (${bytes} bytes)`,
+    };
+  } catch (err) {
+    return transferFailure(err, signal);
+  }
+}
+
+async function downloadTransferFile(
+  call: (
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Promise<unknown>,
+  relative: string,
+  targetAbs: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const temp = path.join(
+    path.dirname(targetAbs),
+    `.brook-transfer-${randomUUID()}`,
+  );
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(temp, 'w');
+    let offset = 0;
+    let done = false;
+    while (!done) {
+      if (signal.aborted) throw new Error('transfer aborted');
+      const chunk = (await call('transferRead', {
+        path: relative,
+        offset,
+        length: TRANSFER_CHUNK_BYTES,
+      })) as { data?: unknown; done?: unknown };
+      if (typeof chunk?.data !== 'string') {
+        throw new Error('coordinator returned an invalid transfer chunk');
+      }
+      const buffer = Buffer.from(chunk.data, 'base64');
+      if (buffer.length > 0) {
+        await handle.write(buffer, 0, buffer.length, offset);
+        offset += buffer.length;
+      }
+      done = chunk.done === true;
+      if (!done && buffer.length === 0) {
+        throw new Error('coordinator returned an empty transfer chunk');
+      }
+    }
+    await handle.sync().catch(() => undefined);
+    await handle.close();
+    handle = undefined;
+    await fs.rename(temp, targetAbs);
+  } catch (err) {
+    if (handle) await handle.close().catch(() => undefined);
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function runPullTransfer(
+  coordinator: string,
+  attemptId: string,
+  token: string,
+  workspaceDir: string,
+  transfer: TaskTransfer,
+  signal: AbortSignal,
+): Promise<AttemptResult> {
+  const call = (tool: string, args: Record<string, unknown>) =>
+    callCoordinatorTool(coordinator, attemptId, token, tool, args, signal);
+  try {
+    const manifest = (await call('transferList', {})) as TransferManifest;
+    const target = await localTransferTarget(workspaceDir, transfer.target);
+    if (manifest.kind === 'directory' && !target.directory) {
+      throw new Error('a directory source requires a directory target');
+    }
+    if (manifest.kind === 'file' && target.directory) {
+      throw new Error('a file source requires a file target');
+    }
+    if (target.directory) {
+      for (const directory of manifest.directories ?? []) {
+        if (signal.aborted) throw new Error('transfer aborted');
+        const abs = await safeResolve(target.abs, directory).catch(() => {
+          throw new Error('transfer target path escaped its root');
+        });
+        const st = await fs.lstat(abs).catch(() => null);
+        if (st?.isSymbolicLink()) throw new Error('transfer target must not be a symbolic link');
+        if (st && !st.isDirectory()) throw new Error('transfer target is not a directory');
+        await fs.mkdir(abs, { recursive: true });
+      }
+    }
+    let bytes = 0;
+    for (const file of manifest.files ?? []) {
+      if (signal.aborted) throw new Error('transfer aborted');
+      let destination = target.abs;
+      if (target.directory) {
+        if (!file.path) throw new Error('directory transfer source returned an empty file name');
+        destination = await safeResolve(target.abs, file.path).catch(() => {
+          throw new Error('transfer target path escaped its root');
+        });
+      } else if (file.path !== '') {
+        throw new Error('file transfer source returned a nested file name');
+      }
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      const st = await fs.lstat(destination).catch(() => null);
+      if (st?.isSymbolicLink()) throw new Error('transfer target must not be a symbolic link');
+      if (st?.isDirectory()) throw new Error('transfer target is a directory');
+      await downloadTransferFile(call, file.path, destination, signal);
+      bytes += file.bytes;
+    }
+    return {
+      status: 'succeeded',
+      summary: `Pulled ${manifest.files.length} file(s) (${bytes} bytes)`,
+    };
+  } catch (err) {
+    return transferFailure(err, signal);
+  }
+}
+
 export async function runWorker(): Promise<void> {
   const name = workerName();
   const instanceId = randomUUID();
@@ -211,7 +447,8 @@ export async function runWorker(): Promise<void> {
     config.paths.projects ?? path.join(appDataDir, 'projects'),
   );
   const runtimes = await createRuntimes(config);
-  const runtimeIds = [...runtimes.ids()];
+  const runtimeIds = [...new Set([...runtimes.ids(), TRANSFER_RUNTIME_ID])];
+  let stopping = false;
 
   const active = new Map<
     string,
@@ -292,7 +529,6 @@ export async function runWorker(): Promise<void> {
   if (!address || typeof address === 'string') throw new Error('worker tool server did not bind');
   const localToolBase = `http://127.0.0.1:${address.port}`;
 
-  let stopping = false;
   let registered = false;
   let registerTask: Promise<void> | null = null;
   const register = async (): Promise<void> => {
@@ -303,15 +539,24 @@ export async function runWorker(): Promise<void> {
         instanceId,
         name,
         protocolVersion: WORKER_PROTOCOL_VERSION,
-        version: '0.6.0',
+        version: '0.7.0',
         runtimes: runtimeIds,
         concurrency,
       }),
     });
     if (!response.ok) {
       const payload = (await response.json().catch(() => ({}))) as {
-        error?: { message?: string };
+        error?: { code?: string; message?: string };
       };
+      if (response.status === 409) {
+        // Another process now owns this worker name. Stop instead of
+        // re-registering and displacing it in a loop.
+        stopping = true;
+        throw new Error(
+          payload.error?.message ??
+            `worker name "${name}" is already owned by a newer registration`,
+        );
+      }
       throw new Error(payload.error?.message ?? `worker registration failed (${response.status})`);
     }
     registered = true;
@@ -437,7 +682,26 @@ export async function runWorker(): Promise<void> {
 
       const runtime = runtimes.get(request.profile.runtimeId);
       let result: AttemptResult;
-      if (!runtime) {
+      if (request.task.transfer) {
+        result =
+          request.task.transfer.kind === 'push'
+            ? await runPushTransfer(
+                coordinator,
+                job.attemptId,
+                job.token,
+                workspaceDir,
+                request.task.transfer,
+                controller.signal,
+              )
+            : await runPullTransfer(
+                coordinator,
+                job.attemptId,
+                job.token,
+                workspaceDir,
+                request.task.transfer,
+                controller.signal,
+              );
+      } else if (!runtime) {
         result = runtimeUnavailableResult(request.profile.runtimeId);
       } else if (
         request.task.askUserLevel !== 'off' &&
@@ -483,7 +747,7 @@ export async function runWorker(): Promise<void> {
         }
       }
       clearInterval(statusTimer);
-      if (result.status === 'succeeded') {
+      if (result.status === 'succeeded' && request.task.transfer?.kind !== 'push') {
         const probe = new FsWorkspaceProbe(workspaceDir);
         const missing = request.task.outputs
           .filter((output) => output.required)
@@ -625,4 +889,6 @@ export async function runWorker(): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   await Promise.all(Array.from({ length: concurrency }, () => slotLoop()));
+  clearInterval(heartbeat);
+  toolServer.close();
 }

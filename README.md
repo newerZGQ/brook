@@ -1,13 +1,15 @@
-# Brook — Long-Run Collaborative Workflow v0.6
+# Brook — Long-Run Collaborative Workflow v0.7
 
 A local, single-owner workflow product for fixed long-running processes with AI automations,
 human gates, explicit rounds, and file-based state. This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
-multi-machine execution and project blueprint features described in these documents:
+multi-machine execution and project blueprint features, plus v0.7 single-registration workers
+and project-internal push/pull transfer nodes, described in these documents:
 
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/PRD-Agent-User-Questions-v0.5.md`
 - `docs/PRD-Multi-Machine-Collaboration-v0.6.md`
+- `docs/PRD-Transfer-Nodes-v0.7.md`
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth and all project
   content is visible to the user)
 
@@ -63,14 +65,15 @@ node apps/server/dist/main.js
 ```
 
 Workers connect outbound to the coordinator, register under a name, advertise their local
-agent runtimes and slot count, and poll for attempts. A worker name is a predefined
-execution target, not a unique machine identity: any number of workers may register under
-the same name. A node targeting that name is dispatched to the most recently registered
-online worker that advertises the required runtime and has a free slot. Earlier
-registrations stay eligible and are used when the newest one is busy, offline, or missing
-the runtime. Each worker process has its own registration instance id, so heartbeats and
-job polling stay scoped to that process; re-registering with the same instance id updates
-its existing registration. A worker has no UI and does not hold project state. Each worker keeps a persistent local
+agent runtimes and slot count, and poll for attempts. A worker name identifies exactly one
+live registration: a newer process registering the same name replaces the previous
+registration immediately. The displaced process is fenced (its heartbeats, polls, and
+completions are rejected and it stops instead of registering again). Use the same name
+only for the same persistent worker workspace; a replacement process takes over that
+workspace. A node targeting the name is dispatched to the single current registration
+when it advertises the required runtime and has a free slot. Each worker process has its
+own registration instance id, so heartbeats and job polling stay scoped to that process;
+re-registering with the same instance id updates its existing registration. A worker has no UI and does not hold project state. Each worker keeps a persistent local
 project workspace with the same relative folder structure as the project workspace
 (`<worker-app-data>/projects/<projectId>/workspace`). Runtime installations and provider
 credentials live on the worker. File inputs are seeded into that workspace when missing;
@@ -87,13 +90,18 @@ An automated node with no explicit target runs on the built-in `local` worker. A
 that is offline or full leaves the node in `waiting_for_worker` without creating an
 attempt or starting its execution timeout. The owner can cancel that wait. An attempt
 lost mid-flight fails with `worker_lost`; retries keep the same target name, so another
-registration sharing that name may accept the retry. Dispatch never falls back to a
+registration that has since taken over the name may accept the retry. Dispatch never falls back to a
 different worker name. Q&A, owner actions, and all project writes remain on the
 coordinator.
 
 Attempt metadata, file-input seeds, logs, and session records travel as JSON bodies.
 Declared outputs are not returned to the coordinator: they stay in the worker-local
 workspace, and the worker validates required outputs there before reporting success.
+Use **push** and **pull** transfer nodes to move a file or directory between a worker
+workspace and the coordinator project workspace when another worker needs it. Push copies
+from the node's worker workspace to a coordinator path; pull copies from a coordinator
+path to the node's worker workspace. Transfers use the same workspace-relative paths on
+both sides, overwrite existing targets in place, and do not keep version history.
 Logs and session records remain subject to the coordinator's HTTP request limit; an
 oversized completion reports an explicit `return_payload_rejected` failure.
 
@@ -226,7 +234,8 @@ node override. The editor uses a selection list containing `local`, worker prese
 currently registered worker names. A preset can be created on the Workers page before a
 worker registers under that name. Remote attempts keep declared outputs in the
 worker-local workspace and validate them there; output files are not returned to the
-coordinator.
+coordinator unless a push transfer node copies them there. A pull transfer node on the
+destination worker copies coordinator files into its local workspace.
 
 A **blueprint** composes one or more workflow references into a reusable project flow.
 Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
@@ -287,15 +296,20 @@ enumerated by the workflow discovery tools.
 Each execution worker uses its own persistent local workspace with the same relative folder
 structure. Directory contents must exist locally on the worker that runs the node. File
 inputs that are absent from a remote worker's workspace may be seeded from the coordinator.
-Outputs are written directly to the active worker's workspace.
+Outputs are written directly to the active worker's workspace. **Push** and **pull** nodes
+consequently have a direction: push must run on the worker that holds the source files and
+writes the coordinator workspace; pull runs on the worker that should receive the files.
 
-## Node automation: AI and TypeScript scripts
+## Node automation: AI, scripts, and transfers
 
-Each workflow node or reusable node selects one automation mode: **None (manual)**, **AI automation**, or
-**TypeScript script**. Both automated modes run when a node enters Running (and its required
-inputs are present), use the same retry/timeout and attempt tracking, and follow the node's
-pass method. `Automation ready` (`ai_ready`) auto-passes after the automation commits the required
-outputs; `Owner submit` and `Review` still wait for the owner.
+Each workflow node or reusable node selects one automation mode: **None (manual)**, **AI automation**,
+**TypeScript script**, **Push files to coordinator**, or **Pull files from coordinator**.
+Automated modes run when a node enters Running (and its required inputs are present), use
+the same retry/timeout and attempt tracking, and follow the node's pass method. Push and
+pull nodes always use `Automation ready` (`ai_ready`) and run on the node's selected
+execution worker. Their paths are workspace-relative; a trailing slash marks a directory,
+and a source and target must both be files or both be directories. Existing target files
+are overwritten. `Owner submit` and `Review` still wait for the owner.
 
 A script automation contains inline TypeScript source. Brook writes the source into the
 attempt material directory and runs it with Node.js (TypeScript transform enabled). A
@@ -638,9 +652,9 @@ Main endpoints (all JSON except SSE):
 - Blueprints: `GET/POST /api/blueprints`, `GET/PUT /api/blueprints/:id`,
   `DELETE /api/blueprints/:id`, `POST /api/blueprints/:id/duplicate`,
   `POST /api/blueprints/validate`
-- Workers: `GET /api/workers` lists execution worker registrations (including multiple
-  registrations sharing a name, each with its instance id and registration time), the
-  built-in local worker, and worker presets.
+- Workers: `GET /api/workers` lists the single live registration for each worker name
+  (with its instance id and registration time), the built-in local worker, and worker
+  presets.
 - Worker presets: `GET/POST /api/worker-presets` and `DELETE /api/worker-presets/:name`
   manage the predefined worker names available to workflows.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`

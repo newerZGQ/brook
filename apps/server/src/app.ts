@@ -28,9 +28,12 @@ import {
 import {
   AppError,
   appDataLocationInfo,
+  listTransfer,
+  readTransfer,
   readAppDataLocationState,
   safeResolve,
   updateAppDataLocation,
+  writeTransfer,
   type AppDataLocationState,
   type ProductService,
   type ProjectSnapshot,
@@ -787,6 +790,35 @@ export async function buildApp(options: BuildAppOptions): Promise<{
             String(args.path ?? ''),
             typeof args.content === 'string' ? args.content : String(args.content ?? ''),
           );
+          break;
+        case 'transferList':
+          if (!record.transfer) {
+            throw new WorkerToolError('forbidden', 'attempt is not a transfer attempt');
+          }
+          result = await listTransfer(record.transfer);
+          break;
+        case 'transferRead':
+          if (!record.transfer) {
+            throw new WorkerToolError('forbidden', 'attempt is not a transfer attempt');
+          }
+          result = await readTransfer(record.transfer, {
+            path: typeof args.path === 'string' ? args.path : '',
+            offset: typeof args.offset === 'number' ? args.offset : 0,
+            length: typeof args.length === 'number' ? args.length : undefined,
+          });
+          break;
+        case 'transferWrite':
+          if (!record.transfer) {
+            throw new WorkerToolError('forbidden', 'attempt is not a transfer attempt');
+          }
+          result = await writeTransfer(record.transfer, {
+            ...(typeof args.path === 'string' ? { path: args.path } : {}),
+            ...(args.directory === true ? { directory: true } : {}),
+            ...(typeof args.data === 'string' ? { data: args.data } : {}),
+            ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+            ...(args.final === true ? { final: true } : {}),
+            ...(typeof args.sha256 === 'string' ? { sha256: args.sha256 } : {}),
+          });
           break;
         default:
           throw new WorkerToolError('unknown_tool', `unknown tool: ${String(tool)}`);

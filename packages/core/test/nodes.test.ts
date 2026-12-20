@@ -107,6 +107,46 @@ describe('reusable nodes', () => {
     expect(unknownAgent.result.warnings.map((issue) => issue.code)).toContain('unknown_agent');
   });
 
+  it('validates push and pull transfer nodes', () => {
+    const base = {
+      schema: 'node/v1',
+      id: 'publish',
+      name: 'Publish',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [],
+    } as const;
+    const valid = validateNode({
+      ...base,
+      push: { source: 'artifacts/report/', target: 'shared/report/', retries: 0 },
+    });
+    expect(valid.result.valid).toBe(true);
+    expect(valid.node?.push?.source).toBe('artifacts/report/');
+
+    const invalid = validateNode({
+      ...base,
+      pass_method: 'owner_submit',
+      push: { source: 'artifacts/report/', target: 'shared/report.md' },
+    });
+    expect(invalid.result.valid).toBe(false);
+    expect(invalid.result.errors.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(['transfer_kind_mismatch', 'transfer_pass_method']),
+    );
+
+    const notReady = validateNode({
+      ...base,
+      pass_method: 'review',
+      pull: { source: 'records/report.md', target: '../outside.md' },
+    });
+    expect(notReady.result.valid).toBe(false);
+    expect(notReady.result.errors.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining([
+        'invalid_pull_path',
+        'transfer_pass_method',
+      ]),
+    );
+  });
+
   it('allows rework_carry only on outputs', () => {
     const base = {
       schema: 'node/v1',
