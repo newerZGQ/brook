@@ -136,3 +136,19 @@ test('workflow editor opens the shared node editor and saves a duplicated workfl
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.getByText('Workflow saved.')).toBeVisible();
 });
+
+test('node editor chooses the agent from a dropdown of configured runtimes', async ({ page }) => {
+  await page.goto('/nodes/ai-draft');
+  const agentField = page.locator('label.field').filter({
+    has: page.locator('.field-label', { hasText: /^Agent$/ }),
+  });
+  const agentSelect = agentField.locator('select');
+  await expect(agentSelect).toBeVisible();
+  await expect(agentSelect).toHaveValue('fake');
+  await expect(agentSelect.locator('option[value="dsh"]')).toHaveCount(1);
+  await expect(agentSelect.locator('option[value="codex"]')).toHaveCount(1);
+  await expect(agentField.locator('input')).toHaveCount(0);
+
+  await agentSelect.selectOption('codex');
+  await expect(agentSelect).toHaveValue('codex');
+});

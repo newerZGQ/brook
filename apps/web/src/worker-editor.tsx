@@ -3,7 +3,7 @@ import type { AiSpec, ScriptSpec, SkillSummary, TransferSpec } from '@brook/cont
 import { Link } from 'react-router-dom';
 import type { RuntimeInfo } from './types';
 import { errorMessage } from './api';
-import { agentAdapterLabel } from './agent-labels';
+import { agentAdapterLabel, agentRuntimeIdLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
 import { useRuntimeModels } from './hooks';
 
@@ -38,6 +38,11 @@ const SCRIPT_EXAMPLE = `export default async function (ctx) {
 }`;
 
 const CUSTOM_MODEL_VALUE = '__custom_model__';
+
+function agentOptionLabel(id: string): string {
+  const name = agentRuntimeIdLabel(id);
+  return name === id ? id : `${name} (${id})`;
+}
 
 export function WorkerEditor({
   ai,
@@ -198,20 +203,27 @@ export function WorkerEditor({
         <>
           <Field
             label="Agent"
-            hint="Runtime id used by this node. It must be installed on the execution worker, which may have runtimes the coordinator does not."
+            hint="Choose the agent runtime for this node from the configured runtimes. It must also be installed on the execution worker."
           >
-            <input
-              list="agent-runtime-options"
+            <select
               value={ai.agent}
               onChange={(event) => updateAi({ agent: event.target.value })}
-            />
-            <datalist id="agent-runtime-options">
+            >
+              {!runtimeList.some((runtime) => runtime.id === ai.agent) && (
+                <option value={ai.agent}>{agentOptionLabel(ai.agent)} (current)</option>
+              )}
               {runtimeList.map((runtime) => (
                 <option key={runtime.id} value={runtime.id}>
-                  {runtime.displayName ?? agentAdapterLabel(runtime.adapter)}
+                  {runtime.displayName ?? agentAdapterLabel(runtime.adapter)} ({runtime.id})
+                  {runtime.health?.ok === false ? ' — unavailable' : ''}
                 </option>
               ))}
-            </datalist>
+            </select>
+            {runtimeList.length === 0 && (
+              <span className="field-hint">
+                No agent runtimes are configured. Add DSH or Codex in Settings.
+              </span>
+            )}
           </Field>
           <Field
             label="Model"
