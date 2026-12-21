@@ -10,7 +10,6 @@ import {
   formatDateTime,
   Loading,
   Modal,
-  NodeStatusBadge,
   PageHeader,
   ProjectStatusBadge,
   relativeTime,
@@ -226,19 +225,6 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
         <span>
           {project.runningNodes.length} running · {project.failedNodes.length} failed
         </span>
-      </div>
-      <div className="node-chip-row">
-        {project.nodes.map((node) => (
-          <Link
-            key={node.id}
-            to={`/projects/${project.id}/nodes/${node.id}`}
-            className="node-chip"
-            title={`Open ${node.title}`}
-          >
-            <span className="node-chip-title">{node.title}</span>
-            <NodeStatusBadge node={{ status: node.status, round: node.round, phase: node.phase }} />
-          </Link>
-        ))}
       </div>
       <div className="project-card-actions">
         <Link className="button" to={`/projects/${project.id}`}>
