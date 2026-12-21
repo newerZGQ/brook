@@ -381,7 +381,7 @@ describe('Agent conversations', () => {
         schema: 'blueprint/v2',
         name: 'Agent Created Blueprint',
         revision: 1,
-        segments: [{ key: 'main', name: 'Main', workflow_id: workflow.id }],
+        segments: [{ key: 'main', workflow_id: workflow.id }],
         handoffs: [],
         rework: [],
       },

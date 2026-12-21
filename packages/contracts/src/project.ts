@@ -19,7 +19,6 @@ export type ProjectInitialInput = z.infer<typeof projectInitialInputSchema>;
 
 export const projectSourceSegmentSchema = z.object({
   key: z.string().min(1),
-  name: z.string().min(1),
   workflow: workflowRefSchema,
 });
 export type ProjectSourceSegment = z.infer<typeof projectSourceSegmentSchema>;

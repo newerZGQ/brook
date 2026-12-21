@@ -2544,7 +2544,7 @@ describe('skills and shared references', () => {
           name: 'Shared Blueprint',
           revision: 1,
           segments: [
-            { key: 'main', name: 'Main', workflow_id: 'shared-workflow' },
+            { key: 'main', workflow_id: 'shared-workflow' },
           ],
           handoffs: [],
           rework: [],
@@ -2736,8 +2736,8 @@ describe('project blueprints', () => {
           name: 'Disconnected',
           revision: 1,
           segments: [
-            { key: 'a', name: 'A', workflow_id: 'blueprint-a' },
-            { key: 'b', name: 'B', workflow_id: 'blueprint-b' },
+            { key: 'a', workflow_id: 'blueprint-a' },
+            { key: 'b', workflow_id: 'blueprint-b' },
           ],
           handoffs: [],
           rework: [],
@@ -2758,8 +2758,8 @@ describe('project blueprints', () => {
           name: 'Combined',
           revision: 1,
           segments: [
-            { key: 'a', name: 'A', workflow_id: 'blueprint-a' },
-            { key: 'b', name: 'B', workflow_id: 'blueprint-b' },
+            { key: 'a', workflow_id: 'blueprint-a' },
+            { key: 'b', workflow_id: 'blueprint-b' },
           ],
           handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
           rework: [],
@@ -2876,8 +2876,8 @@ describe('project blueprints', () => {
       name: 'Conflict',
       revision: 1,
       segments: [
-        { key: 'a', name: 'A', workflow_id: 'blueprint-a' },
-        { key: 'b', name: 'B', workflow_id: 'blueprint-b' },
+        { key: 'a', workflow_id: 'blueprint-a' },
+        { key: 'b', workflow_id: 'blueprint-b' },
       ],
       handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
       rework: [],

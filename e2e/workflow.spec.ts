@@ -107,7 +107,10 @@ test('workflow editor opens the shared node editor and saves a duplicated workfl
   await expect(page.getByRole('heading', { name: 'Workflow Library', level: 1 })).toBeVisible();
   const entry = page.locator('.card').filter({ hasText: 'Requirements Development' });
   await entry.getByRole('button', { name: 'Duplicate' }).click();
-  await page.getByLabel('Name', { exact: true }).fill('E2E Workflow');
+  const duplicateDialog = page.getByRole('dialog', {
+    name: 'Duplicate “Requirements Development”',
+  });
+  await duplicateDialog.getByLabel('Name', { exact: false }).fill('E2E Workflow');
   await page.getByRole('button', { name: 'Duplicate workflow' }).click();
   await expect(page).toHaveURL(/\/workflows\/e2e-workflow$/);
   await expect(
@@ -120,8 +123,15 @@ test('workflow editor opens the shared node editor and saves a duplicated workfl
 
   await page.goto('/workflows/e2e-workflow');
   const sidebar = page.locator('.workflow-sidebar');
-  await expect(sidebar.getByRole('heading', { name: 'Add node', exact: true })).toHaveCount(1);
+  await expect(sidebar.getByRole('heading', { name: 'Add node', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('heading', { name: 'Nodes', exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Add node', exact: true }).click();
+  const nodePicker = page.getByRole('dialog', { name: 'Add node' });
+  await expect(nodePicker).toBeVisible();
+  await nodePicker.getByLabel('Search nodes').fill('AI Draft');
+  await expect(nodePicker.locator('.node-picker-item')).toContainText('AI Draft');
+  await nodePicker.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(nodePicker).toHaveCount(0);
   await page.getByLabel('Name', { exact: true }).fill('E2E Workflow Renamed');
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.getByText('Workflow saved.')).toBeVisible();

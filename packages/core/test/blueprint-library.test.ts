@@ -26,7 +26,7 @@ describe('blueprint library', () => {
     const base = {
       schema: 'blueprint/v2',
       name: 'Delivery Blueprint',
-      segments: [{ key: 'main', name: 'Source Workflow', workflow_id: 'source-workflow' }],
+      segments: [{ key: 'main', workflow_id: 'source-workflow' }],
     };
     const created = await library.create(base);
     expect(created.id).toBe('delivery-blueprint');

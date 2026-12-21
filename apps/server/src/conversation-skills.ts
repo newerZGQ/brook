@@ -117,19 +117,20 @@ Load this before creating or editing a Workflow or its initial inputs.
   {
     id: 'brook-author-blueprint',
     name: 'Author a Blueprint',
-    description: 'When creating or editing a Blueprint made of Workflow segments.',
+    description: 'When creating or editing a Blueprint assembled from Workflows.',
     content: `# Author a Blueprint
 
 Load this before creating or editing a Blueprint.
 
 - Read the Blueprint with brook_get (kind blueprints). Modify the \`blueprint\` object from
-  the returned detail wrapper. Segments reference workflow ids; do not inline or edit Node
-  definitions in the Blueprint.
+  the returned detail wrapper. Each entry in \`segments\` references a workflow by
+  \`workflow_id\`; its \`key\` is an internal identifier used by connections. Do not inline
+  or edit Node definitions in the Blueprint.
 - Read any Workflow you add with brook_get (kind workflows) and resolve its Nodes first.
-- Handoffs and cross-segment rework may only target valid Nodes in the compiled segments.
+- Handoffs and cross-workflow rework may only target valid Nodes in the compiled workflows.
   Use brook_validate (kind blueprints) and fix every error before brook_update.
 - Existing projects keep their compiled snapshot. Blueprint edits apply to future projects.
-- Report which segments changed and the new revision when done.
+- Report which workflows changed and the new revision when done.
 `,
   },
   {

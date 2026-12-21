@@ -456,7 +456,6 @@ export class ProjectActor {
           segments: [
             {
               key: 'main',
-              name: typeof workflow.name === 'string' ? workflow.name : 'Workflow',
               workflow: legacySource,
             },
           ],

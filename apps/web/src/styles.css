@@ -1254,19 +1254,21 @@ textarea:focus {
   margin-bottom: 0;
 }
 
-.node-palette-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.node-palette-button {
+.node-picker-list {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.node-picker-item {
+  display: flex;
   align-items: flex-start;
-  gap: 2px;
-  min-width: 130px;
-  padding: 8px 10px;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
@@ -1276,12 +1278,24 @@ textarea:focus {
   font: inherit;
 }
 
-.node-palette-button:hover {
+.node-picker-item:hover:not(:disabled) {
   border-color: var(--primary);
   background: var(--primary-soft);
 }
 
-.node-palette-button-title {
+.node-picker-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.node-picker-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.node-picker-item-title {
   font-weight: 600;
   font-size: 13px;
 }
@@ -1340,12 +1354,6 @@ textarea:focus {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.blueprint-segment-title code {
-  flex: none;
-  font-size: 10px;
-  color: var(--muted);
 }
 
 .blueprint-segment-meta {
@@ -1409,7 +1417,10 @@ textarea:focus {
 }
 
 .blueprint-segment-row {
-  padding: 9px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
   border-top: 1px solid var(--border);
   cursor: pointer;
 }
@@ -1419,29 +1430,103 @@ textarea:focus {
 }
 
 .blueprint-segment-row.selected {
-  margin: 0 -8px;
-  padding: 9px 8px;
-  border-radius: 9px;
+  margin: 0 -10px;
+  padding: 12px 10px;
+  border-radius: 10px;
   background: var(--primary-soft);
+}
+
+.blueprint-workflow-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .blueprint-segment-row .button-row {
   margin-top: 6px;
 }
 
+.blueprint-workflow-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.blueprint-workflow-add select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.blueprint-connections-hint {
+  line-height: 1.55;
+  margin-bottom: 4px;
+}
+
+.blueprint-connections-group {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.blueprint-connections-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.blueprint-connections-group-head h3 {
+  margin: 0;
+}
+
+.blueprint-connections-empty {
+  margin: 0;
+}
+
+.blueprint-connection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .blueprint-connection-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
-  font-size: 11px;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.blueprint-connection-row span {
+.blueprint-connection-endpoints {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.blueprint-connection-endpoint {
   overflow-wrap: anywhere;
+}
+
+.blueprint-connection-arrow {
+  flex: none;
+  color: var(--muted);
+}
+
+.blueprint-connection-row .button {
+  flex: none;
 }
 
 .flow-panel-actions {

@@ -184,6 +184,8 @@ export function WorkflowEditorPage() {
   const [inputError, setInputError] = useState<string | null>(null);
   const [uploadingInputs, setUploadingInputs] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [nodePickerOpen, setNodePickerOpen] = useState(false);
+  const [nodeFilter, setNodeFilter] = useState('');
 
   useEffect(() => {
     const data = workflowQuery.data;
@@ -202,6 +204,15 @@ export function WorkflowEditorPage() {
 
   const runtimeList = runtimes.data ?? [];
   const nodeList = nodesQuery.data ?? [];
+  const nodeQuery = nodeFilter.trim().toLowerCase();
+  const pickerNodes = nodeQuery
+    ? nodeList.filter(
+        (node) =>
+          node.name.toLowerCase().includes(nodeQuery) ||
+          node.id.toLowerCase().includes(nodeQuery) ||
+          (node.description ?? '').toLowerCase().includes(nodeQuery),
+      )
+    : nodeList;
   const nodeById = useMemo(
     () => new Map(nodeList.map((node) => [node.id, node])),
     [nodeList],
@@ -943,6 +954,17 @@ export function WorkflowEditorPage() {
                 <button
                   type="button"
                   className="button small"
+                  title="Add a node from the Node Library"
+                  onClick={() => {
+                    setNodeFilter('');
+                    setNodePickerOpen(true);
+                  }}
+                >
+                  Add node
+                </button>
+                <button
+                  type="button"
+                  className="button small"
                   title="Recompute node positions from the workflow edges"
                   onClick={() => {
                     setPositions(autoLayout(draft));
@@ -958,47 +980,6 @@ export function WorkflowEditorPage() {
         </div>
 
         <div className="workflow-sidebar">
-          <div className="card">
-            <div className="card-head">
-              <h2>Add node</h2>
-              <Link to="/nodes" className="muted small">
-                Manage nodes
-              </Link>
-            </div>
-            {nodeList.length === 0 ? (
-              <p className="muted small">No nodes yet. Create one in the Node Library.</p>
-            ) : (
-              <div className="node-palette-list">
-                {nodeList.map((node) => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    className="node-palette-button"
-                    disabled={draft.nodes.includes(node.id)}
-                    title={node.description || `Add node from ${node.name}`}
-                    onClick={() => addNode(node)}
-                  >
-                    <span className="node-palette-button-title">{node.name}</span>
-                    <span className="muted small">
-                      {passMethodLabel(node.pass_method)}
-                      {node.hasAi
-                        ? ` · ${runtimeName(node.ai?.agent ?? node.defaultAgent)}${
-                            node.ai?.model ? ` / ${node.ai.model}` : ''
-                          }`
-                        : node.script
-                          ? ' · TypeScript script'
-                          : node.push
-                            ? ' · Push to coordinator'
-                            : node.pull
-                              ? ' · Pull from coordinator'
-                              : ''}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
           <div className="card quick-node-card">
             <div className="card-head">
               <h2>Nodes</h2>
@@ -1122,6 +1103,88 @@ export function WorkflowEditorPage() {
 
         </div>
       </div>
+
+      {nodePickerOpen && (
+        <Modal
+          wide
+          title="Add node"
+          onClose={() => setNodePickerOpen(false)}
+          footer={
+            <>
+              <Link
+                to="/nodes"
+                className="button"
+                onClick={() => setNodePickerOpen(false)}
+              >
+                Manage nodes
+              </Link>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setNodePickerOpen(false)}
+              >
+                Done
+              </button>
+            </>
+          }
+        >
+          <p className="muted small">
+            Choose a node from the Node Library to add to this workflow.
+          </p>
+          <Field label="Search nodes">
+            <input
+              value={nodeFilter}
+              onChange={(event) => setNodeFilter(event.target.value)}
+              placeholder="Search by name or description"
+              autoFocus
+            />
+          </Field>
+          {nodeList.length === 0 ? (
+            <p className="muted small">No nodes yet. Create one in the Node Library.</p>
+          ) : pickerNodes.length === 0 ? (
+            <p className="muted small">No nodes match this search.</p>
+          ) : (
+            <div className="node-picker-list">
+              {pickerNodes.map((node) => {
+                const added = draft.nodes.includes(node.id);
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    className="node-picker-item"
+                    disabled={added}
+                    title={node.description || `Add node from ${node.name}`}
+                    onClick={() => {
+                      addNode(node);
+                      setNodeFilter('');
+                      setNodePickerOpen(false);
+                    }}
+                  >
+                    <span className="node-picker-item-main">
+                      <span className="node-picker-item-title">{node.name}</span>
+                      <span className="muted small">
+                        {passMethodLabel(node.pass_method)}
+                        {node.hasAi
+                          ? ` · ${runtimeName(node.ai?.agent ?? node.defaultAgent)}${
+                              node.ai?.model ? ` / ${node.ai.model}` : ''
+                            }`
+                          : node.script
+                            ? ' · TypeScript script'
+                            : node.push
+                              ? ' · Push to coordinator'
+                              : node.pull
+                                ? ' · Pull from coordinator'
+                                : ''}
+                      </span>
+                    </span>
+                    {added && <span className="pill muted">Added</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </Modal>
+      )}
 
       {inputEditor && (
         <Modal

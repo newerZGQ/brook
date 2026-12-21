@@ -132,7 +132,6 @@ export interface WorkflowSummary {
 
 export interface ResolvedBlueprintSegmentView {
   key: string;
-  name: string;
   workflow: WorkflowLibraryEntry;
   nodes: NodeDefinition[];
 }

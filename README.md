@@ -242,16 +242,17 @@ destination worker copies coordinator files into its local workspace.
 A **blueprint** composes one or more workflow references into a reusable project flow.
 Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
 Blueprints live under `<app-data>/blueprints/`, can include the same workflow more than
-once, and add cross-segment handoffs and optional cross-segment rework targets. Each
-segment references a workflow by id, so workflow and node edits are visible in the
-blueprint immediately. Project creation compiles the segments into project-scoped node
+once, and add cross-workflow handoffs and optional cross-workflow rework targets. Each
+workflow entry references a workflow by id, so workflow and node edits are visible in the
+blueprint immediately. Project creation compiles the referenced workflows into project-scoped node
 ids, one frozen workflow, and frozen skill snapshots.
 
 The blueprint editor uses the same drag canvas as the workflow editor. Each workflow is a
 draggable container that shows its workflow nodes and internal edges. Dragging from a node
-to a node in another workflow creates a handoff or cross-segment rework. Workflow nodes are
-edited in the workflow editor, not inside the blueprint; the right sidebar manages segments,
-connections, and read-only node information.
+to a node in another workflow creates a handoff or cross-workflow rework. Workflow nodes are
+edited in the workflow editor, not inside the blueprint; the right sidebar shows the
+referenced workflow names, connections, and read-only node information without exposing
+internal connection keys or workflow ids.
 
 When a referenced workflow changes, the blueprint follows it; connections that point at a
 removed node are reported as invalid and block project creation until the owner fixes
@@ -767,8 +768,8 @@ Main endpoints (all JSON except SSE):
 
 State-changing node/workflow/blueprint/skill/project requests require `If-Match` with the
 current revision. `GET /api/workflows/:id` returns the reference entry plus its resolved
-nodes; `GET /api/blueprints/:id` returns the reference entry plus resolved segment
-workflows and nodes. Authoring libraries are edited as current definitions; projects
+nodes; `GET /api/blueprints/:id` returns the reference entry plus resolved workflows and
+nodes. Authoring libraries are edited as current definitions; projects
 always keep their own compiled snapshot.
 
 ## Testing and verification

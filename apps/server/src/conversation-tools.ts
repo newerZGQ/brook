@@ -84,7 +84,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_get',
     description:
-      'Read one full resource. Skill and Node values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved nodes/segments); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, node state map (with each node revision), questions and change requests.',
+      'Read one full resource. Skill and Node values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved workflows and nodes); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, node state map (with each node revision), questions and change requests.',
     inputSchema: schema(
       {
         kind: RESOURCE_KIND_SCHEMA,

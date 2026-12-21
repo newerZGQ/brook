@@ -169,7 +169,6 @@ export interface WorkflowSummary {
 
 export interface ResolvedBlueprintSegmentView {
   key: string;
-  name: string;
   workflow: WorkflowLibraryEntry;
   nodes: NodeDefinition[];
 }
@@ -365,7 +364,7 @@ export class ProductService {
         errors.push(
           this.validationError(
             'workflow_ref_missing',
-            `segment "${segment.name}" references missing workflow "${segment.workflow_id}"`,
+            `workflow "${segment.workflow_id}" is missing from the Workflow Library`,
           ),
         );
         continue;
@@ -373,7 +372,6 @@ export class ProductService {
       const resolution = await this.resolveWorkflowModel(entry);
       segments.push({
         key: segment.key,
-        name: segment.name,
         workflow: entry,
         nodes: resolution.nodes,
       });
@@ -381,20 +379,19 @@ export class ProductService {
         errors.push(
           this.validationError(
             'workflow_invalid',
-            `segment "${segment.name}" workflow "${segment.workflow_id}" is invalid`,
+            `workflow "${entry.name}" is invalid`,
           ),
         );
         for (const issue of resolution.result.errors.slice(0, 20)) {
           errors.push({
             ...issue,
-            message: `segment "${segment.name}": ${issue.message}`,
+            message: `workflow "${entry.name}": ${issue.message}`,
           });
         }
         continue;
       }
       resolvedSegments.push({
         key: segment.key,
-        name: segment.name,
         workflow: resolution.workflow,
       });
     }
@@ -407,7 +404,6 @@ export class ProductService {
             blueprint: { id: input.id, name: input.name },
             segments: input.segments.map((segment) => ({
               key: segment.key,
-              name: segment.name,
               workflow: {
                 id: segment.workflow_id,
                 name: segment.workflow_id,
@@ -519,7 +515,6 @@ export class ProductService {
           segments: [
             {
               key: 'main',
-              name: workflowId,
               workflow: { id: workflowId, name: workflowId, revision: workflowRevision },
             },
           ],
@@ -845,8 +840,7 @@ export class ProductService {
         name: blueprint.name,
         revision: blueprint.revision,
         ...(blueprint.description ? { description: blueprint.description } : {}),
-        segmentCount: blueprint.segments.length,
-        workflowCount: new Set(blueprint.segments.map((segment) => segment.workflow_id)).size,
+        workflowCount: blueprint.segments.length,
         validation: compilation.result,
       });
     }

@@ -25,7 +25,6 @@ export interface BlueprintCompilation {
 
 export interface ResolvedBlueprintSegment {
   key: string;
-  name: string;
   workflow: WorkflowDefinition;
 }
 
@@ -34,7 +33,6 @@ export function sourceFromWorkflow(workflow: WorkflowDefinition): ProjectSource 
     segments: [
       {
         key: 'main',
-        name: workflow.name,
         workflow: {
           id: workflow.id,
           name: workflow.name,
@@ -90,7 +88,6 @@ export function compileBlueprint(
     segments: Array.isArray(input.segments)
       ? input.segments.map((segment) => ({
           key: segment.key,
-          name: segment.name,
           workflow: {
             id: segment.workflow_id,
             name: segment.workflow_id,
@@ -127,12 +124,18 @@ export function compileBlueprint(
   const compiledRework: Record<string, string> = {};
   const segmentIndexes = new Map<string, number>();
   const resolvedByKey = new Map(segments.map((segment) => [segment.key, segment]));
+  const workflowLabel = (key: string): string =>
+    resolvedByKey.get(key)?.workflow.name ?? key;
   const nodeIds = new Map<string, string>();
   const refKey = (endpoint: BlueprintEndpoint): string => `${endpoint.segment}\0${endpoint.node}`;
 
   for (const [index, segment] of blueprint.segments.entries()) {
     if (segmentIndexes.has(segment.key)) {
-      error(errors, 'duplicate_segment_key', `segment key "${segment.key}" is duplicated`);
+      error(
+        errors,
+        'duplicate_segment_key',
+        `blueprint references duplicate workflow key "${segment.key}"`,
+      );
       continue;
     }
     segmentIndexes.set(segment.key, index);
@@ -141,7 +144,7 @@ export function compileBlueprint(
       error(
         errors,
         'workflow_ref_missing',
-        `segment "${segment.key}" references missing workflow "${segment.workflow_id}"`,
+        `missing workflow "${segment.workflow_id}"`,
       );
       continue;
     }
@@ -153,7 +156,7 @@ export function compileBlueprint(
       error(
         errors,
         'workflow_invalid',
-        `segment "${segment.key}" (${segment.workflow_id}): ${String((err as Error).message ?? err)}`,
+        `workflow "${resolved.workflow.name}": ${String((err as Error).message ?? err)}`,
       );
       continue;
     }
@@ -164,12 +167,16 @@ export function compileBlueprint(
         error(
           errors,
           'compiled_node_id_too_long',
-          `segment "${segment.key}" node "${node.id}" produces a node id longer than 80 characters`,
+          `workflow "${resolved.workflow.name}" node "${node.id}" produces a node id longer than 80 characters`,
         );
       }
       const key = `${segment.key}\0${node.id}`;
       if (nodeIds.has(key)) {
-        error(errors, 'duplicate_node_id', `segment "${segment.key}" declares node "${node.id}" twice`);
+        error(
+          errors,
+          'duplicate_node_id',
+          `workflow "${resolved.workflow.name}" declares node "${node.id}" twice`,
+        );
         continue;
       }
       nodeIds.set(key, compiledId);
@@ -187,7 +194,7 @@ export function compileBlueprint(
         error(
           errors,
           'edge_target_missing',
-          `segment "${segment.key}" edge ${edge.from} -> ${edge.to} references a missing node`,
+          `workflow "${resolved.workflow.name}" edge ${edge.from} -> ${edge.to} references a missing node`,
         );
         continue;
       }
@@ -200,7 +207,7 @@ export function compileBlueprint(
         error(
           errors,
           'rework_target_missing',
-          `segment "${segment.key}" rework ${fromId} -> ${toId} references a missing node`,
+          `workflow "${resolved.workflow.name}" rework ${fromId} -> ${toId} references a missing node`,
         );
         continue;
       }
@@ -209,7 +216,7 @@ export function compileBlueprint(
 
     for (const item of resolved.workflow.initial_inputs) {
       const path = item.path ?? '';
-      const label = `segment "${segment.key}" initial input${path ? ` ${path}` : ''}`;
+      const label = `workflow "${resolved.workflow.name}" initial input${path ? ` ${path}` : ''}`;
       if (!path) {
         error(errors, 'initial_input_path_missing', `${label}: path is missing`);
         continue;
@@ -261,7 +268,7 @@ export function compileBlueprint(
       error(
         errors,
         'handoff_target_missing',
-        `handoff ${handoff.from.segment}/${handoff.from.node} -> ${handoff.to.segment}/${handoff.to.node} references a missing node`,
+        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.node} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.node} references a missing node`,
       );
       continue;
     }
@@ -269,7 +276,7 @@ export function compileBlueprint(
       error(
         errors,
         'handoff_within_segment',
-        `handoff ${handoff.from.segment}/${handoff.from.node} -> ${handoff.to.segment}/${handoff.to.node} must cross workflows`,
+        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.node} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.node} must cross workflows`,
       );
       continue;
     }
@@ -302,7 +309,7 @@ export function compileBlueprint(
       error(
         errors,
         'segments_disconnected',
-        'all workflow segments must be connected into one project flow by handoffs',
+        'all workflows must be connected into one project flow by handoffs',
       );
     }
   }
@@ -314,7 +321,7 @@ export function compileBlueprint(
       error(
         errors,
         'rework_target_missing',
-        `rework ${rework.from.segment}/${rework.from.node} -> ${rework.to.segment}/${rework.to.node} references a missing node`,
+        `rework ${workflowLabel(rework.from.segment)}/${rework.from.node} -> ${workflowLabel(rework.to.segment)}/${rework.to.node} references a missing node`,
       );
       continue;
     }

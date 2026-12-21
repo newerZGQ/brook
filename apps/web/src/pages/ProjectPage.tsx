@@ -316,7 +316,7 @@ export function ProjectPage() {
           {meta.source.segments
             .map(
               (segment) =>
-                `${segment.name} (${segment.workflow.id} rev ${segment.workflow.revision})`,
+                `${segment.workflow.name} (rev ${segment.workflow.revision})`,
             )
             .join(' · ')}
         </div>

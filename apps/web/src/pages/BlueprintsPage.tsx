@@ -26,7 +26,6 @@ function starterBlueprint(
     segments: [
       {
         key: 'main',
-        name: workflow.name,
         workflow_id: workflow.id,
       },
     ],
@@ -131,7 +130,6 @@ export function BlueprintsPage() {
                     {blueprint.name}
                   </Link>
                   <div className="muted small">
-                    {blueprint.segmentCount} segment{blueprint.segmentCount === 1 ? '' : 's'} ·{' '}
                     {blueprint.workflowCount} workflow{blueprint.workflowCount === 1 ? '' : 's'}
                   </div>
                 </div>

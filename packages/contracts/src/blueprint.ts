@@ -17,12 +17,12 @@ export const blueprintRefSchema = z.object({
 export type BlueprintRef = z.infer<typeof blueprintRefSchema>;
 
 export const blueprintSegmentSchema = z.object({
+  /** Internal reference used by handoff/rework endpoints; not shown in the blueprint UI. */
   key: z
     .string()
     .min(1)
     .max(80)
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'segment key must match ^[a-z0-9][a-z0-9-]*$'),
-  name: z.string().min(1),
   /** Live reference to a workflow in the application workflow library. */
   workflow_id: z.string().min(1).max(100),
 });
@@ -59,7 +59,6 @@ export const blueprintSummarySchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive(),
   description: z.string().optional(),
-  segmentCount: z.number().int().nonnegative(),
   workflowCount: z.number().int().nonnegative(),
   validation: validationResultSchema,
 });

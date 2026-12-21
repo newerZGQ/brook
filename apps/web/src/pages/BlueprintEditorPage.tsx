@@ -39,9 +39,7 @@ const COLUMN_GAP = 60;
 const ROW_GAP = 36;
 
 interface SegmentFlowData {
-  name: string;
-  key: string;
-  workflowName: string;
+  title: string;
   revision: number;
   nodeCount: number;
   selected: boolean;
@@ -169,12 +167,10 @@ function BlueprintSegmentNode({ data }: NodeProps<SegmentFlowData>) {
     <div className={`blueprint-segment-node ${data.selected ? 'selected' : ''}`}>
       <div className="blueprint-segment-header">
         <div className="blueprint-segment-title">
-          <span>{data.name}</span>
-          <code>{data.key}</code>
+          <span>{data.title}</span>
         </div>
         <div className="blueprint-segment-meta">
-          {data.workflowName} · rev {data.revision} · {data.nodeCount} workflow node
-          {data.nodeCount === 1 ? '' : 's'}
+          rev {data.revision} · {data.nodeCount} workflow node{data.nodeCount === 1 ? '' : 's'}
         </div>
       </div>
       {data.nodeCount === 0 && <div className="blueprint-segment-empty">No workflow nodes</div>}
@@ -200,15 +196,13 @@ const nodeTypes = {
 };
 
 function endpointLabel(
-  blueprint: Blueprint,
   views: Map<string, ResolvedBlueprintSegmentView>,
   endpoint: BlueprintEndpoint,
 ): string {
-  const segment = blueprint.segments.find((item) => item.key === endpoint.segment);
   const view = views.get(endpoint.segment);
   const node = view?.nodes.find((item) => item.id === endpoint.node);
-  if (!segment) return `${endpoint.segment} / ${endpoint.node}`;
-  return `${segment.name} / ${node?.name ?? endpoint.node}`;
+  if (!view) return `Missing workflow / ${endpoint.node}`;
+  return `${view.workflow.name} / ${node?.name ?? endpoint.node}`;
 }
 
 export function BlueprintEditorPage() {
@@ -363,7 +357,6 @@ export function BlueprintEditorPage() {
         ...previous,
         [key]: {
           key,
-          name: detail.workflow.name,
           workflow: detail.workflow,
           nodes: detail.nodes,
         },
@@ -374,7 +367,6 @@ export function BlueprintEditorPage() {
           ...previous.segments,
           {
             key,
-            name: detail.workflow.name,
             workflow_id: detail.workflow.id,
           },
         ],
@@ -471,10 +463,9 @@ export function BlueprintEditorPage() {
 
   const selectedNodeInfo = useMemo(() => {
     if (!draft || !selectedNode) return null;
-    const segment = draft.segments.find((item) => item.key === selectedNode.segment);
     const view = views.get(selectedNode.segment);
     const node = view?.nodes.find((item) => item.id === selectedNode.node);
-    return segment && view && node ? { segment, view, node } : null;
+    return view && node ? { view, node } : null;
   }, [draft, selectedNode, views]);
 
   const fallbackPositions = useMemo(
@@ -495,9 +486,7 @@ export function BlueprintEditorPage() {
         type: 'blueprintSegment',
         position,
         data: {
-          name: segment.name,
-          key: segment.key,
-          workflowName: view.workflow.name,
+          title: view.workflow.name,
           revision: view.workflow.revision,
           nodeCount: view.nodes.length,
           selected: selectedSegmentKey === segment.key,
@@ -648,28 +637,23 @@ export function BlueprintEditorPage() {
         </div>
       )}
       <InfoBanner>
-        Each segment references a workflow from the Workflow Library. Drag a workflow header to
-        move the whole workflow. Drag between workflow nodes on the canvas to add a handoff or
-        cross-segment rework. Edit nodes and workflows in their own library pages.
+        Blueprints assemble workflows from the Workflow Library. Drag a workflow header to move
+        the whole workflow. Drag between workflow nodes on the canvas to add a handoff or
+        cross-workflow rework. Edit nodes and workflows in their own library pages.
       </InfoBanner>
 
       <div className="card">
         <div className="card-head">
           <h2>Definition</h2>
         </div>
-        <div className="defaults-grid">
-          <Field label="Name">
-            <input
-              value={draft.name}
-              onChange={(event) =>
-                updateDraft((previous) => ({ ...previous, name: event.target.value }))
-              }
-            />
-          </Field>
-          <Field label="Blueprint id">
-            <input value={draft.id} disabled />
-          </Field>
-        </div>
+        <Field label="Name">
+          <input
+            value={draft.name}
+            onChange={(event) =>
+              updateDraft((previous) => ({ ...previous, name: event.target.value }))
+            }
+          />
+        </Field>
         <Field label="Description">
           <textarea
             rows={2}
@@ -755,7 +739,7 @@ export function BlueprintEditorPage() {
             <div className="card-head">
               <h2>Workflows</h2>
               <span className="muted small">
-                {draft.segments.length} segment{draft.segments.length === 1 ? '' : 's'}
+                {draft.segments.length} workflow{draft.segments.length === 1 ? '' : 's'}
               </span>
             </div>
             {draft.segments.map((segment) => {
@@ -769,30 +753,15 @@ export function BlueprintEditorPage() {
                     setSelectedNode(null);
                   }}
                 >
-                  <div className="title-with-badge">
-                    <input
-                      aria-label={`Segment name for ${segment.key}`}
-                      value={segment.name}
-                      onChange={(event) =>
-                        updateDraft((previous) => ({
-                          ...previous,
-                          segments: previous.segments.map((item) =>
-                            item.key === segment.key
-                              ? { ...item, name: event.target.value }
-                              : item,
-                          ),
-                        }))
-                      }
-                    />
-                    <code>{segment.key}</code>
+                  <div className="blueprint-workflow-name">
+                    {view?.workflow.name ?? 'Missing workflow'}
                   </div>
                   <div className="muted small">
-                    {segment.workflow_id}
                     {view
-                      ? ` · rev ${view.workflow.revision} · ${view.nodes.length} workflow node${
+                      ? `rev ${view.workflow.revision} · ${view.nodes.length} workflow node${
                           view.nodes.length === 1 ? '' : 's'
                         }`
-                      : ' · missing workflow'}
+                      : 'This workflow is no longer available in the Workflow Library.'}
                   </div>
                   <div className="button-row">
                     <Link
@@ -813,8 +782,9 @@ export function BlueprintEditorPage() {
                 </div>
               );
             })}
-            <div className="button-row">
+            <div className="blueprint-workflow-add">
               <select
+                aria-label="Workflow to add"
                 value={workflowToAdd}
                 onChange={(event) => setWorkflowToAdd(event.target.value)}
               >
@@ -836,45 +806,54 @@ export function BlueprintEditorPage() {
             </div>
           </div>
 
-          <div className="card">
+          <div className="card blueprint-connections-card">
             <div className="card-head">
               <h2>Connections</h2>
             </div>
-            <p className="muted small">
+            <p className="muted small blueprint-connections-hint">
               Pick Handoff or Rework above the canvas, then drag from a node in one workflow to a
               node in another.
             </p>
             {(
               [
                 ['handoffs', 'Handoffs'],
-                ['rework', 'Cross-segment rework'],
+                ['rework', 'Cross-workflow rework'],
               ] as const
             ).map(([kind, title]) => (
-              <div className="sidebar-section" key={kind}>
-                <div className="card-head">
+              <section className="blueprint-connections-group" key={kind}>
+                <div className="blueprint-connections-group-head">
                   <h3>{title}</h3>
-                  <span className="muted small">{draft[kind].length}</span>
+                  <span className="pill muted">{draft[kind].length}</span>
                 </div>
                 {draft[kind].length === 0 ? (
-                  <p className="muted small">None yet.</p>
+                  <p className="muted small blueprint-connections-empty">None yet.</p>
                 ) : (
-                  draft[kind].map((edge, index) => (
-                    <div className="blueprint-connection-row" key={`${kind}-${index}`}>
-                      <span>
-                        {endpointLabel(draft, views, edge.from)} →{' '}
-                        {endpointLabel(draft, views, edge.to)}
-                      </span>
-                      <button
-                        type="button"
-                        className="button small"
-                        onClick={() => removeEdge(kind, index)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))
+                  <div className="blueprint-connection-list">
+                    {draft[kind].map((edge, index) => (
+                      <div className="blueprint-connection-row" key={`${kind}-${index}`}>
+                        <div className="blueprint-connection-endpoints">
+                          <span className="blueprint-connection-endpoint">
+                            {endpointLabel(views, edge.from)}
+                          </span>
+                          <span className="blueprint-connection-arrow" aria-hidden="true">
+                            →
+                          </span>
+                          <span className="blueprint-connection-endpoint">
+                            {endpointLabel(views, edge.to)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="button small"
+                          onClick={() => removeEdge(kind, index)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
-              </div>
+              </section>
             ))}
           </div>
 
@@ -885,7 +864,7 @@ export function BlueprintEditorPage() {
               </div>
               <h3>{selectedNodeInfo.node.name}</h3>
               <p className="muted small">
-                {selectedNodeInfo.segment.name} · {selectedNodeInfo.view.workflow.name} · rev{' '}
+                {selectedNodeInfo.view.workflow.name} · rev{' '}
                 {selectedNodeInfo.view.workflow.revision}
               </p>
               <dl className="definition-list">
