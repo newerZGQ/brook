@@ -19,6 +19,12 @@ export const SCRIPT_ADAPTER_VERSION = '0.4.0';
 
 const OUTPUT_LIMIT = 64 * 1024;
 const ABORT_GRACE_MS = 1500;
+// Node 24 needs --experimental-transform-types for TypeScript enum/namespace
+// syntax and still accepts the flag. Node 26 removed the flag; its default
+// type-stripping path runs ordinary .mts scripts without it.
+const NODE_TYPE_ARGS = process.allowedNodeEnvironmentFlags.has('--experimental-transform-types')
+  ? ['--experimental-transform-types']
+  : [];
 
 /**
  * The fixed runner gives every script a small typed-by-example context while
@@ -261,7 +267,7 @@ export class ScriptRuntime implements AgentRuntime {
 
     const child = spawn(
       process.execPath,
-      ['--experimental-transform-types', path.join(scriptDir, 'runner.mjs')],
+      [...NODE_TYPE_ARGS, path.join(scriptDir, 'runner.mjs')],
       {
         cwd: request.materials.workspaceDir,
         env: buildChildEnv(request, options.env),

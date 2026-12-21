@@ -10,6 +10,10 @@ import {
   type AttemptHost,
   type AttemptRequest,
   type AttemptResult,
+  type ConversationToolServer,
+  type ConversationTurnHost,
+  type ConversationTurnRequest,
+  type ConversationTurnResult,
   type ResolvedAgentProfile,
   type RuntimeHealth,
 } from '@brook/agent-runtime';
@@ -18,6 +22,40 @@ import type { CodexAgentRuntimeOptions } from './config.js';
 import { buildCodexEnv } from './env.js';
 import { withAskServer } from './mcp/config.js';
 import { renderPrompt } from './prompt.js';
+
+function withConversationToolServer(
+  baseConfig: Record<string, unknown> | undefined,
+  tools: ConversationToolServer,
+): Record<string, unknown> {
+  const existing = baseConfig?.mcp_servers;
+  const mcpServers =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...(existing as Record<string, unknown>) }
+      : {};
+  const existingFeatures = baseConfig?.features;
+  const features =
+    existingFeatures && typeof existingFeatures === 'object' && !Array.isArray(existingFeatures)
+      ? { ...(existingFeatures as Record<string, unknown>) }
+      : {};
+  return {
+    ...(baseConfig ?? {}),
+    // Conversations must write through Brook tools only. The read-only sandbox
+    // already blocks file writes; disabling the shell tools also removes the
+    // generic shell surface from the model's tool list.
+    features: { ...features, shell_tool: false, unified_exec: false },
+    mcp_servers: {
+      ...mcpServers,
+      brook: {
+        command: tools.command,
+        args: tools.args,
+        env_vars: Object.keys(tools.env),
+        default_tools_approval_mode: 'approve',
+        tool_timeout_sec: 900,
+        startup_timeout_sec: 30,
+      },
+    },
+  };
+}
 
 export class CodexAgentRuntime implements AgentRuntime {
   readonly id = 'codex';
@@ -45,6 +83,7 @@ export class CodexAgentRuntime implements AgentRuntime {
         progressEvents: false,
         cancellation: 'process',
         userQuestions: true,
+        conversation: true,
       },
     };
   }
@@ -186,6 +225,116 @@ export class CodexAgentRuntime implements AgentRuntime {
         code: 'agent_error',
         message: (error as Error).message || String(error),
         sessionRef: thread.id ?? undefined,
+      };
+    }
+  }
+
+  async startConversationTurn(
+    request: ConversationTurnRequest,
+    host: ConversationTurnHost,
+  ): Promise<ConversationTurnResult> {
+    if (host.signal.aborted) {
+      return { status: 'aborted', message: 'turn aborted before start' };
+    }
+    let codexBinary: string | undefined;
+    try {
+      codexBinary = this.resolveCodexPath();
+    } catch (error) {
+      return { status: 'failed', code: 'agent_unavailable', message: (error as Error).message };
+    }
+
+    const model =
+      typeof request.profile.options.model === 'string' && request.profile.options.model
+        ? request.profile.options.model
+        : undefined;
+    const reasoningEffort =
+      typeof request.profile.options.reasoningEffort === 'string' &&
+      request.profile.options.reasoningEffort
+        ? request.profile.options.reasoningEffort
+        : undefined;
+    const config = withConversationToolServer(this.options.config, request.tools);
+    let codex: Codex;
+    try {
+      codex = new Codex({
+        codexPathOverride: codexBinary,
+        env: buildCodexEnv(this.options, request.tools.env) as Record<string, string>,
+        ...(this.options.baseUrl ? { baseUrl: this.options.baseUrl } : {}),
+        ...(this.options.apiKey ? { apiKey: this.options.apiKey } : {}),
+        ...(config ? { config: config as never } : {}),
+        ...(this.options.configOverrides ? { configOverrides: this.options.configOverrides } : {}),
+      });
+    } catch (error) {
+      return { status: 'failed', code: 'agent_unavailable', message: (error as Error).message };
+    }
+
+    const threadOptions = {
+      workingDirectory: request.workspaceDir,
+      skipGitRepoCheck: true,
+      sandboxMode: 'read-only' as const,
+      approvalPolicy: 'never' as const,
+      networkAccessEnabled: false,
+      webSearchMode: 'disabled' as const,
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort as never } : {}),
+    };
+    const thread = request.sessionRef
+      ? codex.resumeThread(request.sessionRef, threadOptions)
+      : codex.startThread(threadOptions);
+
+    // Codex has no system-prompt option in the SDK. The operator guide is
+    // added to the first prompt only; resumed thread history keeps it.
+    const input = request.sessionRef
+      ? request.prompt
+      : `${request.systemPrompt}\n\n---\n\nUser message:\n${request.prompt}`;
+
+    let sessionRef: string | undefined = request.sessionRef;
+    let finalText = '';
+    let fallbackText = '';
+    let failure: string | undefined;
+    try {
+      const streamed = await thread.runStreamed(input, { signal: host.signal });
+      for await (const event of streamed.events) {
+        if (event.type === 'thread.started') {
+          sessionRef = event.thread_id;
+          host.setSessionRef(event.thread_id);
+        } else if (event.type === 'item.completed' && event.item.type === 'agent_message') {
+          fallbackText = event.item.text;
+          if (event.item.phase === 'final_answer') finalText = event.item.text;
+        } else if (event.type === 'turn.failed') {
+          failure = event.error.message;
+        } else if (event.type === 'error') {
+          failure = event.message;
+        }
+      }
+      if (host.signal.aborted) {
+        return { status: 'aborted', message: 'turn aborted', ...(sessionRef ? { sessionRef } : {}) };
+      }
+      if (failure) {
+        return {
+          status: 'failed',
+          code: 'agent_error',
+          message: failure,
+          ...(sessionRef ? { sessionRef } : {}),
+        };
+      }
+      return {
+        status: 'succeeded',
+        text: finalText || fallbackText,
+        ...(sessionRef ? { sessionRef } : {}),
+      };
+    } catch (error) {
+      if (host.signal.aborted) {
+        return { status: 'aborted', message: 'turn aborted', ...(sessionRef ? { sessionRef } : {}) };
+      }
+      const message = (error as Error).message || String(error);
+      const resumeProblem = Boolean(
+        request.sessionRef && /session|thread|resume|not found/i.test(message),
+      );
+      return {
+        status: 'failed',
+        code: resumeProblem ? 'session_missing' : 'agent_error',
+        message,
+        ...(sessionRef ? { sessionRef } : {}),
       };
     }
   }

@@ -35,20 +35,21 @@ async function setup(
   const config = await loadAppConfig(appDataDir);
   configure?.(config);
   const hub = new SseHub();
-  const { service } = await createService({
+  const { service, conversations } = await createService({
     appDataDir,
     config,
     hub,
     toolApiBase: 'http://127.0.0.1:1',
     log: () => undefined,
   });
-  const { app } = await buildApp({ service, hub });
+  const { app } = await buildApp({ service, hub, conversations });
   const harness: Harness = {
     app,
     service,
     appDataDir,
     hub,
     close: async () => {
+      await conversations.shutdown().catch(() => undefined);
       await app.close();
       await service.shutdown();
       await rm(appDataDir, { recursive: true, force: true });

@@ -1,15 +1,17 @@
-# Brook — Long-Run Collaborative Workflow v0.7
+# Brook — Long-Run Collaborative Workflow v0.8
 
 A local, single-owner workflow product for fixed long-running processes with AI automations,
 human gates, explicit rounds, and file-based state. This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
 multi-machine execution and project blueprint features, plus v0.7 single-registration workers
-and project-internal push/pull transfer nodes, described in these documents:
+and project-internal push/pull transfer nodes, plus v0.8 Agent conversations that edit the
+authoring libraries and operate projects through Brook tools. The documents are:
 
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/PRD-Agent-User-Questions-v0.5.md`
 - `docs/PRD-Multi-Machine-Collaboration-v0.6.md`
 - `docs/PRD-Transfer-Nodes-v0.7.md`
+- `docs/PRD-Agent-Conversation-v0.8.md`
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth and all project
   content is visible to the user)
 
@@ -17,8 +19,8 @@ The earlier v0.4/v0.5 documents predate the v0.6 vocabulary: node cards are now 
 workflow templates are now **Workflows**, and blueprints and projects keep their names.
 
 The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
-OpenAI Codex are internal worker runtimes behind a versioned Agent Runtime SPI, not the
-product UI or workflow engine. Both adapters use their official SDK clients
+OpenAI Codex are AI execution and conversation runtimes behind a versioned Agent Runtime SPI,
+not the product UI or workflow engine. Both adapters use their official SDK clients
 (`@deepseek-ai/dsh-sdk-client` and `@openai/codex-sdk`).
 
 ## Quick start (fake agent, no credentials)
@@ -388,6 +390,79 @@ provisions a worker profile with the bundled plugin automatically. Codex gets th
 through a small stdio MCP server bundled with `@brook/adapter-codex`; the per-attempt token
 is forwarded through environment variables, not written into project files.
 
+## Agent conversations (v0.8)
+
+The **Agent drawer** is a local owner-facing conversation workspace opened from the AI icon
+at the top-right of every page. It floats on the right, stays open while navigating, and
+keeps the in-memory conversation selection until the page is reloaded. A new conversation
+selects any registered runtime whose descriptor declares
+`capabilities.conversation: true` (the built-in DSH, Codex, and fake runtimes do), plus
+optional model, provider, and reasoning effort through the same `agentRuntimes` config and
+credentials that workflow Nodes use. Runtime and model are fixed once the first message is
+sent; start a new conversation to change them.
+
+Conversation storage is deliberately small:
+
+```text
+<app-data>/
+  agent-skills/<id>.md                 # six built-in operator guides (seeded, editable files)
+  conversations/<conv-id>/
+    conversation.yaml                  # runtime/model route + SDK session_ref + timestamps
+    messages.jsonl                     # final user/assistant text for UI display only
+    workspace/                         # empty SDK scratch cwd
+    runtime/...                        # DSH patches and native DSH session files
+```
+
+- **The SDK session is the model context.** DSH resumes with `DeepSeekHarness.resumeSession`
+  and Codex with `Codex.resumeThread` using `session_ref`. Brook's `messages.jsonl` is only a
+  display mirror and is never replayed as prompt context. If a session cannot be restored the
+  turn fails with `session_missing` instead of silently starting with a blank context.
+- **No tool/turn audit files.** Only final user and assistant messages are written to
+  `messages.jsonl`. Streaming text, tool calls, errors, and running state exist only in the
+  server process and are lost on restart. A conversation's metadata and visible messages
+  survive restart; an unfinished turn simply leaves a last user message that the UI marks
+  as unanswered.
+- **The agent writes through Brook tools.** A stdio MCP bridge (`apps/server/conversation-mcp.mjs`)
+  forwards `brook_*` calls to a turn-scoped internal HTTP endpoint. The endpoint validates the
+  active turn token and then calls the same `ProductService` / `ProjectFiles` methods as the
+  UI: library CRUD + validation, project creation and owner actions, impact/reopen/rework,
+  comments, and workspace file access. Library updates require the revision returned by a
+  read; node actions use that node's revision while `start` uses the project revision. A 409
+  or stale impact token is returned to the model, which must read again before retrying.
+- **Native filesystem/shell tools are opt-in for DSH.** By default the auto-provisioned
+  `brook-agent` profile disables its shell and filesystem tools and runs read-only, so the
+  conversation writes only through Brook tools. In **Settings → DSH → Advanced settings →
+  Conversation writable paths**, add existing absolute directories (no symlinks) to set
+  `conversationWritableRoots`. The next turn switches the profile to `workspace-write` with
+  `additionalWritableRoots`, replaces the fs backend with `@deepseek-ai/dsh-fs-sandbox`, and
+  enables `tool-fs` plus the native bash/PowerShell tool. Writes are then allowed only in
+  those roots, the conversation workspace, and OS temp directories; other paths stay
+  read-only. DSH does not confine reads once file tools are enabled: any file readable by
+  the OS user can be read. Clear the list to return to the tool-less read-only profile.
+  Project state still belongs to `ProductService`; the agent never directly edits
+  `progress/`, frozen project snapshots, `config.yaml`, or credentials.
+- **Codex is currently less isolated than DSH.** Codex conversations run in the empty
+  conversation workspace with the read-only sandbox, no network, and shell feature flags
+  disabled, but the CLI still loads the user's `CODEX_HOME` (`~/.codex`) config, hooks,
+  plugins, skills, and MCP servers. Treat it as the local Codex environment rather than a
+  DSH-equivalent restricted profile until `CODEX_HOME` isolation is added.
+- **Operator skills** live separately from the Node Skill library: `<app-data>/agent-skills/`
+  contains `brook-core`, `brook-author-skill`, `brook-author-node`, `brook-author-workflow`,
+  `brook-author-blueprint`, and `brook-operate-project`. The system prompt carries the core
+  guide and an index; the agent calls `brook_load_skill` before editing each type. They are
+  instructions, not a security boundary. MVP has no server-enforced confirmation UI — the
+  guides ask the agent to confirm destructive actions with the owner in the conversation,
+  while validation, revisions, impact tokens, and state-machine gates are enforced server-side.
+- **UI messages only.** The Agent drawer is mounted at the app shell, so it remains available
+  on every page. It picks a conversation from the selector, creates a new one, shows the
+  final message transcript, polls while `running`, and offers Send / Stop. It does not show
+  tool traces (there is nowhere to read them from).
+
+The title is derived from the first user message; there is no rename/delete UI yet. A session
+can be continued from its files after a server restart as long as the selected runtime's
+native session still exists. See `docs/PRD-Agent-Conversation-v0.8.md` for the full contract and
+tool list.
+
 ## Agent adapter architecture
 
 The product core only knows the adapter SPI in `@brook/agent-runtime` and the generic
@@ -546,19 +621,21 @@ projects whose workflow copies still contain legacy profile ids continue to reso
 
 ```text
 apps/
-  server/                  Fastify API, SSE, Attempt Tool API, coordinator/worker roles
+  server/                  Fastify API, SSE, Attempt Tool API, Agent conversation manager/MCP
+                           bridge, coordinator/worker roles
   web/                     React + Vite SPA (English-first)
 packages/
   contracts/               Zod schemas and shared types (workflows, nodes, state, events, API)
   core/                    Node, workflow, and blueprint libraries and validation, state machine,
                            ProjectActor, journal, projections, scheduler, worker manager, Attempt Tool API
                            tools, files
-  agent-runtime/           AgentRuntime SPI, protocol version, registry
+  agent-runtime/           AgentRuntime + conversation SPI, protocol version, registry
   agent-adapter-kit/       Shared adapter helpers: prompt sections, env allowlists, health cache
   adapters/
     fake/                  Deterministic fake agent for development/tests
-    dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client) + auto-provisioned profile
+    dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client) + worker/chat profiles
     codex/                 Codex SDK adapter (@openai/codex-sdk) + bundled MCP question server
+                           and conversation MCP/tool configuration
     dsh-worker-plugin/     DSH profile plugin exposing workflow_* tools and workflow_ask_user
 deploy/
   adapters/dsh/            Optional worker-profile pre-provision/verification script
@@ -660,6 +737,9 @@ Main endpoints (all JSON except SSE):
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
+- Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
+  `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`. Conversation
+  files hold only the session pointer and a UI message mirror; see Agent conversations above.
 - System: `GET /api/system` includes the active app data directory and pending location
   information; `PUT /api/system/app-data` with `{ appDataDir, copy? }` stores the directory
   for the next start
@@ -677,6 +757,9 @@ Main endpoints (all JSON except SSE):
 - Internal Attempt Tool API: `POST /internal/attempts/:attemptId/tool` with per-attempt
   bearer token and `X-Agent-Protocol-Version`; only the owning active attempt can use it.
   It serves the workflow I/O tools and the blocking `askUser`/`workflow_ask_user` question tool.
+- Internal Conversation Tool API: `GET /internal/conversations/:id/tools` and
+  `POST /internal/conversations/:id/tool` with the active turn's bearer token, protocol header,
+  and matching turnId. It is the only path from the conversation MCP bridge to Brook tools.
 - Internal worker protocol: registration, heartbeat, long-poll job fetch, attempt status,
   and completion under `/internal/workers/*`. Workers connect out to the coordinator.
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
@@ -722,16 +805,26 @@ Implemented test layers:
   assembly/validation, worker
   registration/dispatch/return (including selected return-path commit), and waiting-worker
   cancellation.
-- `packages/adapters/dsh/test/adapter.test.ts` — 6 DSH SDK adapter tests with a stub DSH
+- `packages/adapters/dsh/test/adapter.test.ts` — 10 DSH SDK adapter tests with a stub DSH
   Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
   abort/process termination, question prompt/env injection, and automatic worker-profile
   provisioning with default provider/model.
-- `packages/adapters/codex/test/adapter.test.ts` — 5 Codex SDK adapter tests with a stub
+- `packages/adapters/codex/test/adapter.test.ts` — 7 Codex SDK adapter tests with a stub
   Codex CLI: health, thread execution in the node workspace, directory inputs, MCP
   configuration, and a stdio `workflow_ask_user` protocol test.
 - `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 2 plugin tests for
   conditional question-tool registration and Attempt Tool API forwarding.
+- `apps/server/test/conversations.test.ts` — Agent conversation files, new/send/isolate/409/
+  cancel, restart reload, internal tool auth, Skill update, project creation + start, and
+  project file read/write through the turn-scoped tool API.
+- `apps/server/test/conversation-mcp.test.ts` — the stdio MCP bridge's initialize,
+  tools/list, and tools/call forwarding over the internal conversation HTTP API.
+- DSH adapter tests additionally cover the restricted `brook-agent` profile, the per-turn MCP
+  patch (without secret values in the file), resume, and a `turn/end` error mapping. Codex
+  tests cover conversation threading/MCP configuration, resume, and shell feature disabling.
+  DSH conversation tests also cover opt-in `conversationWritableRoots`: fs-sandbox, workspace-write,
+  additionalWritableRoots, and validation of missing/relative roots.
 
 Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 
@@ -760,9 +853,10 @@ pnpm e2e
 
 ## Scope
 
-This is the v0.6 single-owner product: no login/accounts, no participants/roles/reviewers,
+This is the v0.8 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
-no Run layer, no Office/PDF generation, and no external notifications. Node and
+no Run layer, no Office/PDF generation, and no external notifications. Agent conversations
+have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Node and
 workflow libraries and blueprints are local to the application data directory. Worker
 execution is supported only on a trusted private network with no worker authentication;
 the coordinator's UI must not be exposed to untrusted networks. Blueprints have no history

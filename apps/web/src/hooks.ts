@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSettings,
   Blueprint,
+  ConversationDetail,
+  ConversationSummary,
   NodeDefinition,
   ProjectEvent,
   ReopenImpact,
@@ -190,6 +192,24 @@ export function useProfiles() {
   return useQuery({
     queryKey: ['profiles'],
     queryFn: async () => (await api<{ profiles: ProfileInfo[] }>('/api/agent-profiles')).profiles,
+  });
+}
+
+export function useConversations() {
+  return useQuery({
+    queryKey: ['conversations'],
+    queryFn: async () =>
+      (await api<{ conversations: ConversationSummary[] }>('/api/conversations')).conversations,
+  });
+}
+
+export function useConversation(conversationId: string | undefined) {
+  return useQuery({
+    queryKey: ['conversation', conversationId ?? 'none'],
+    queryFn: () =>
+      api<ConversationDetail>(`/api/conversations/${encodeURIComponent(conversationId ?? '')}`),
+    enabled: !!conversationId,
+    refetchInterval: (query) => (query.state.data?.running ? 700 : false),
   });
 }
 

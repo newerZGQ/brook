@@ -14,8 +14,10 @@ import {
   answerQuestionBodySchema,
   approveBodySchema,
   commentBodySchema,
+  createConversationBodySchema,
   createFileBodySchema,
   createProjectSchema,
+  sendConversationMessageBodySchema,
   rejectBodySchema,
   reopenBodySchema,
   requestChangesBodySchema,
@@ -42,10 +44,12 @@ import { SseHub } from './sse.js';
 import { buildNodeDetail } from './node-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
 import { listAgentModels } from './agent-models.js';
+import type { ConversationManager } from './conversations.js';
 
 export interface BuildAppOptions {
   service: ProductService;
   hub: SseHub;
+  conversations: ConversationManager;
   webDist?: string | null;
   logger?: boolean;
   bodyLimit?: number;
@@ -100,7 +104,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app: FastifyInstance;
   hub: SseHub;
 }> {
-  const { service, hub } = options;
+  const { service, hub, conversations } = options;
   const locationState =
     options.appDataLocation ??
     (await readAppDataLocationState(
@@ -412,6 +416,36 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.put('/api/agent-settings', async (req) => {
     const body = agentSettingsUpdateSchema.parse(req.body ?? {});
     return updateAgentSettings(service, body);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Agent conversations (lightweight: session pointer + UI message mirror)
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/conversations', async () => ({
+    conversations: await conversations.listConversations(),
+  }));
+
+  app.post('/api/conversations', async (req) => {
+    const body = createConversationBodySchema.parse(req.body ?? {});
+    return conversations.createConversation(body);
+  });
+
+  app.get('/api/conversations/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return conversations.getConversation(id);
+  });
+
+  app.post('/api/conversations/:id/messages', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = sendConversationMessageBodySchema.parse(req.body ?? {});
+    const result = await conversations.sendMessage(id, body.text);
+    return reply.code(202).send({ ok: true, ...result });
+  });
+
+  app.post('/api/conversations/:id/cancel', async (req) => {
+    const { id } = req.params as { id: string };
+    return conversations.cancel(id);
   });
 
   // ---------------------------------------------------------------------------
@@ -831,6 +865,84 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       return reply.send({
         ok: false,
         error: { code: 'tool_error', message: String((err as Error).message ?? err) },
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Internal conversation tool bridge (turn-scoped bearer token, local only)
+  // ---------------------------------------------------------------------------
+
+  const conversationAuth = (req: FastifyRequest): string => {
+    const auth = String(req.headers.authorization ?? '');
+    return auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+  };
+
+  app.get('/internal/conversations/:id/tools', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const token = conversationAuth(req);
+    const protocol = Number(req.headers['x-agent-protocol-version']);
+    if (!token || protocol !== AGENT_PROTOCOL_VERSION) {
+      return reply.code(401).send({
+        ok: false,
+        error: { code: 'unauthorized', message: 'missing or invalid conversation credentials' },
+      });
+    }
+    if (!conversations.authorizeTool(id, token, protocol)) {
+      return reply.code(403).send({
+        ok: false,
+        error: { code: 'conversation_inactive', message: 'conversation tool credentials are no longer valid' },
+      });
+    }
+    return reply.send({ ok: true, tools: conversations.toolDefinitions() });
+  });
+
+  app.post('/internal/conversations/:id/tool', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const token = conversationAuth(req);
+    const protocol = Number(req.headers['x-agent-protocol-version']);
+    if (!token || protocol !== AGENT_PROTOCOL_VERSION) {
+      return reply.code(401).send({
+        ok: false,
+        error: { code: 'unauthorized', message: 'missing or invalid conversation credentials' },
+      });
+    }
+    const body = (req.body ?? {}) as {
+      turnId?: unknown;
+      tool?: unknown;
+      args?: unknown;
+    };
+    const turnId = typeof body.turnId === 'string' ? body.turnId : '';
+    const tool = typeof body.tool === 'string' ? body.tool : '';
+    if (!turnId || !tool) {
+      return reply.code(400).send({
+        ok: false,
+        error: { code: 'bad_request', message: 'turnId and tool are required' },
+      });
+    }
+    if (!conversations.authorizeTool(id, token, protocol, turnId)) {
+      return reply.code(403).send({
+        ok: false,
+        error: { code: 'conversation_inactive', message: 'conversation tool credentials are no longer valid' },
+      });
+    }
+    try {
+      const result = await conversations.executeTool(tool, body.args ?? {});
+      return reply.send({ ok: true, result: result ?? null });
+    } catch (err) {
+      if (err instanceof AppError) {
+        return reply.send({
+          ok: false,
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.details ? { details: err.details } : {}),
+          },
+        });
+      }
+      return reply.send({
+        ok: false,
+        error: { code: 'tool_error', message: String((err as Error)?.message ?? err) },
       });
     }
   });

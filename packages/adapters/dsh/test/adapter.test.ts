@@ -1,10 +1,20 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readlinkSync } from 'node:fs';
+import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AttemptHost, AttemptRequest, WorkerToolset } from '@brook/agent-runtime';
-import { DshAgentRuntime } from '../src/index.js';
+import type {
+  AttemptHost,
+  AttemptRequest,
+  ConversationTurnHost,
+  ConversationTurnRequest,
+  WorkerToolset,
+} from '@brook/agent-runtime';
+import {
+  DshAgentRuntime,
+  ensureChatProfile,
+  resolveConversationWritableRoots,
+} from '../src/index.js';
 
 const fakeDshSource = `#!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -25,7 +35,7 @@ if (sessionsRoot) mkdirSync(sessionsRoot, { recursive: true });
 if (process.env.TEST_CAPTURE_PATH) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('BROOK_') || key === 'DSH_HOME' || key === 'TEST_CAPTURE_PATH' || key === 'SECRET_LEAK_TEST' || key === 'TEST_HANG') env[key] = value;
+    if (key.startsWith('BROOK_') || key === 'DSH_HOME' || key === 'DSH_SYSTEM_PROMPT' || key === 'TEST_CAPTURE_PATH' || key === 'SECRET_LEAK_TEST' || key === 'TEST_HANG' || key === 'TEST_CONVERSATION_NOTIFY') env[key] = value;
   }
   writeFileSync(process.env.TEST_CAPTURE_PATH, JSON.stringify({ args, cwd: process.cwd(), env }));
 }
@@ -43,10 +53,26 @@ rl.on('line', (line) => {
       return;
     }
     reply({ serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.3.0-fake' } });
+  } else if (msg.method === 'session/resume') {
+    reply({});
   } else if (msg.method === 'session/prompt') {
+    if (process.env.TEST_PROMPT_ERROR === '1') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'prompt rejected' } }) + '\\n');
+      return;
+    }
     const text = msg.params.contentBlocks.map((block) => block.text).join('\\n');
     if (process.env.TEST_CAPTURE_PATH) writeFileSync(process.env.TEST_CAPTURE_PATH + '.prompt.txt', text);
     reply({ messageId: 'msg_1' });
+    if (process.env.TEST_CONVERSATION_NOTIFY === '1') {
+      const event = process.env.TEST_CONVERSATION_ERROR === '1'
+        ? { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'Conversation provider error' } } } }
+        : { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Conversation fake reply' }] } } };
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session.event',
+        params: { sessionId: msg.params.sessionId, event },
+      }) + '\\n');
+    }
   } else if (msg.method === 'session/wait') {
     if (process.env.TEST_HANG === '1') return;
     reply({});
@@ -277,7 +303,7 @@ describe('DshAgentRuntime', () => {
     expect(capture.args).toContain('--profile');
     expect(capture.args).toContain('workflow-worker');
     expect(capture.args).toContain('--patch');
-    expect(capture.cwd).toBe(request.materials.workspaceDir);
+    expect(capture.cwd).toBe(realpathSync(request.materials.workspaceDir));
     expect(capture.env.DSH_HOME).toBe(path.join(dir, 'dsh-home'));
     expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_secret');
     expect(capture.env.BROOK_ATTEMPT_ID).toBe(request.attemptId);
@@ -418,4 +444,226 @@ describe('DshAgentRuntime', () => {
     })();
     expect(exited).toBe(true);
   });
+
+  it('runs and resumes a conversation through the restricted chat profile and MCP patch', async () => {
+    const { dir, executable, home, request: attemptRequest } = await setup();
+    const capturePath = path.join(dir, 'conversation-capture.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      env: { TEST_CAPTURE_PATH: capturePath, TEST_CONVERSATION_NOTIFY: '1' },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const conversationId = 'conv-test-dsh';
+    const workspaceDir = path.join(dir, 'conversations', conversationId, 'workspace');
+    const runtimeDir = path.join(dir, 'conversations', conversationId, 'runtime');
+    const mcpPath = path.join(dir, 'fake-conversation-mcp.mjs');
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(runtimeDir, { recursive: true });
+    const tools = {
+      command: process.execPath,
+      args: [mcpPath],
+      env: {
+        BROOK_TOOL_API_BASE: 'http://127.0.0.1:9',
+        BROOK_CONVERSATION_ID: conversationId,
+        BROOK_TURN_ID: 'turn_test_1',
+        BROOK_CONVERSATION_TOKEN: 'conversation-secret-token',
+        BROOK_PROTOCOL_VERSION: '1',
+      },
+    };
+    const refs: string[] = [];
+    const makeHost = (): ConversationTurnHost => ({
+      signal: new AbortController().signal,
+      setSessionRef: (ref) => refs.push(ref),
+    });
+    const makeRequest = (turnId: string, sessionRef?: string): ConversationTurnRequest => ({
+      conversationId,
+      turnId,
+      profile: { ...attemptRequest.profile, options: { provider: 'deepseek-official', model: 'deepseek-flash' } },
+      prompt: 'Change the Skill',
+      systemPrompt: '# Brook core\nUse only Brook tools.',
+      ...(sessionRef ? { sessionRef } : {}),
+      workspaceDir,
+      runtimeDir,
+      tools,
+    });
+
+    const first = await runtime.startConversationTurn(makeRequest('turn_test_1'), makeHost());
+    expect(first.status).toBe('succeeded');
+    if (first.status === 'succeeded') {
+      expect(first.text).toBe('Conversation fake reply');
+      expect(first.sessionRef).toMatch(/^session-/);
+    }
+    const sessionRef = first.status === 'succeeded' ? first.sessionRef : undefined;
+    expect(sessionRef).toBeTruthy();
+    expect(refs).toContain(sessionRef);
+
+    const patchPath = path.join(runtimeDir, 'patches', 'turn_test_1.patch.yml');
+    const patch = await readFile(patchPath, 'utf8');
+    expect(patch).toContain('@deepseek-ai/dsh-mcp-client');
+    expect(patch).toContain('serverName: brook');
+    expect(patch).toContain('BROOK_CONVERSATION_TOKEN: !!js process.env.BROOK_CONVERSATION_TOKEN');
+    expect(patch).toContain('root:');
+    expect(patch).not.toContain('conversation-secret-token');
+
+    const capture = JSON.parse(await readFile(capturePath, 'utf8')) as {
+      args: string[];
+      cwd: string;
+      env: Record<string, string>;
+    };
+    expect(capture.args).toContain('brook-agent');
+    expect(capture.cwd).toBe(realpathSync(workspaceDir));
+    expect(capture.env.DSH_SYSTEM_PROMPT).toContain('Use only Brook tools');
+    expect(capture.env.BROOK_CONVERSATION_TOKEN).toBe('conversation-secret-token');
+    expect(capture.env.SECRET_LEAK_TEST).toBeUndefined();
+
+    const profilePatch = await readFile(
+      path.join(home, 'profiles', 'brook-agent', 'cordis.patch.yml'),
+      'utf8',
+    );
+    expect(profilePatch).toContain('id: persistent-bash');
+    expect(profilePatch).toContain('disabled: true');
+    expect(profilePatch).toContain('read: false');
+    expect(profilePatch).toContain('mode: read-only');
+
+    const second = await runtime.startConversationTurn(
+      makeRequest('turn_test_2', sessionRef),
+      makeHost(),
+    );
+    expect(second.status).toBe('succeeded');
+    if (second.status === 'succeeded') {
+      expect(second.sessionRef).toBe(sessionRef);
+      expect(second.text).toBe('Conversation fake reply');
+    }
+    const secondPatch = await readFile(path.join(runtimeDir, 'patches', 'turn_test_2.patch.yml'), 'utf8');
+    expect(secondPatch).toContain('@deepseek-ai/dsh-mcp-client');
+    expect(await readFile(`${capturePath}.prompt.txt`, 'utf8')).toBe('Change the Skill');
+  });
+
+
+  it('maps a DSH turn/end error notification to a failed conversation turn', async () => {
+    const { dir, executable, home, request: attemptRequest } = await setup();
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      env: { TEST_CONVERSATION_NOTIFY: '1', TEST_CONVERSATION_ERROR: '1' },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const workspaceDir = path.join(dir, 'conversation-error-workspace');
+    await mkdir(workspaceDir, { recursive: true });
+    const result = await runtime.startConversationTurn(
+      {
+        conversationId: 'conv-test-error',
+        turnId: 'turn_error',
+        profile: { ...attemptRequest.profile, options: {} },
+        prompt: 'Hello',
+        systemPrompt: 'Use Brook tools.',
+        workspaceDir,
+        runtimeDir: path.join(dir, 'conversation-error-runtime'),
+        tools: {
+          command: process.execPath,
+          args: [path.join(dir, 'mcp.mjs')],
+          env: { BROOK_TOOL_API_BASE: 'http://127.0.0.1:9' },
+        },
+      },
+      { signal: new AbortController().signal, setSessionRef: () => undefined },
+    );
+    expect(result.status).toBe('failed');
+    if (result.status === 'failed') {
+      expect(result.code).toBe('agent_error');
+      expect(result.message).toContain('Conversation provider error');
+    }
+  });
+
+
+  it('does not hand a generated DSH session id to the host when the first prompt is rejected', async () => {
+    const { dir, executable, home, request: attemptRequest } = await setup();
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      env: { TEST_PROMPT_ERROR: '1' },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const refs: string[] = [];
+    const workspaceDir = path.join(dir, 'rejected-prompt-workspace');
+    await mkdir(workspaceDir, { recursive: true });
+    const result = await runtime.startConversationTurn(
+      {
+        conversationId: 'conv-rejected',
+        turnId: 'turn_rejected',
+        profile: { ...attemptRequest.profile, options: {} },
+        prompt: 'Hello',
+        systemPrompt: 'Use Brook tools.',
+        workspaceDir,
+        runtimeDir: path.join(dir, 'rejected-prompt-runtime'),
+        tools: {
+          command: process.execPath,
+          args: [path.join(dir, 'mcp.mjs')],
+          env: { BROOK_TOOL_API_BASE: 'http://127.0.0.1:9' },
+        },
+      },
+      {
+        signal: new AbortController().signal,
+        setSessionRef: (ref) => refs.push(ref),
+      },
+    );
+    expect(result.status).toBe('failed');
+    if (result.status === 'failed') expect(result.sessionRef).toBeUndefined();
+    expect(refs).toEqual([]);
+  });
+
+
+  it('enables workspace-write file and shell tools only when conversation writable roots are configured', async () => {
+    const { dir, home } = await setup();
+    const allowed = path.join(dir, 'allowed');
+    const second = path.join(dir, 'allowed-two');
+    await mkdir(allowed, { recursive: true });
+    await mkdir(second, { recursive: true });
+
+    ensureChatProfile({ home, profileHome: home });
+    const patchPath = path.join(home, 'profiles', 'brook-agent', 'cordis.patch.yml');
+    const readOnlyPatch = await readFile(patchPath, 'utf8');
+    expect(readOnlyPatch).toContain('mode: read-only');
+    expect(readOnlyPatch).toContain('disabled: true');
+    expect(readOnlyPatch).not.toContain('additionalWritableRoots');
+
+    ensureChatProfile({
+      home,
+      profileHome: home,
+      conversationWritableRoots: [allowed, second],
+    });
+    const writablePatch = await readFile(patchPath, 'utf8');
+    expect(writablePatch).toContain('@deepseek-ai/dsh-fs-sandbox');
+    expect(writablePatch).toContain('mode: workspace-write');
+    expect(writablePatch).toContain('additionalWritableRoots:');
+    expect(writablePatch).toContain(`- ${JSON.stringify(realpathSync(allowed))}`);
+    expect(writablePatch).toContain(`- ${JSON.stringify(realpathSync(second))}`);
+    expect(writablePatch).toContain('read: true');
+    expect(writablePatch).toContain('write: true');
+    expect(writablePatch).toContain('edit: true');
+    expect(writablePatch).toContain('- id: filesystem\n  disabled: true');
+    expect(writablePatch).not.toContain('- id: persistent-bash\n  disabled: true');
+    expect(writablePatch).not.toContain('- id: persistent-pwsh\n  disabled: true');
+    expect(writablePatch).toContain("disabled: !!js process.platform === 'win32'");
+
+    expect(
+      resolveConversationWritableRoots({ conversationWritableRoots: [allowed] }),
+    ).toEqual([realpathSync(allowed)]);
+    expect(() =>
+      resolveConversationWritableRoots({ conversationWritableRoots: ['relative/path'] }),
+    ).toThrow('must be absolute');
+    await expect(
+      (async () => {
+        ensureChatProfile({
+          home,
+          profileHome: home,
+          conversationWritableRoots: [path.join(dir, 'missing')],
+        });
+      })(),
+    ).rejects.toThrow('does not exist');
+  });
+
 });

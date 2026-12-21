@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { useGlobalStream } from './hooks';
 import { ProjectsPage } from './pages/ProjectsPage';
@@ -14,12 +15,14 @@ import { BlueprintsPage } from './pages/BlueprintsPage';
 import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
 import { WorkersPage } from './pages/WorkersPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AgentDrawer } from './pages/AgentDrawer';
 import { EmptyState } from './components';
 
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? 'nav-link active' : 'nav-link');
 
 export default function App() {
   useGlobalStream();
+  const [agentOpen, setAgentOpen] = useState(false);
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -56,6 +59,21 @@ export default function App() {
             Settings
           </NavLink>
         </nav>
+        <button
+          type="button"
+          className={`topbar-ai${agentOpen ? ' active' : ''}`}
+          aria-label="Toggle AI assistant"
+          aria-controls="agent-drawer"
+          aria-expanded={agentOpen}
+          title="AI assistant"
+          onClick={() => setAgentOpen((current) => !current)}
+        >
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" />
+            <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z" />
+          </svg>
+          <span>AI</span>
+        </button>
       </header>
       <main className="content">
         <Routes>
@@ -65,6 +83,8 @@ export default function App() {
           <Route path="/projects/:projectId/nodes/:nodeId" element={<NodePage />} />
           <Route path="/projects/:projectId/files" element={<FilesPage />} />
           <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/agent" element={<Navigate to="/projects" replace />} />
+          <Route path="/agent/:conversationId" element={<Navigate to="/projects" replace />} />
           <Route path="/blueprints" element={<BlueprintsPage />} />
           <Route path="/blueprints/:blueprintId" element={<BlueprintEditorPage />} />
           <Route path="/workflows" element={<WorkflowsPage />} />
@@ -84,6 +104,7 @@ export default function App() {
           />
         </Routes>
       </main>
+      <AgentDrawer open={agentOpen} onClose={() => setAgentOpen(false)} />
       <footer className="app-footer">
         <span>Brook v0.6 · Single-owner workspace</span>
       </footer>

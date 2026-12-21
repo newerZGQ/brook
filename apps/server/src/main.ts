@@ -37,7 +37,7 @@ async function main(): Promise<void> {
     throw new Error(`invalid port: ${process.env.BROOK_PORT ?? config.server.port}`);
   }
   const hub = new SseHub();
-  const { service } = await createService({
+  const { service, conversations } = await createService({
     appDataDir,
     config,
     hub,
@@ -48,7 +48,14 @@ async function main(): Promise<void> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const webDist = process.env.BROOK_WEB_DIST ?? path.resolve(here, '../../web/dist');
   const appDataLocation = await readAppDataLocationState(launchDir, appDataDir);
-  const { app } = await buildApp({ service, hub, webDist, logger: false, appDataLocation });
+  const { app } = await buildApp({
+    service,
+    hub,
+    conversations,
+    webDist,
+    logger: false,
+    appDataLocation,
+  });
   await app.listen({ host, port });
   service.startScheduling();
   const projectRoot = config.paths.projects ?? path.join(appDataDir, 'projects');
@@ -65,6 +72,7 @@ async function main(): Promise<void> {
     closing = true;
     log(`shutting down (${signal})`);
     watcher.close();
+    await conversations.shutdown().catch(() => undefined);
     hub.closeAll();
     await app.close().catch(() => undefined);
     await service.shutdown().catch(() => undefined);

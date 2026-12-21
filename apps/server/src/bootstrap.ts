@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { AgentRuntimeRegistry } from '@brook/agent-runtime';
 import type { AppConfig } from '@brook/contracts';
 import {
@@ -6,6 +7,7 @@ import {
 } from '@brook/core';
 import { SseHub } from './sse.js';
 import { agentAdapterCatalog } from './agent-adapters.js';
+import { ConversationManager } from './conversations.js';
 
 export interface CreateServiceOptions {
   appDataDir: string;
@@ -21,6 +23,7 @@ export interface CreatedService {
   hub: SseHub;
   config: AppConfig;
   runtimes: AgentRuntimeRegistry;
+  conversations: ConversationManager;
 }
 
 export async function createService(options: CreateServiceOptions): Promise<CreatedService> {
@@ -63,5 +66,15 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     log,
   });
   await service.initialize({ deferScheduling: options.deferScheduling });
-  return { service, hub, config, runtimes };
+  const conversations = new ConversationManager({
+    service,
+    runtimes,
+    appDataDir: options.appDataDir,
+    toolApiBase: options.toolApiBase,
+    mcpServerPath: fileURLToPath(new URL('../conversation-mcp.mjs', import.meta.url)),
+    emitSse: (event) => hub.broadcast(event),
+    log,
+  });
+  await conversations.initialize();
+  return { service, hub, config, runtimes, conversations };
 }

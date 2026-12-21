@@ -6,6 +6,9 @@ import {
   type AttemptHost,
   type AttemptRequest,
   type AttemptResult,
+  type ConversationTurnHost,
+  type ConversationTurnRequest,
+  type ConversationTurnResult,
   type ResolvedAgentProfile,
   type RuntimeHealth,
 } from '@brook/agent-runtime';
@@ -124,6 +127,7 @@ export class FakeAgentRuntime implements AgentRuntime {
         progressEvents: true,
         cancellation: 'native',
         userQuestions: true,
+        conversation: true,
       },
     };
   }
@@ -164,6 +168,45 @@ export class FakeAgentRuntime implements AgentRuntime {
         { once: true },
       );
     });
+  }
+
+  async startConversationTurn(
+    request: ConversationTurnRequest,
+    host: ConversationTurnHost,
+  ): Promise<ConversationTurnResult> {
+    const options = this.optionsFor(request.profile);
+    if (options.delayMs && !host.signal.aborted) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, options.delayMs);
+        host.signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+    if (host.signal.aborted || options.behavior === 'timeout') {
+      return { status: 'aborted', message: 'cancelled', sessionRef: request.sessionRef };
+    }
+    if (options.behavior === 'throw') throw new Error('fake conversation crashed');
+    if (options.behavior === 'fail' || options.unhealthy) {
+      return {
+        status: 'failed',
+        code: options.behavior === 'fail' ? 'fake_failure' : 'agent_unavailable',
+        message: options.behavior === 'fail' ? 'fake conversation failure' : 'fake runtime is unhealthy',
+        ...(request.sessionRef ? { sessionRef: request.sessionRef } : {}),
+      };
+    }
+    const sessionRef = request.sessionRef ?? `fake-chat:${request.conversationId}`;
+    host.setSessionRef(sessionRef);
+    return {
+      status: 'succeeded',
+      text: options.summary ?? `Simulated reply to: ${request.prompt}`,
+      sessionRef,
+    };
   }
 
   async start(request: AttemptRequest, host: AttemptHost): Promise<AttemptResult> {

@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AttemptRequest } from '@brook/agent-runtime';
+import type {
+  AttemptRequest,
+  ConversationTurnHost,
+  ConversationTurnRequest,
+} from '@brook/agent-runtime';
 import { CodexAgentRuntime } from '../src/index.js';
 
 const fakeCodexSource = `#!/usr/bin/env node
@@ -36,7 +40,12 @@ if (rel && process.env.TEST_SKIP_WRITE !== '1') {
 const emit = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
 emit({ type: 'thread.started', thread_id: 'thread_fake_1' });
 emit({ type: 'turn.started' });
-emit({ type: 'item.completed', item: { id: 'msg_1', type: 'agent_message', text: 'Codex finished the draft.' } });
+if (process.env.TEST_CODEX_PHASE === '1') {
+  emit({ type: 'item.completed', item: { id: 'msg_final', type: 'agent_message', phase: 'final_answer', text: 'Codex final answer.' } });
+  emit({ type: 'item.completed', item: { id: 'msg_commentary', type: 'agent_message', phase: 'commentary', text: 'Commentary after the final answer.' } });
+} else {
+  emit({ type: 'item.completed', item: { id: 'msg_1', type: 'agent_message', text: 'Codex finished the draft.' } });
+}
 emit({
   type: 'turn.completed',
   usage: {
@@ -370,4 +379,111 @@ describe('CodexAgentRuntime', () => {
       args: { question: 'Are we ready?' },
     });
   });
+
+  it('runs and resumes a conversation with the Brook MCP tool server and operator guide', async () => {
+    const { runtime, dir, captureFile } = await setup();
+    const conversationId = 'conv-codex-test';
+    const workspaceDir = path.join(dir, 'conversations', conversationId, 'workspace');
+    const runtimeDir = path.join(dir, 'conversations', conversationId, 'runtime');
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(runtimeDir, { recursive: true });
+    const tools = {
+      command: process.execPath,
+      args: [path.join(dir, 'fake-mcp.mjs')],
+      env: {
+        BROOK_TOOL_API_BASE: 'http://127.0.0.1:9',
+        BROOK_CONVERSATION_ID: conversationId,
+        BROOK_TURN_ID: 'turn_codex_1',
+        BROOK_CONVERSATION_TOKEN: 'codex-conversation-token',
+        BROOK_PROTOCOL_VERSION: '1',
+      },
+    };
+    const refs: string[] = [];
+    const host = (): ConversationTurnHost => ({
+      signal: new AbortController().signal,
+      setSessionRef: (ref) => refs.push(ref),
+    });
+    const request = (turnId: string, prompt: string, sessionRef?: string): ConversationTurnRequest => ({
+      conversationId,
+      turnId,
+      profile: { id: conversationId, runtimeId: 'codex', options: { model: 'gpt-5-codex' } },
+      prompt,
+      systemPrompt: '# Brook core\nUse only Brook tools.',
+      ...(sessionRef ? { sessionRef } : {}),
+      workspaceDir,
+      runtimeDir,
+      tools,
+    });
+
+    const first = await runtime.startConversationTurn(request('turn_codex_1', 'Change a Skill'), host());
+    expect(first.status).toBe('succeeded');
+    if (first.status === 'succeeded') {
+      expect(first.text).toBe('Codex finished the draft.');
+      expect(first.sessionRef).toBe('thread_fake_1');
+    }
+    expect(refs).toContain('thread_fake_1');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      cwd: string;
+      input: string;
+      env: Record<string, string>;
+    };
+    expect(capture.args).toContain('--sandbox');
+    expect(capture.args).toContain('read-only');
+    expect(capture.args).toContain('--skip-git-repo-check');
+    expect(capture.cwd).toBe(workspaceDir);
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook.command'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook.env_vars'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('features.shell_tool=false'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('features.unified_exec=false'))).toBe(true);
+    expect(capture.input).toContain('# Brook core');
+    expect(capture.input).toContain('Change a Skill');
+    expect(capture.env.BROOK_CONVERSATION_TOKEN).toBe('codex-conversation-token');
+
+    const second = await runtime.startConversationTurn(
+      request('turn_codex_2', 'Continue with the change', 'thread_fake_1'),
+      host(),
+    );
+    expect(second.status).toBe('succeeded');
+    const resumed = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      input: string;
+    };
+    expect(resumed.args).toContain('resume');
+    expect(resumed.args).toContain('thread_fake_1');
+    expect(resumed.input).toBe('Continue with the change');
+  });
+
+
+  it('prefers a Codex final_answer message over trailing commentary', async () => {
+    const { runtime, dir } = await setup({ TEST_CODEX_PHASE: '1' });
+    const workspaceDir = path.join(dir, 'phase-workspace');
+    await mkdir(workspaceDir, { recursive: true });
+    const result = await runtime.startConversationTurn(
+      {
+        conversationId: 'conv-phase-test',
+        turnId: 'turn_phase',
+        profile: { id: 'phase', runtimeId: 'codex', options: {} },
+        prompt: 'Produce the final answer',
+        systemPrompt: 'Use Brook tools.',
+        workspaceDir,
+        runtimeDir: path.join(dir, 'phase-runtime'),
+        tools: {
+          command: process.execPath,
+          args: [path.join(dir, 'mcp.mjs')],
+          env: {
+            BROOK_TOOL_API_BASE: 'http://127.0.0.1:9',
+            BROOK_CONVERSATION_ID: 'conv-phase-test',
+            BROOK_TURN_ID: 'turn_phase',
+            BROOK_CONVERSATION_TOKEN: 'phase-token',
+            BROOK_PROTOCOL_VERSION: '1',
+          },
+        },
+      },
+      { signal: new AbortController().signal, setSessionRef: () => undefined },
+    );
+    expect(result.status).toBe('succeeded');
+    if (result.status === 'succeeded') expect(result.text).toBe('Codex final answer.');
+  });
+
 });

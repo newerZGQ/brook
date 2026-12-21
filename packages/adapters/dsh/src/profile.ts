@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_DSH_PROFILE,
@@ -62,6 +63,184 @@ ${
 
 export function resolveWorkerProfileName(options: DshAgentRuntimeOptions): string {
   return options.workerProfile || DEFAULT_DSH_PROFILE;
+}
+
+export const DEFAULT_CHAT_PROFILE = 'brook-agent';
+export const CHAT_PROFILE_MARKER = 'Managed by Brook DSH adapter — agent conversation profile';
+
+export function resolveChatProfileName(options: DshAgentRuntimeOptions): string {
+  return options.chatProfile || DEFAULT_CHAT_PROFILE;
+}
+
+export function resolveChatProfileDir(options: DshAgentRuntimeOptions): string {
+  return path.join(
+    resolveDshProfileHome(options),
+    'profiles',
+    resolveChatProfileName(options),
+  );
+}
+
+/**
+ * Resolve the user-configured conversation writable roots to existing physical
+ * absolute directories. DSH's additionalWritableRoots rejects missing paths,
+ * non-directories and symlinks on every call, so normalize them once here.
+ */
+export function resolveConversationWritableRoots(options: DshAgentRuntimeOptions): string[] {
+  const configured = options.conversationWritableRoots;
+  if (configured === undefined) return [];
+  if (!Array.isArray(configured)) {
+    throw new Error('conversationWritableRoots must be an array of absolute directory paths');
+  }
+  const roots: string[] = [];
+  for (const raw of configured) {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      throw new Error('conversationWritableRoots entries must be non-empty strings');
+    }
+    let candidate = raw.trim();
+    if (candidate === '~' || candidate.startsWith('~/')) {
+      candidate = path.join(os.homedir(), candidate.slice(1));
+    }
+    if (!path.isAbsolute(candidate)) {
+      throw new Error(`conversation writable path must be absolute: ${raw}`);
+    }
+    let stat;
+    try {
+      stat = lstatSync(candidate);
+    } catch {
+      throw new Error(`conversation writable path does not exist: ${raw}`);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`conversation writable path must not be a symlink: ${raw}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`conversation writable path must be a directory: ${raw}`);
+    }
+    const physical = realpathSync(candidate);
+    if (!roots.includes(physical)) roots.push(physical);
+  }
+  return roots;
+}
+
+/**
+ * The conversation profile is read-only and tool-less by default. When the
+ * owner explicitly configures writable roots, native file and shell tools are
+ * enabled under DSH's workspace-write sandbox: writes are confined to those
+ * roots, the conversation workspace and OS temp dirs. DSH does not confine
+ * reads once file tools are enabled; this is called out in the settings UI.
+ */
+export function chatProfilePatch(
+  credentialsPath?: string,
+  writableRoots: string[] = [],
+): string {
+  const fileAndShellTools =
+    writableRoots.length === 0
+      ? `# Conversation-only sdk-minimal profile. Native shell and filesystem tools are
+# disabled; model writes go through the per-turn Brook MCP tool bridge.
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: tool-fs
+  config:
+    read: false
+    readImage: false
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+`
+      : `# The owner configured conversationWritableRoots. Native file and shell tools
+# are enabled under workspace-write. Reads use DSH's normal unconfined policy;
+# writes are limited to the workspace, these roots, and OS temp directories.
+- id: persistent-bash
+  disabled: !!js process.platform === 'win32'
+- id: persistent-pwsh
+  disabled: !!js process.platform !== 'win32'
+- id: filesystem
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: true
+    edit: true
+- id: sandbox-policy
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.cwd()
+    additionalWritableRoots:
+${writableRoots.map((root) => `      - ${JSON.stringify(root)}`).join('\n')}
+`;
+  return `# ${CHAT_PROFILE_MARKER}
+${fileAndShellTools}- insert:
+${writableRoots.length > 0 ? `    # Replace fs-local with the sandbox-enforcing backend. A loader patch\n    # cannot rename an existing row, so disable it and insert the provider.\n    - id: brook-conversation-filesystem\n      name: "@deepseek-ai/dsh-fs-sandbox"\n      config:\n        cwd: !!js process.cwd()\n` : ''}    # Resolve deployment-layer credentials when the profile home is separate.
+    # This uses the same DSH credentials store as the workflow worker profile.
+    - id: credentials
+      name: "@deepseek-ai/dsh-credentials-local"
+${
+  credentialsPath
+    ? `      config:
+        path: ${JSON.stringify(credentialsPath)}
+`
+    : ''
+}
+`;
+}
+
+
+export interface ChatProfileInstall {
+  created: boolean;
+  home: string;
+  profileName: string;
+  profileDir: string;
+}
+
+/** Create/refresh the restricted DSH conversation profile on demand. */
+export function ensureChatProfile(options: DshAgentRuntimeOptions): ChatProfileInstall {
+  const profileHome = resolveDshProfileHome(options);
+  const profileName = resolveChatProfileName(options);
+  const profileDir = path.join(profileHome, 'profiles', profileName);
+  let created = false;
+  const manifestPath = path.join(profileDir, 'package.json');
+  if (!existsSync(manifestPath)) {
+    created = true;
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(
+      manifestPath,
+      `${JSON.stringify(
+        {
+          name: `dsh-profile-${profileName}`,
+          private: true,
+          dsh: { profile: { bundles: [...WORKER_PROFILE_BUNDLES] } },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const workspacePath = path.join(profileDir, 'pnpm-workspace.yaml');
+    if (!existsSync(workspacePath)) {
+      writeFileSync(
+        workspacePath,
+        'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n',
+      );
+    }
+  }
+  const patchPath = path.join(profileDir, 'cordis.patch.yml');
+  const desiredPatch = chatProfilePatch(
+    resolveCredentialsPath(options),
+    resolveConversationWritableRoots(options),
+  );
+  if (!existsSync(patchPath)) {
+    writeFileSync(patchPath, desiredPatch);
+  } else {
+    const current = readFileSync(patchPath, 'utf8');
+    if (current.startsWith(`# ${CHAT_PROFILE_MARKER}`) && current !== desiredPatch) {
+      writeFileSync(patchPath, desiredPatch);
+    }
+  }
+  return { created, home: profileHome, profileName, profileDir };
 }
 
 export function resolveWorkerProfileDir(options: DshAgentRuntimeOptions): string {

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -99,6 +99,56 @@ function normalizedOptional(value: string | null | undefined): string | null | u
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeConversationWritableRoots(
+  value: string[] | null | undefined,
+): string[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const roots: string[] = [];
+  for (const raw of value) {
+    const candidate = raw.trim();
+    if (!candidate) continue;
+    if (!path.isAbsolute(candidate)) {
+      throw new AppError(
+        'bad_request',
+        `conversation writable path must be absolute: ${raw}`,
+        undefined,
+        400,
+      );
+    }
+    let stat;
+    try {
+      stat = lstatSync(candidate);
+    } catch {
+      throw new AppError(
+        'bad_request',
+        `conversation writable path does not exist: ${raw}`,
+        undefined,
+        400,
+      );
+    }
+    if (stat.isSymbolicLink()) {
+      throw new AppError(
+        'bad_request',
+        `conversation writable path must not be a symlink: ${raw}`,
+        undefined,
+        400,
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw new AppError(
+        'bad_request',
+        `conversation writable path must be a directory: ${raw}`,
+        undefined,
+        400,
+      );
+    }
+    const physical = realpathSync(candidate);
+    if (!roots.includes(physical)) roots.push(physical);
+  }
+  return roots.length > 0 ? roots : null;
+}
+
 function setOrDelete(record: Record<string, unknown>, key: string, value: unknown): void {
   if (value === undefined) return;
   if (value === null) {
@@ -182,12 +232,18 @@ export async function updateAgentSettings(
       setOrDelete(options, 'home', normalizedOptional(update.home));
       setOrDelete(options, 'profileHome', normalizedOptional(update.profileHome));
       setOrDelete(options, 'workerProfile', normalizedOptional(update.workerProfile));
+      setOrDelete(
+        options,
+        'conversationWritableRoots',
+        normalizeConversationWritableRoots(update.conversationWritableRoots),
+      );
     } else if (
       update.apiKey !== undefined ||
       update.baseUrl !== undefined ||
       update.home !== undefined ||
       update.profileHome !== undefined ||
-      update.workerProfile !== undefined
+      update.workerProfile !== undefined ||
+      update.conversationWritableRoots !== undefined
     ) {
       throw new AppError(
         'bad_request',

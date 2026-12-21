@@ -4,7 +4,12 @@ import { DshAgentRuntime } from './runtime.js';
 
 export type { DshAgentRuntimeOptions } from './config.js';
 export {
+  ensureChatProfile,
   ensureWorkerProfile,
+  chatProfilePatch,
+  resolveChatProfileDir,
+  resolveChatProfileName,
+  resolveConversationWritableRoots,
   resolveWorkerPluginDir,
   resolveWorkerProfileDir,
   resolveWorkerProfileName,

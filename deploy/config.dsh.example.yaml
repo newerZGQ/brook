@@ -29,6 +29,14 @@ agentRuntimes:
       # its same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/path/to/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
       # home: "/path/to/deployment/dsh-home"  # default: process.env.DSH_HOME or ~/.dsh
+      # Optional DSH conversation native-tool access. When non-empty, the
+      # brook-agent chat profile enables tool-fs and persistent bash/pwsh in
+      # workspace-write mode with these as additionalWritableRoots. Writes are
+      # limited to these directories, the conversation workspace, and OS temp;
+      # reads are not path-confined. Existing absolute directories only; no
+      # symlinks. Leave absent to keep native file/shell tools disabled.
+      # conversationWritableRoots:
+      #   - "/path/to/repo"
 agentProfiles:
   dsh-default:
     runtime: dsh

@@ -1,0 +1,572 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+import {
+  agentConversationSchema,
+  conversationIdSchema,
+  conversationMessageSchema,
+  type AgentConversation,
+  type ConversationDetail,
+  type ConversationMessage,
+  type ConversationSummary,
+  type CreateConversationInput,
+  type SseEvent,
+} from '@brook/contracts';
+import {
+  AGENT_PROTOCOL_VERSION,
+  type AgentRuntimeRegistry,
+  type ConversationTurnHost,
+  type ConversationTurnRequest,
+  type ConversationTurnResult,
+  type ResolvedAgentProfile,
+} from '@brook/agent-runtime';
+import {
+  AppError,
+  appendLinesFsync,
+  atomicWrite,
+  randomToken,
+  toYaml,
+  type ProductService,
+} from '@brook/core';
+import {
+  AGENT_SKILLS,
+  agentSkillCatalog,
+  agentSkillsDir,
+  seedAgentSkills,
+} from './conversation-skills.js';
+import {
+  ConversationToolbox,
+  type BrookToolDefinition,
+} from './conversation-tools.js';
+
+interface ActiveTurn {
+  turnId: string;
+  token: string;
+  controller: AbortController;
+  startedAt: string;
+}
+
+export interface ConversationManagerOptions {
+  service: ProductService;
+  runtimes: AgentRuntimeRegistry;
+  appDataDir: string;
+  toolApiBase: string;
+  mcpServerPath: string;
+  emitSse: (event: SseEvent) => void;
+  log?: (message: string, details?: Record<string, unknown>) => void;
+}
+
+export interface ActiveTurnCredentials {
+  turnId: string;
+  token: string;
+}
+
+const CONVERSATION_FILE = 'conversation.yaml';
+const MESSAGES_FILE = 'messages.jsonl';
+
+function isEnoent(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+
+function tokenMatches(expected: string, actual: string): boolean {
+  const left = Buffer.from(expected);
+  const right = Buffer.from(actual);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+function deriveTitle(messages: ConversationMessage[]): string {
+  const first = messages.find((message) => message.role === 'user');
+  if (!first) return 'New conversation';
+  const line = first.text.replace(/\s+/g, ' ').trim();
+  if (!line) return 'New conversation';
+  return line.length > 64 ? `${line.slice(0, 63)}…` : line;
+}
+
+/**
+ * File-backed lightweight conversation state.
+ *
+ * conversation.yaml stores the runtime/model route and SDK session pointer.
+ * messages.jsonl is a presentation mirror only: it is never replayed as model
+ * context. No turn/tool/action logs are persisted.
+ */
+export class ConversationManager {
+  readonly toolbox: ConversationToolbox;
+  private readonly conversationsDir: string;
+  private readonly activeTurns = new Map<string, ActiveTurn>();
+  private readonly lastErrors = new Map<string, { code: string; message: string }>();
+  private readonly metaQueues = new Map<string, Promise<void>>();
+  private closed = false;
+
+  constructor(private readonly options: ConversationManagerOptions) {
+    this.conversationsDir = path.join(options.appDataDir, 'conversations');
+    this.toolbox = new ConversationToolbox(options.service, options.appDataDir);
+  }
+
+  async initialize(): Promise<void> {
+    await fs.mkdir(this.conversationsDir, { recursive: true });
+    await seedAgentSkills(this.options.appDataDir);
+  }
+
+  private conversationDir(id: string): string {
+    if (!conversationIdSchema.safeParse(id).success) {
+      throw new AppError('not_found', `conversation not found: ${id}`, undefined, 404);
+    }
+    return path.join(this.conversationsDir, id);
+  }
+
+  private metaPath(id: string): string {
+    return path.join(this.conversationDir(id), CONVERSATION_FILE);
+  }
+
+  private messagesPath(id: string): string {
+    return path.join(this.conversationDir(id), MESSAGES_FILE);
+  }
+
+  private async readMeta(id: string): Promise<AgentConversation> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.metaPath(id), 'utf8');
+    } catch (error) {
+      if (isEnoent(error)) {
+        throw new AppError('not_found', `conversation not found: ${id}`, undefined, 404);
+      }
+      throw error;
+    }
+    let parsedJson: unknown;
+    try {
+      parsedJson = YAML.parse(raw);
+    } catch (error) {
+      throw new AppError(
+        'bad_request',
+        `conversation "${id}" is not valid YAML: ${(error as Error).message}`,
+      );
+    }
+    const parsed = agentConversationSchema.safeParse(parsedJson);
+    if (!parsed.success || parsed.data.id !== id) {
+      throw new AppError('bad_request', `conversation "${id}" has invalid metadata`, {
+        errors: parsed.success ? [] : parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  private async writeMeta(meta: AgentConversation): Promise<void> {
+    await atomicWrite(this.metaPath(meta.id), toYaml(meta));
+  }
+
+  /**
+   * Serialize metadata mutations so an asynchronous session_ref write cannot
+   * overwrite a newer updated_at / session_ref written by turn completion.
+   */
+  private enqueueMeta(
+    id: string,
+    mutate: (meta: AgentConversation) => void,
+  ): Promise<AgentConversation> {
+    const previous = this.metaQueues.get(id) ?? Promise.resolve();
+    const task = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const meta = await this.readMeta(id);
+        mutate(meta);
+        meta.updated_at = new Date().toISOString();
+        await this.writeMeta(meta);
+        return meta;
+      });
+    const tail = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.metaQueues.set(id, tail);
+    void tail.then(() => {
+      if (this.metaQueues.get(id) === tail) this.metaQueues.delete(id);
+    });
+    return task;
+  }
+
+  private async readMessages(id: string): Promise<ConversationMessage[]> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.messagesPath(id), 'utf8');
+    } catch (error) {
+      if (isEnoent(error)) return [];
+      throw error;
+    }
+    const messages: ConversationMessage[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = conversationMessageSchema.safeParse(JSON.parse(line));
+        if (parsed.success) messages.push(parsed.data);
+      } catch {
+        // The UI mirror is best-effort; a malformed line never blocks resume.
+      }
+    }
+    return messages;
+  }
+
+  private summary(meta: AgentConversation, messages: ConversationMessage[]): ConversationSummary {
+    return {
+      id: meta.id,
+      title: deriveTitle(messages),
+      runtime: meta.runtime,
+      ...(meta.model ? { model: meta.model } : {}),
+      ...(meta.provider ? { provider: meta.provider } : {}),
+      ...(meta.reasoning_effort ? { reasoning_effort: meta.reasoning_effort } : {}),
+      ...(meta.project_id ? { project_id: meta.project_id } : {}),
+      created_at: meta.created_at,
+      updated_at: meta.updated_at,
+      message_count: messages.length,
+      running: this.activeTurns.has(meta.id),
+    };
+  }
+
+  async listConversations(): Promise<ConversationSummary[]> {
+    let entries;
+    try {
+      entries = await fs.readdir(this.conversationsDir, { withFileTypes: true });
+    } catch (error) {
+      if (isEnoent(error)) return [];
+      throw error;
+    }
+    const summaries: ConversationSummary[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!conversationIdSchema.safeParse(entry.name).success) continue;
+      try {
+        const meta = await this.readMeta(entry.name);
+        summaries.push(this.summary(meta, await this.readMessages(entry.name)));
+      } catch (error) {
+        this.options.log?.('skipping unreadable conversation', {
+          conversationId: entry.name,
+          error: String((error as Error).message ?? error),
+        });
+      }
+    }
+    summaries.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    return summaries;
+  }
+
+  async getConversation(id: string): Promise<ConversationDetail> {
+    const meta = await this.readMeta(id);
+    const messages = await this.readMessages(id);
+    const running = this.activeTurns.has(id);
+    const error = this.lastErrors.get(id);
+    const last = messages[messages.length - 1];
+    return {
+      ...this.summary(meta, messages),
+      messages,
+      running,
+      ...(error ? { error } : {}),
+      unanswered: !running && last?.role === 'user',
+    };
+  }
+
+  async createConversation(input: CreateConversationInput): Promise<ConversationDetail> {
+    const runtime = this.options.runtimes.get(input.runtime);
+    if (!runtime) {
+      throw new AppError('bad_request', `agent runtime not found: ${input.runtime}`);
+    }
+    if (runtime.describe().capabilities.conversation !== true) {
+      throw new AppError(
+        'bad_request',
+        `agent runtime "${input.runtime}" does not support conversations`,
+      );
+    }
+    if (input.project_id) {
+      const exists = (await this.options.service.listProjects()).some(
+        (project) => project.id === input.project_id,
+      );
+      if (!exists) {
+        throw new AppError('bad_request', `project not found: ${input.project_id}`);
+      }
+    }
+    const id = `conv-${randomBytes(8).toString('hex')}`;
+    const now = new Date().toISOString();
+    const meta = agentConversationSchema.parse({
+      schema: 'agent-conversation/v1',
+      id,
+      runtime: input.runtime,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.provider ? { provider: input.provider } : {}),
+      ...(input.reasoning_effort ? { reasoning_effort: input.reasoning_effort } : {}),
+      ...(input.project_id ? { project_id: input.project_id } : {}),
+      created_at: now,
+      updated_at: now,
+    });
+    await fs.mkdir(this.conversationDir(id), { recursive: true });
+    await this.writeMeta(meta);
+    this.notify(id);
+    return this.getConversation(id);
+  }
+
+  /**
+   * Append the user's display message, close the per-conversation turn lock in
+   * memory, and start the runtime turn. The HTTP response does not wait for
+   * model work; clients observe progress through running + conversation.changed.
+   */
+  async sendMessage(id: string, text: string): Promise<{ turnId: string }> {
+    await this.readMeta(id);
+    if (this.activeTurns.has(id)) {
+      throw new AppError(
+        'state_conflict',
+        'a reply is already being generated in this conversation',
+        undefined,
+        409,
+      );
+    }
+    if (!text.trim()) {
+      throw new AppError('bad_request', 'message text must not be empty');
+    }
+    const turnId = `turn-${randomBytes(8).toString('hex')}`;
+    const active: ActiveTurn = {
+      turnId,
+      token: randomToken(),
+      controller: new AbortController(),
+      startedAt: new Date().toISOString(),
+    };
+    this.activeTurns.set(id, active);
+    this.lastErrors.delete(id);
+    try {
+      await appendLinesFsync(this.messagesPath(id), [
+        JSON.stringify({ role: 'user', text, at: new Date().toISOString() }),
+      ]);
+      await this.enqueueMeta(id, () => undefined);
+    } catch (error) {
+      this.activeTurns.delete(id);
+      throw error;
+    }
+    this.notify(id);
+    void this.runTurn(id, turnId, text, active).catch((error) => {
+      this.options.log?.('conversation turn crashed', {
+        conversationId: id,
+        turnId,
+        error: String((error as Error).message ?? error),
+      });
+    });
+    return { turnId };
+  }
+
+  async cancel(id: string): Promise<{ cancelled: boolean }> {
+    await this.readMeta(id);
+    const active = this.activeTurns.get(id);
+    if (!active) return { cancelled: false };
+    active.controller.abort();
+    return { cancelled: true };
+  }
+
+  private async buildSystemPrompt(meta: AgentConversation): Promise<string> {
+    const dir = agentSkillsDir(this.options.appDataDir);
+    let core: string;
+    try {
+      core = await fs.readFile(path.join(dir, 'brook-core.md'), 'utf8');
+    } catch (error) {
+      if (!isEnoent(error)) throw error;
+      core = AGENT_SKILLS.find((skill) => skill.id === 'brook-core')?.content ?? '';
+    }
+    const index = agentSkillCatalog()
+      .filter((skill) => skill.id !== 'brook-core')
+      .map((skill) => `- ${skill.id}: ${skill.description}`)
+      .join('\n');
+    return [
+      core.trim(),
+      '',
+      '## Operator skills',
+      'Use brook_load_skill({id}) to load a guide before editing that resource type or operating a project.',
+      index,
+      ...(meta.project_id
+        ? [
+            '',
+            `## Current project context`,
+            `The owner opened this conversation from project ${meta.project_id}. It is context, not a permission scope. Read the project snapshot before acting.`,
+          ]
+        : []),
+    ].join('\n');
+  }
+
+  private turnRequest(
+    id: string,
+    turnId: string,
+    meta: AgentConversation,
+    userText: string,
+    systemPrompt: string,
+    token: string,
+  ): ConversationTurnRequest {
+    const options: Record<string, unknown> = {};
+    if (meta.model) options.model = meta.model;
+    if (meta.provider) options.provider = meta.provider;
+    if (meta.reasoning_effort) options.reasoningEffort = meta.reasoning_effort;
+    const profile: ResolvedAgentProfile = {
+      id: `conversation-${id}`,
+      runtimeId: meta.runtime,
+      options,
+    };
+    const dir = this.conversationDir(id);
+    return {
+      conversationId: id,
+      turnId,
+      profile,
+      prompt: userText,
+      systemPrompt,
+      ...(meta.session_ref ? { sessionRef: meta.session_ref } : {}),
+      workspaceDir: path.join(dir, 'workspace'),
+      runtimeDir: path.join(dir, 'runtime'),
+      tools: {
+        command: process.execPath,
+        args: [this.options.mcpServerPath],
+        env: {
+          BROOK_TOOL_API_BASE: this.options.toolApiBase,
+          BROOK_CONVERSATION_ID: id,
+          BROOK_TURN_ID: turnId,
+          BROOK_CONVERSATION_TOKEN: token,
+          BROOK_PROTOCOL_VERSION: String(AGENT_PROTOCOL_VERSION),
+        },
+      },
+    };
+  }
+
+  private async runTurn(
+    id: string,
+    turnId: string,
+    userText: string,
+    active: ActiveTurn,
+  ): Promise<void> {
+    let result: ConversationTurnResult | undefined;
+    try {
+      const meta = await this.readMeta(id);
+      const runtime = this.options.runtimes.get(meta.runtime);
+      if (!runtime || typeof runtime.startConversationTurn !== 'function') {
+        result = {
+          status: 'failed',
+          code: 'runtime_unavailable',
+          message: `agent runtime "${meta.runtime}" is not available for conversations`,
+        };
+      } else {
+        const dir = this.conversationDir(id);
+        await fs.mkdir(path.join(dir, 'workspace'), { recursive: true });
+        await fs.mkdir(path.join(dir, 'runtime'), { recursive: true });
+        const systemPrompt = await this.buildSystemPrompt(meta);
+        const request = this.turnRequest(id, turnId, meta, userText, systemPrompt, active.token);
+        const host: ConversationTurnHost = {
+          signal: active.controller.signal,
+          setSessionRef: (ref) => {
+            void this.enqueueMeta(id, (current) => {
+              current.session_ref = ref;
+            }).catch((error) => {
+              this.options.log?.('failed to persist DSH/Codex session pointer', {
+                conversationId: id,
+                error: String((error as Error).message ?? error),
+              });
+            });
+          },
+        };
+        result = await runtime.startConversationTurn(request, host);
+      }
+
+      if (result.status === 'succeeded') {
+        const text = result.text ?? '';
+        if (!text.trim()) {
+          this.lastErrors.set(id, {
+            code: 'empty_response',
+            message: 'The agent completed without an assistant message.',
+          });
+        } else {
+          await appendLinesFsync(this.messagesPath(id), [
+            JSON.stringify({ role: 'assistant', text, at: new Date().toISOString() }),
+          ]);
+          this.lastErrors.delete(id);
+        }
+      } else if (result.status === 'aborted') {
+        this.lastErrors.set(id, {
+          code: 'cancelled',
+          message: result.message || 'The reply was stopped.',
+        });
+      } else {
+        this.lastErrors.set(id, {
+          code: result.code || 'agent_error',
+          message: result.message || 'The agent turn failed.',
+        });
+      }
+
+      // Always touch metadata after a turn. This is what moves the conversation
+      // to the top of the list when an assistant message completes (or an
+      // error is recorded), even when the runtime returned no session ref.
+      const sessionRef = result.sessionRef;
+      await this.enqueueMeta(id, (current) => {
+        if (sessionRef) current.session_ref = sessionRef;
+      });
+    } catch (error) {
+      if (active.controller.signal.aborted) {
+        this.lastErrors.set(id, { code: 'cancelled', message: 'The reply was stopped.' });
+      } else {
+        this.lastErrors.set(id, {
+          code: 'agent_error',
+          message: (error as Error).message || String(error),
+        });
+        this.options.log?.('conversation turn failed', {
+          conversationId: id,
+          turnId,
+          error: String((error as Error).message ?? error),
+        });
+      }
+    } finally {
+      if (this.activeTurns.get(id) === active) this.activeTurns.delete(id);
+      this.notify(id);
+    }
+  }
+
+  activeTurnCredentials(id: string): ActiveTurnCredentials | undefined {
+    const active = this.activeTurns.get(id);
+    return active ? { turnId: active.turnId, token: active.token } : undefined;
+  }
+
+  authorizeTool(
+    id: string,
+    token: string,
+    protocol: number,
+    turnId?: string,
+  ): boolean {
+    if (protocol !== AGENT_PROTOCOL_VERSION) return false;
+    const active = this.activeTurns.get(id);
+    if (!active) return false;
+    // Stop immediately rejects new tool calls. A Service call that already
+    // started cannot be rolled back; this matches the existing owner-cancel
+    // semantics for workflow attempts.
+    if (active.controller.signal.aborted) return false;
+    if (!tokenMatches(active.token, token)) return false;
+    return turnId === undefined || turnId === active.turnId;
+  }
+
+  toolDefinitions(): BrookToolDefinition[] {
+    return this.toolbox.definitions();
+  }
+
+  async executeTool(name: string, args: unknown): Promise<unknown> {
+    return this.toolbox.execute(name, args);
+  }
+
+  async shutdown(): Promise<void> {
+    this.closed = true;
+    for (const active of this.activeTurns.values()) {
+      active.controller.abort();
+    }
+    this.activeTurns.clear();
+  }
+
+  private notify(id: string): void {
+    if (this.closed) return;
+    try {
+      this.options.emitSse({
+        type: 'conversation.changed',
+        conversationId: id,
+        at: new Date().toISOString(),
+      });
+    } catch (error) {
+      this.options.log?.('conversation SSE notification failed', {
+        conversationId: id,
+        error: String((error as Error).message ?? error),
+      });
+    }
+  }
+}

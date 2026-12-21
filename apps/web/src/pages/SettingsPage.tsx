@@ -30,6 +30,7 @@ interface RuntimeDraft {
   home: string;
   profileHome: string;
   workerProfile: string;
+  conversationWritableRoots: string;
 }
 
 interface SettingsDraft {
@@ -106,6 +107,11 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
     runtimes: settings.runtimes.map((runtime) => {
       const options = runtime.options;
       const env = isRecord(options.env) ? options.env : {};
+      const writableRoots = Array.isArray(options.conversationWritableRoots)
+        ? options.conversationWritableRoots.filter(
+            (value): value is string => typeof value === 'string',
+          )
+        : [];
       const baseUrl =
         runtime.adapter === 'builtin:codex'
           ? stringValue(options.baseUrl)
@@ -124,6 +130,7 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
         home: stringValue(options.home),
         profileHome: stringValue(options.profileHome),
         workerProfile: stringValue(options.workerProfile),
+        conversationWritableRoots: writableRoots.join('\n'),
       };
     }),
   };
@@ -149,6 +156,10 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
     if (runtime.adapter === 'builtin:codex') {
       runtimes.push({ id: runtime.id, apiKey, baseUrl });
     } else if (runtime.adapter === 'builtin:dsh') {
+      const writableRoots = runtime.conversationWritableRoots
+        .split(/\r?\n/)
+        .map((value) => value.trim())
+        .filter(Boolean);
       runtimes.push({
         id: runtime.id,
         apiKey,
@@ -156,6 +167,7 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
         home: runtime.home.trim() ? runtime.home.trim() : null,
         profileHome: runtime.profileHome.trim() ? runtime.profileHome.trim() : null,
         workerProfile: runtime.workerProfile.trim() ? runtime.workerProfile.trim() : null,
+        conversationWritableRoots: writableRoots.length > 0 ? writableRoots : null,
       });
     }
   }
@@ -437,6 +449,21 @@ export function SettingsPage() {
                           placeholder="workflow-worker"
                           onChange={(event) =>
                             updateRuntime(runtime.id, { workerProfile: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field
+                        label="Conversation writable paths"
+                        hint="Existing absolute directories, one per line. When set, the DSH conversation profile enables native file and shell tools in workspace-write mode. Writes are allowed only in these directories, the conversation workspace, and OS temp directories; other paths are read-only. DSH reads are not confined once these tools are enabled. Leave empty to keep native file and shell tools disabled."
+                      >
+                        <textarea
+                          rows={3}
+                          value={runtime.conversationWritableRoots}
+                          placeholder={'/Users/you/project\n/Users/you/notes'}
+                          onChange={(event) =>
+                            updateRuntime(runtime.id, {
+                              conversationWritableRoots: event.target.value,
+                            })
                           }
                         />
                       </Field>

@@ -4,6 +4,11 @@ import type {
   AttemptResult,
   ResolvedAgentProfile,
 } from './protocol.js';
+import type {
+  ConversationTurnHost,
+  ConversationTurnRequest,
+  ConversationTurnResult,
+} from './conversation.js';
 
 export interface AgentRuntimeDescriptor {
   id: string;
@@ -14,6 +19,8 @@ export interface AgentRuntimeDescriptor {
     progressEvents: boolean;
     cancellation: 'native' | 'process' | 'container' | 'remote-api';
     userQuestions: boolean;
+    /** Whether this runtime can host a multi-turn application conversation. */
+    conversation?: boolean;
   };
 }
 
@@ -31,6 +38,14 @@ export interface AgentRuntime {
   describe(): AgentRuntimeDescriptor;
   health(profile: ResolvedAgentProfile): Promise<RuntimeHealth>;
   start(request: AttemptRequest, host: AttemptHost): Promise<AttemptResult>;
+  /**
+   * Run one turn of an application conversation, either starting a new SDK
+   * session or resuming the session pointer in the request.
+   */
+  startConversationTurn?(
+    request: ConversationTurnRequest,
+    host: ConversationTurnHost,
+  ): Promise<ConversationTurnResult>;
   dispose?(): Promise<void>;
 }
 

@@ -1,7 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { DeepSeekHarness, type DeepSeekHarnessOptions } from '@deepseek-ai/dsh-sdk-client';
+import {
+  DeepSeekHarness,
+  type DeepSeekHarnessOptions,
+  type HarnessNotification,
+  type SdkPromptContentBlock,
+} from '@deepseek-ai/dsh-sdk-client';
 import { HealthCache } from '@brook/agent-adapter-kit';
 import {
   AGENT_PROTOCOL_VERSION,
@@ -10,6 +15,10 @@ import {
   type AttemptHost,
   type AttemptRequest,
   type AttemptResult,
+  type ConversationToolServer,
+  type ConversationTurnHost,
+  type ConversationTurnRequest,
+  type ConversationTurnResult,
   type ResolvedAgentProfile,
   type RuntimeHealth,
 } from '@brook/agent-runtime';
@@ -21,11 +30,80 @@ import {
 } from './config.js';
 import { buildDshEnv } from './env.js';
 import {
+  ensureChatProfile,
   ensureWorkerProfile,
+  resolveChatProfileName,
   resolveWorkerProfileName,
   workerProfileStatus,
 } from './profile.js';
 import { renderTaskPrompt } from './prompt.js';
+
+function conversationLaunchPatch(
+  sessionsRoot: string,
+  tools: ConversationToolServer,
+): string {
+  const envEntries = Object.keys(tools.env);
+  const envBlock =
+    envEntries.length === 0
+      ? '        env: {}\n'
+      : [
+          '        env:',
+          ...envEntries.map((key) => `          ${key}: !!js process.env.${key}`),
+          '',
+        ].join('\n');
+  return [
+    '# Generated per turn by the Brook DSH conversation adapter.',
+    '- id: sessions',
+    '  config:',
+    `    root: ${JSON.stringify(sessionsRoot)}`,
+    '    compression: none',
+    '- insert:',
+    '    - id: mcp-brook-conversation',
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    '      config:',
+    '        serverName: brook',
+    '        transport: stdio',
+    `        command: ${JSON.stringify(tools.command)}`,
+    '        args:',
+    ...tools.args.map((arg) => `          - ${JSON.stringify(arg)}`),
+    envBlock.trimEnd(),
+    '        toolCallTimeoutMs: 900000',
+    '        startupTimeoutMs: 30000',
+    '        failOnStartupError: true',
+    '',
+  ].join('\n');
+}
+
+function turnEndFailure(notification: HarnessNotification): string | null {
+  if (notification.method !== 'session.event') return null;
+  const event = notification.params?.event as
+    | { type?: string; data?: { reason?: { kind?: string; error?: { message?: string } } } }
+    | undefined;
+  if (event?.type !== 'turn/end' || event.data?.reason?.kind !== 'error') return null;
+  return event.data.reason.error?.message || 'DSH turn ended with an error';
+}
+
+function assistantTextFromNotification(notification: HarnessNotification): string | null {
+  if (notification.method !== 'session.event') return null;
+  const event = notification.params?.event as
+    | { type?: string; data?: { message?: { content?: unknown[] } } }
+    | undefined;
+  if (!event || event.type !== 'assistant/message') return null;
+  const content = event.data?.message?.content;
+  if (!Array.isArray(content)) return null;
+  let text = '';
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: unknown }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string'
+    ) {
+      text += (block as { text: string }).text;
+    }
+  }
+  return text;
+}
 
 export class DshAgentRuntime implements AgentRuntime {
   readonly id = 'dsh';
@@ -57,6 +135,7 @@ export class DshAgentRuntime implements AgentRuntime {
         progressEvents: false,
         cancellation: 'process',
         userQuestions: true,
+        conversation: true,
       },
     };
   }
@@ -295,6 +374,177 @@ export class DshAgentRuntime implements AgentRuntime {
       };
     } finally {
       host.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async startConversationTurn(
+    request: ConversationTurnRequest,
+    host: ConversationTurnHost,
+  ): Promise<ConversationTurnResult> {
+    if (host.signal.aborted) {
+      return { status: 'aborted', message: 'turn aborted before start' };
+    }
+    if (this.options.autoProvisionProfile !== false) {
+      try {
+        ensureChatProfile(this.options);
+      } catch (error) {
+        return {
+          status: 'failed',
+          code: 'agent_unavailable',
+          message: `cannot prepare DSH conversation profile: ${(error as Error).message}`,
+        };
+      }
+    }
+
+    const provider =
+      typeof request.profile.options.provider === 'string' && request.profile.options.provider
+        ? request.profile.options.provider
+        : undefined;
+    const model =
+      typeof request.profile.options.model === 'string' && request.profile.options.model
+        ? request.profile.options.model
+        : undefined;
+
+    let launch: { bin?: string; explicit: boolean };
+    try {
+      launch = resolveDshBin(this.options);
+    } catch (error) {
+      return { status: 'failed', code: 'agent_unavailable', message: (error as Error).message };
+    }
+
+    const patchDir = path.join(request.runtimeDir, 'patches');
+    const sessionsRoot = path.join(request.runtimeDir, 'dsh', 'sessions');
+    const patchPath = path.join(patchDir, `${request.turnId}.patch.yml`);
+    await fs.mkdir(patchDir, { recursive: true });
+    await fs.mkdir(sessionsRoot, { recursive: true });
+    await fs.writeFile(patchPath, conversationLaunchPatch(sessionsRoot, request.tools), 'utf8');
+
+    const env = buildDshEnv(this.options, this.profileHome(), {
+      ...request.tools.env,
+      DSH_SYSTEM_PROMPT: request.systemPrompt,
+    });
+    const disposeGraceMs = this.options.disposeGraceMs ?? this.options.terminationGraceMs ?? 3000;
+    const disposeEofGraceMs =
+      this.options.disposeEofGraceMs ?? this.options.shutdownGraceMs ?? 6000;
+    const sdkOptions: DeepSeekHarnessOptions = {
+      ...(launch.bin ? { dshBin: launch.bin } : {}),
+      profile: resolveChatProfileName(this.options),
+      patches: [patchPath],
+      dshHome: this.profileHome(),
+      processCwd: request.workspaceDir,
+      cwd: request.workspaceDir,
+      env,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      approvalRequests: false,
+      ...(typeof request.profile.options.reasoningEffort === 'string' &&
+      request.profile.options.reasoningEffort
+        ? { reasoningEffort: request.profile.options.reasoningEffort as never }
+        : {}),
+      ...(typeof request.profile.options.maxTokens === 'number' &&
+      request.profile.options.maxTokens > 0
+        ? { maxTokens: request.profile.options.maxTokens }
+        : {}),
+      ...(this.options.initializeTimeoutMs !== undefined
+        ? { initializeTimeoutMs: this.options.initializeTimeoutMs }
+        : {}),
+      ...(this.options.shutdownTimeoutMs !== undefined
+        ? { shutdownTimeoutMs: this.options.shutdownTimeoutMs }
+        : {}),
+      disposeGraceMs,
+      disposeEofGraceMs,
+    };
+
+    const harness = new DeepSeekHarness(sdkOptions);
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      void harness.close().catch(() => undefined);
+    };
+    host.signal.addEventListener('abort', onAbort, { once: true });
+
+    let sessionId = request.sessionRef;
+    // A generated session id is not a persisted session yet. Only hand it back
+    // to the host after resume succeeds or the first prompt is accepted.
+    let sessionReady = false;
+    try {
+      await harness.start();
+      if (host.signal.aborted || aborted) throw new Error('aborted');
+
+      if (request.sessionRef) {
+        try {
+          await harness.client.resumeSession(request.sessionRef);
+          sessionReady = true;
+        } catch (error) {
+          if (host.signal.aborted || aborted) throw new Error('aborted');
+          return {
+            status: 'failed',
+            code: 'session_missing',
+            message: `cannot resume DSH session: ${(error as Error).message}`,
+          };
+        }
+      } else {
+        sessionId = harness.session().id;
+      }
+      if (!sessionId) throw new Error('DSH conversation session has no id');
+
+      const subscription = harness.client.subscribeSessionTree(sessionId);
+      let assistantText = '';
+      let failure: string | null = null;
+      try {
+        await harness.client.prompt(
+          sessionId,
+          [{ type: 'text', text: request.prompt }] as SdkPromptContentBlock[],
+          { timeZone: 'UTC' },
+        );
+        // A fresh session id is only real after the runtime accepts its first
+        // prompt. Persisting it earlier can leave a dead session_ref behind
+        // when the first turn is cancelled before the session is created.
+        if (!request.sessionRef) {
+          sessionReady = true;
+          host.setSessionRef(sessionId);
+        }
+        await harness.client.request('session/wait', { sessionId });
+        for (let note = subscription.tryNext(); note; note = subscription.tryNext()) {
+          failure ??= turnEndFailure(note);
+          const text = assistantTextFromNotification(note);
+          if (text !== null) assistantText = text;
+        }
+      } finally {
+        subscription.close();
+      }
+
+      if (host.signal.aborted || aborted) throw new Error('aborted');
+      if (failure) {
+        return {
+          status: 'failed',
+          code: 'agent_error',
+          message: failure,
+          ...(sessionReady && sessionId ? { sessionRef: sessionId } : {}),
+        };
+      }
+      return {
+        status: 'succeeded',
+        text: assistantText,
+        ...(sessionReady && sessionId ? { sessionRef: sessionId } : {}),
+      };
+    } catch (error) {
+      if (host.signal.aborted || aborted || (error as Error).message === 'aborted') {
+        return {
+          status: 'aborted',
+          message: 'turn aborted',
+          ...(sessionReady && sessionId ? { sessionRef: sessionId } : {}),
+        };
+      }
+      return {
+        status: 'failed',
+        code: 'agent_error',
+        message: (error as Error).message || String(error),
+        ...(sessionReady && sessionId ? { sessionRef: sessionId } : {}),
+      };
+    } finally {
+      host.signal.removeEventListener('abort', onAbort);
+      await harness.close().catch(() => undefined);
     }
   }
 
