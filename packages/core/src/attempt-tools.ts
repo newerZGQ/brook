@@ -80,7 +80,6 @@ async function readWorkspaceText(base: string, rel: string): Promise<string> {
 export interface AttemptToolOptions {
   workspaceDir: string;
   inputs: IoSpec[];
-  outputs: IoSpec[];
 }
 
 export interface AttemptTools {
@@ -131,22 +130,28 @@ export function createAttemptTools(options: AttemptToolOptions): AttemptTools {
 
     async readArtifact(p: string): Promise<string> {
       const rel = normalizeToolPath(p);
-      const declared = matchesDeclared(options.outputs, rel);
-      if (!declared) throw new WorkerToolError('not_declared', `artifact is not declared: ${rel}`);
       return readWorkspaceText(options.workspaceDir, rel);
     },
 
     async writeArtifact(p: string, content: string): Promise<void> {
       const rel = normalizeToolPath(p);
-      const declared = matchesDeclared([...options.inputs, ...options.outputs], rel);
-      if (!declared) throw new WorkerToolError('not_declared', `path is not declared: ${rel}`);
       if (typeof content !== 'string') {
         throw new WorkerToolError('invalid_content', 'artifact content must be a string');
       }
-      if (!declared.path.endsWith('/') && rel !== declared.path) {
-        throw new WorkerToolError('invalid_path', 'files must be written to their exact declared path');
+      if (rel.endsWith('/')) {
+        throw new WorkerToolError('invalid_path', 'only files can be written');
+      }
+      if (rel === 'records' || rel.startsWith('records/')) {
+        throw new WorkerToolError('invalid_path', 'records/ is system-managed and read-only');
       }
       const abs = await resolveWorkspacePath(options.workspaceDir, rel);
+      const existing = await fs.lstat(abs).catch(() => null);
+      if (existing?.isSymbolicLink()) {
+        throw new WorkerToolError('invalid_path', 'symbolic links are not writable');
+      }
+      if (existing?.isDirectory()) {
+        throw new WorkerToolError('invalid_path', 'path is a directory');
+      }
       await atomicWrite(abs, content);
       written.add(rel);
     },

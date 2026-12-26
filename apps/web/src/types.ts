@@ -65,7 +65,6 @@ export interface IoAvailability {
   required: boolean;
   kind: 'file' | 'directory';
   description?: string;
-  reworkCarry?: boolean;
   exists: boolean;
   nonEmpty: boolean;
 }
@@ -92,7 +91,6 @@ export interface NodeDetail {
   definition: ProjectWorkflow['nodes'][number];
   state: NodeState;
   inputs: IoAvailability[];
-  outputs: IoAvailability[];
   comments: Comment[];
   changeRequests: ChangeRequest[];
   questions: AgentQuestion[];
@@ -115,7 +113,6 @@ export interface NodeDetail {
     activeAttemptId: string | null;
   };
   attempts: AttemptSummary[];
-  outputsLocked: boolean;
 }
 
 export interface WorkflowSummary {
@@ -125,7 +122,6 @@ export interface WorkflowSummary {
   description?: string;
   nodeCount: number;
   nodeIds: string[];
-  initialInputCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
 }

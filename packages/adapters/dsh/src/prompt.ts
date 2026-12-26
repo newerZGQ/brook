@@ -1,7 +1,6 @@
 import {
   answeredQuestionsLines,
   questionPolicyLines,
-  reworkDocumentLines,
   skillLines,
   taskHeaderLines,
 } from '@brook/agent-adapter-kit';
@@ -20,7 +19,7 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   lines.push('');
   lines.push(`Your working directory is the project workspace: ${request.materials.workspaceDir}`);
   lines.push(
-    'Declared input and output paths are workspace-relative and may be files or directories. You may read and write them with your file and command tools; the stage task says whether an input should be modified. The workflow_* tools are also available for declared paths.',
+    'Any workspace file may be read or written with your file and command tools; records/ is system-managed and read-only. Declared input paths are listed below. The stage task names the files to create or modify.',
   );
   lines.push('');
   lines.push('## Declared inputs');
@@ -43,26 +42,6 @@ export function renderTaskPrompt(request: AttemptRequest): string {
     );
   }
   lines.push('');
-  lines.push('## Declared outputs');
-  lines.push('');
-  if (task.outputs.length === 0) {
-    lines.push('No outputs are declared.');
-  } else {
-    for (const output of task.outputs) {
-      lines.push(
-        `- ${output.path} — ${output.path.endsWith('/') ? 'directory — ' : ''}${
-          output.required ? 'required' : 'optional'
-        }${
-          output.description ? ` — ${output.description}` : ''
-        }`,
-      );
-    }
-    lines.push('');
-    lines.push(
-      'Write each required output to its declared path. File outputs may be written with workflow_write_artifact(path, content) or your file tools; directory outputs are directories under their declared path. Every required output must exist and be non-empty when the attempt finishes.',
-    );
-  }
-  lines.push('');
   if (task.openChangeRequests.length > 0) {
     lines.push('## Open change requests for this node');
     lines.push('');
@@ -71,7 +50,6 @@ export function renderTaskPrompt(request: AttemptRequest): string {
     }
     lines.push('');
   }
-  lines.push(...reworkDocumentLines(task));
   if (task.openComments.length > 0) {
     lines.push('## Open comments for this node');
     lines.push('');
@@ -88,6 +66,6 @@ export function renderTaskPrompt(request: AttemptRequest): string {
     lines.push(`- ${rule}`);
   }
   lines.push('');
-  lines.push('Finish with a short plain-text summary. The summary does not replace the written output artifacts.');
+  lines.push('Finish with a short plain-text summary. The summary does not replace the workspace changes.');
   return lines.join('\n');
 }

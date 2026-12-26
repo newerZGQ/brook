@@ -35,8 +35,6 @@ import {
   type ProjectStatus,
   type ReopenImpact,
   type ReopenedNodePlan,
-  type ReworkDocument,
-  type ReworkDocumentPreview,
   type ReworkImpact,
   type ReworkNodePlan,
   type SseEvent,
@@ -106,7 +104,7 @@ import { TRANSFER_ADAPTER_VERSION, TRANSFER_RUNTIME_ID } from './transfer.js';
 import {
   automatedWorker,
   renderEnvironmentValues,
-  renderInitialInputValues,
+  renderParameterValues,
   workerRetries,
   workerTimeoutSeconds,
 } from './worker.js';
@@ -934,10 +932,7 @@ export class ProjectActor {
     for (const nodeId of info.changedNodeIds) {
       sse({ type: 'project.node.changed', projectId, nodeId });
     }
-    if (
-      info.workspaceChanged ||
-      info.events.some((e) => e.type === 'node.outputs_committed')
-    ) {
+    if (info.workspaceChanged) {
       sse({ type: 'workspace.changed', projectId });
     }
     sse({ type: 'inbox.changed', projectId });
@@ -1088,9 +1083,6 @@ export class ProjectActor {
         if (!c.engine.probe.inputsSatisfied(def)) {
           throw preconditionFailed('required inputs are missing');
         }
-        if (!c.engine.probe.requiredOutputsNonEmpty(def)) {
-          throw preconditionFailed('required outputs are missing or empty');
-        }
       }
       passNode(c.engine, node, 'owner_submit');
       this.resolveOpenRequestsForSource(c, node.node_id);
@@ -1116,9 +1108,6 @@ export class ProjectActor {
       if ((def.worker ?? 'local') === 'local') {
         if (!c.engine.probe.inputsSatisfied(def)) {
           throw preconditionFailed('required inputs are missing');
-        }
-        if (!c.engine.probe.requiredOutputsExist(def)) {
-          throw preconditionFailed('required outputs are missing');
         }
       }
       this.applyDecision(c, node, def, 'approve', comment);
@@ -1154,7 +1143,6 @@ export class ProjectActor {
       if (!targetId) {
         throw preconditionFailed('review node has no rework target', { nodeId });
       }
-      const { documents } = await this.readReworkDocuments(node, def);
       this.supersedeOpenRequestsForSource(c, nodeId);
       const cr: ChangeRequest = {
         id: randomId('cr'),
@@ -1164,7 +1152,6 @@ export class ProjectActor {
         comment: text,
         createdAt: c.now,
         trigger: 'review_changes',
-        documents,
         sourceFailureReason: node.failure_reason,
         status: 'open',
         resolvedAt: null,
@@ -1178,7 +1165,6 @@ export class ProjectActor {
           targetNode: targetId,
           comment: text,
           trigger: cr.trigger,
-          documents: documents.map((doc) => doc.path),
         },
         node.round,
       );
@@ -1293,7 +1279,6 @@ export class ProjectActor {
       const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
       if (!def) throw notFound(`node definition not found: ${nodeId}`);
       const engine = this.makeEngine(state.nodes, () => undefined, this.now());
-      const { previews } = await this.readReworkDocuments(node, def);
       const ancestorIds = (state.graph.ancestors.get(nodeId) ?? [])
         .filter((id) => id !== nodeId)
         .reverse();
@@ -1319,7 +1304,6 @@ export class ProjectActor {
             nodeId,
             targetNodeId,
             affected,
-            previews,
           ),
         };
       }).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null);
@@ -1329,7 +1313,6 @@ export class ProjectActor {
         originStatus: node.status,
         originRound: node.round,
         defaultTargetNodeId,
-        documents: previews,
         candidates,
       };
     });
@@ -1363,8 +1346,6 @@ export class ProjectActor {
       if (target.status === 'not_run') {
         throw stateConflict('Rework target has not run', { status: target.status });
       }
-      const def = nodeDef(c.engine, originNodeId);
-      const { documents, previews } = await this.readReworkDocuments(origin, def);
       const affected = computeReworkImpact(c.engine, originNodeId, targetNodeId);
       const token = this.reworkToken(
         c.draft.meta.id,
@@ -1372,19 +1353,15 @@ export class ProjectActor {
         originNodeId,
         targetNodeId,
         affected,
-        previews,
       );
       if (token !== impactToken) {
         throw revisionConflict('rework impact changed; recompute the impact and confirm again', {
           affected,
-          documents: previews,
         });
       }
       const text = (comment ?? '').trim();
-      if (!text && documents.length === 0) {
-        throw preconditionFailed(
-          'a rework comment or at least one output marked rework_carry is required',
-        );
+      if (!text) {
+        throw preconditionFailed('a rework comment is required');
       }
 
       const attemptIds: string[] = [];
@@ -1425,7 +1402,6 @@ export class ProjectActor {
         comment: text,
         createdAt: c.now,
         trigger: 'manual',
-        documents,
         sourceFailureReason: origin.failure_reason,
         status: 'open',
         resolvedAt: null,
@@ -1439,7 +1415,6 @@ export class ProjectActor {
           targetNode: targetNodeId,
           comment: text,
           trigger: cr.trigger,
-          documents: documents.map((doc) => doc.path),
         },
         origin.round,
       );
@@ -1529,64 +1504,12 @@ export class ProjectActor {
     }
   }
 
-  private async readReworkDocuments(
-    node: NodeState,
-    def: WorkflowNode,
-  ): Promise<{ documents: ReworkDocument[]; previews: ReworkDocumentPreview[] }> {
-    const documents: ReworkDocument[] = [];
-    const previews: ReworkDocumentPreview[] = [];
-    for (const output of def.outputs) {
-      if (!output.rework_carry) continue;
-      const base = {
-        path: output.path,
-        required: output.required,
-        ...(output.description ? { description: output.description } : {}),
-      };
-      let abs: string;
-      try {
-        abs = this.resolveWorkspace(output.path);
-      } catch {
-        previews.push({ ...base, exists: false });
-        continue;
-      }
-      const st = await fs.lstat(abs).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isFile()) {
-        previews.push({ ...base, exists: false });
-        continue;
-      }
-      const buffer = await fs.readFile(abs);
-      let content: string;
-      try {
-        content = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-        if (content.includes('\0')) throw new Error('NUL byte');
-      } catch {
-        throw preconditionFailed(`rework document is not valid UTF-8 text: ${output.path}`);
-      }
-      const digest = sha256(buffer);
-      documents.push({
-        ...base,
-        round: node.round,
-        sha256: digest,
-        bytes: buffer.length,
-        content,
-      });
-      previews.push({
-        ...base,
-        exists: true,
-        bytes: buffer.length,
-        sha256: digest,
-      });
-    }
-    return { documents, previews };
-  }
-
   private reworkToken(
     projectId: string,
     projectRevision: number,
     originNodeId: string,
     targetNodeId: string,
     affected: ReworkNodePlan[],
-    documents: ReworkDocumentPreview[],
   ): string {
     return sha256(
       JSON.stringify({
@@ -1595,7 +1518,6 @@ export class ProjectActor {
         originNodeId,
         targetNodeId,
         affected,
-        documents,
       }),
     );
   }
@@ -1669,7 +1591,7 @@ export class ProjectActor {
         }
       }
     };
-    for (const io of [...def.inputs, ...def.outputs]) {
+    for (const io of def.inputs) {
       if (io.path.endsWith('/')) {
         const abs = this.resolveWorkspace(io.path);
         let st;
@@ -1997,25 +1919,20 @@ export class ProjectActor {
     return this.options.resolveEnvironment?.() ?? {};
   }
 
-  /**
-   * String initial inputs are JSON files in the workspace. Read the current
-   * values from those files so prompt interpolation reflects owner edits.
-   */
-  private async stringInputVariables(meta: ProjectMeta): Promise<Record<string, string>> {
-    const variables: Record<string, string> = {};
-    for (const input of meta.string_inputs) {
-      try {
-        const raw = await fs.readFile(this.resolveWorkspace(input.path), 'utf8');
-        const parsed: unknown = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-          if (typeof value === 'string') variables[key] = value;
-        }
-      } catch {
-        // Missing or malformed files leave their prompt references untouched.
+  private async stringParameterValues(def: WorkflowNode): Promise<Record<string, string>> {
+    if (!def.string_params) return {};
+    try {
+      const raw = await fs.readFile(this.resolveWorkspace(def.string_params.path), 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const values: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === 'string') values[key] = value;
       }
+      return values;
+    } catch {
+      return {};
     }
-    return variables;
   }
 
   private async buildTask(
@@ -2027,7 +1944,6 @@ export class ProjectActor {
     const ai = def.ai;
     const worker = automatedWorker(def);
     if (!worker) throw new Error(`node ${def.id} has no worker`);
-    const variables = await this.stringInputVariables(c.draft.meta);
     const openCRRecords = [...c.draft.changeRequests.values()]
       .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -2036,20 +1952,6 @@ export class ProjectActor {
       sourceNode: cr.sourceNode,
       comment: cr.comment,
     }));
-    const reworkDocuments = openCRRecords.flatMap((cr) =>
-      cr.documents.map((doc) => ({
-        requestId: cr.id,
-        sourceNode: cr.sourceNode,
-        sourceRound: cr.sourceRound,
-        path: doc.path,
-        ...(doc.description ? { description: doc.description } : {}),
-        required: doc.required,
-        round: doc.round,
-        sha256: doc.sha256,
-        bytes: doc.bytes,
-        content: doc.content,
-      })),
-    );
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
@@ -2066,6 +1968,7 @@ export class ProjectActor {
         answer: q.answer as string,
       }));
     const loaded = this.requireLoaded();
+    const parameterValues = await this.stringParameterValues(def);
     const skills = (ai?.skills ?? []).map((skillId) => {
       const skill = loaded.skills.get(skillId);
       if (!skill) {
@@ -2088,24 +1991,17 @@ export class ProjectActor {
       attempt: attemptNumber,
       passMethod: def.pass_method,
       prompt: ai
-        ? renderInitialInputValues(
+        ? renderParameterValues(
             renderEnvironmentValues(ai.prompt, this.environment()),
-            variables,
+            parameterValues,
           )
         : '',
-      variables,
       inputs: def.inputs.map((io) => ({
         path: io.path,
         required: io.required,
         ...(io.description ? { description: io.description } : {}),
       })),
-      outputs: def.outputs.map((io) => ({
-        path: io.path,
-        required: io.required,
-        ...(io.description ? { description: io.description } : {}),
-      })),
       openChangeRequests: openCRs,
-      reworkDocuments,
       openComments,
       askUserLevel,
       questionLimit,
@@ -2113,9 +2009,9 @@ export class ProjectActor {
       answeredQuestions,
       skills,
       rules: [
-        'Work inside the workspace. Declared input and output files and directories may be read and written; the stage prompt says whether an input should be modified.',
-        'Write every required output to its declared path; directory outputs are written under their declared directory.',
-        'A final chat summary does not replace the required output files.',
+        'Work inside the workspace. Any workspace file may be read or written; records/ is system-managed and read-only.',
+        'The stage prompt names the files to create or modify; a final chat summary does not replace workspace changes.',
+        'Declared inputs are workspace paths this node expects; the stage prompt says whether an input should be modified.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
       ],
       ...(def.push
@@ -2218,7 +2114,7 @@ export class ProjectActor {
           workspaceDir: this.workspaceDir,
         });
         const task = await this.buildTask(c, node, def, attemptNumber);
-        const timeoutMs = workerTimeoutSeconds(def, c.engine.workflow.defaults) * 1000;
+        const timeoutMs = workerTimeoutSeconds(def) * 1000;
         const request: AttemptRequest = {
           attemptId,
           projectId: c.draft.meta.id,
@@ -2251,7 +2147,6 @@ export class ProjectActor {
           questions_used_before_attempt: task.questionsUsed,
           skills: task.skills.map(({ instructions: _instructions, ...skill }) => skill),
           inputs: def.inputs,
-          outputs: def.outputs,
           materials: {
             inputs: materials.inputsDir,
             current: materials.currentDir,
@@ -2265,7 +2160,6 @@ export class ProjectActor {
         const { tools } = createAttemptTools({
           workspaceDir: this.workspaceDir,
           inputs: def.inputs,
-          outputs: def.outputs,
         });
         const token = randomToken();
         node.ai.attempt = attemptNumber;
@@ -2318,82 +2212,6 @@ export class ProjectActor {
       },
       { actor: { kind: 'system', id: 'scheduler' } },
     );
-  }
-
-  private async checkWorkspaceOutputs(def: WorkflowNode): Promise<
-    | { ok: true; committed: ContentDigest[] }
-    | { ok: false; code: 'output_contract_failed'; reason: string }
-  > {
-    const committed: ContentDigest[] = [];
-    for (const output of def.outputs) {
-      const abs = this.resolveWorkspace(output.path);
-      const st = await fs.lstat(abs).catch(() => null);
-      if (!st) {
-        if (output.required) {
-          return {
-            ok: false,
-            code: 'output_contract_failed',
-            reason: `required output was not written: ${output.path}`,
-          };
-        }
-        continue;
-      }
-      if (st.isSymbolicLink()) {
-        return {
-          ok: false,
-          code: 'output_contract_failed',
-          reason: `output is a symbolic link: ${output.path}`,
-        };
-      }
-      if (output.path.endsWith('/')) {
-        if (!st.isDirectory()) {
-          return {
-            ok: false,
-            code: 'output_contract_failed',
-            reason: `output is not a directory: ${output.path}`,
-          };
-        }
-        if (output.required) {
-          const entries = await fs.readdir(abs).catch(() => []);
-          if (entries.length === 0) {
-            return {
-              ok: false,
-              code: 'output_contract_failed',
-              reason: `required output directory is empty: ${output.path}`,
-            };
-          }
-        }
-        continue;
-      }
-      if (!st.isFile()) {
-        return {
-          ok: false,
-          code: 'output_contract_failed',
-          reason: `output is not a regular file: ${output.path}`,
-        };
-      }
-      if (output.required && st.size === 0) {
-        return {
-          ok: false,
-          code: 'output_contract_failed',
-          reason: `required output is empty: ${output.path}`,
-        };
-      }
-      const buffer = await fs.readFile(abs).catch(() => null);
-      if (!buffer) {
-        return {
-          ok: false,
-          code: 'output_contract_failed',
-          reason: `cannot read output: ${output.path}`,
-        };
-      }
-      committed.push({
-        path: output.path,
-        sha256: sha256(buffer),
-        bytes: buffer.length,
-      });
-    }
-    return { ok: true, committed };
   }
 
   async finishAttempt(attemptId: string, result: AttemptResult): Promise<void> {
@@ -2449,46 +2267,26 @@ export class ProjectActor {
           }
           let failure: { code: string; detail?: string } | null = null;
           if (result.status === 'succeeded') {
-            const targetWorker = def.worker ?? 'local';
-            const contract =
-              targetWorker === 'local' || Boolean(def.push)
-                ? await this.checkWorkspaceOutputs(def)
-                : ({ ok: true, committed: [] } as {
-                    ok: true;
-                    committed: ContentDigest[];
-                  });
-            if (contract.ok) {
-              node.ai.completed_round = node.round;
-              c.emit(
-                'node.ai.attempt_finished',
-                node.node_id,
-                {
-                  attempt: attemptNumber,
-                  status: 'succeeded',
-                  attempt_id: attemptId,
-                  ...(result.summary ? { summary: result.summary } : {}),
-                  ...(result.sessionRef ? { session_ref: result.sessionRef } : {}),
-                },
-                node.round,
-              );
-              if (contract.committed.length > 0) {
-                c.emit(
-                  'node.outputs_committed',
-                  node.node_id,
-                  { outputs: contract.committed },
-                  node.round,
-                );
-              }
-              if (def.pass_method === 'ai_ready') {
-                passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
-                this.resolveOpenRequestsForSource(c, node.node_id);
-              } else if (def.pass_method === 'review') {
-                setNodePhase(c.engine, node, 'awaiting_review', null);
-              } else {
-                setNodePhase(c.engine, node, 'human_work', null);
-              }
+            node.ai.completed_round = node.round;
+            c.emit(
+              'node.ai.attempt_finished',
+              node.node_id,
+              {
+                attempt: attemptNumber,
+                status: 'succeeded',
+                attempt_id: attemptId,
+                ...(result.summary ? { summary: result.summary } : {}),
+                ...(result.sessionRef ? { session_ref: result.sessionRef } : {}),
+              },
+              node.round,
+            );
+            if (def.pass_method === 'ai_ready') {
+              passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
+              this.resolveOpenRequestsForSource(c, node.node_id);
+            } else if (def.pass_method === 'review') {
+              setNodePhase(c.engine, node, 'awaiting_review', null);
             } else {
-              failure = { code: contract.code, detail: contract.reason };
+              setNodePhase(c.engine, node, 'human_work', null);
             }
           } else if (result.status === 'aborted') {
             failure = {

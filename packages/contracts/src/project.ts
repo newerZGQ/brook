@@ -1,21 +1,13 @@
 import { z } from 'zod';
 import { failureReasonSchema, nodeStatusSchema } from './node.js';
 import { blueprintRefSchema } from './blueprint.js';
-import { initialInputTypeSchema, workflowRefSchema } from './workflow.js';
+import { workflowRefSchema } from './workflow.js';
 
 export const ownerSchema = z.object({
   id: z.string().min(1),
   display_name: z.string().min(1),
 });
 export type Owner = z.infer<typeof ownerSchema>;
-
-export const projectInitialInputSchema = z.object({
-  type: initialInputTypeSchema,
-  path: z.string().min(1),
-  name: z.string().min(1).optional(),
-  description: z.string().optional(),
-});
-export type ProjectInitialInput = z.infer<typeof projectInitialInputSchema>;
 
 export const projectSourceSegmentSchema = z.object({
   key: z.string().min(1),
@@ -50,20 +42,6 @@ export const projectSchema = z.object({
   copied_at: z.string(),
   workflow_sha256: z.string(),
   revision: z.number().int().nonnegative().default(0),
-  /**
-   * Workspace files that hold string initial inputs. Each file contains a JSON
-   * object; prompts read the current values from these files.
-   */
-  string_inputs: z
-    .array(
-      z.object({
-        name: z.string().min(1),
-        path: z.string().min(1),
-      }),
-    )
-    .default([]),
-  /** Workflow initial inputs copied or created for this project. */
-  initial_inputs: z.array(projectInitialInputSchema).default([]),
   /** Application-level skills resolved and copied when the project was created. */
   skill_snapshots: z.array(projectSkillSnapshotSchema).default([]),
 });
@@ -82,28 +60,6 @@ export const commentSchema = z.object({
   resolvedAt: z.string().nullable().default(null),
 });
 export type Comment = z.infer<typeof commentSchema>;
-
-export const reworkDocumentSchema = z.object({
-  path: z.string().min(1),
-  description: z.string().optional(),
-  required: z.boolean().default(false),
-  round: z.number().int().nonnegative(),
-  sha256: z.string(),
-  bytes: z.number().int().nonnegative(),
-  /** Immutable snapshot of the marked output document at request creation. */
-  content: z.string(),
-});
-export type ReworkDocument = z.infer<typeof reworkDocumentSchema>;
-
-export const reworkDocumentPreviewSchema = z.object({
-  path: z.string().min(1),
-  description: z.string().optional(),
-  required: z.boolean().default(false),
-  exists: z.boolean(),
-  bytes: z.number().int().nonnegative().optional(),
-  sha256: z.string().optional(),
-});
-export type ReworkDocumentPreview = z.infer<typeof reworkDocumentPreviewSchema>;
 
 export const reworkNodePlanSchema = z.object({
   nodeId: z.string().min(1),
@@ -133,7 +89,6 @@ export const reworkImpactSchema = z.object({
   originStatus: nodeStatusSchema,
   originRound: z.number().int().nonnegative(),
   defaultTargetNodeId: z.string().nullable(),
-  documents: z.array(reworkDocumentPreviewSchema),
   candidates: z.array(reworkCandidateSchema),
 });
 export type ReworkImpact = z.infer<typeof reworkImpactSchema>;
@@ -146,7 +101,6 @@ export const changeRequestSchema = z.object({
   comment: z.string(),
   createdAt: z.string(),
   trigger: z.enum(['review_changes', 'manual', 'content_failure']).default('review_changes'),
-  documents: z.array(reworkDocumentSchema).default([]),
   sourceFailureReason: failureReasonSchema.nullable().default(null),
   status: z.enum(['open', 'resolved', 'superseded']),
   resolvedAt: z.string().nullable().default(null),

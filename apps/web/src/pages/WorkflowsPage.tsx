@@ -20,16 +20,6 @@ function starterWorkflow(name: string): Omit<WorkflowLibraryEntry, 'id'> {
     name,
     revision: 1,
     description: '',
-    initial_inputs: [
-      {
-        type: 'file',
-        path: 'inputs/notes.md',
-        description: 'Starting document for every project created from this workflow.',
-        content: '# Notes\n\nReplace this starter document with the initial input for the workflow.\n',
-        encoding: 'utf8',
-      },
-    ],
-    defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
     nodes: ['owner-submit'],
     edges: [],
     rework: {},
@@ -125,8 +115,7 @@ export function WorkflowsPage() {
                     {workflow.name}
                   </Link>
                   <div className="muted small">
-                    {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'} ·{' '}
-                    {workflow.initialInputCount} initial input{workflow.initialInputCount === 1 ? '' : 's'}
+                    {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'}
                     {workflow.usedByBlueprints > 0
                       ? ` · used by ${workflow.usedByBlueprints} blueprint${workflow.usedByBlueprints === 1 ? '' : 's'}`
                       : ''}
@@ -203,8 +192,8 @@ export function WorkflowsPage() {
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" autoFocus />
           </Field>
           <p className="muted small">
-            Starts with the shared “Owner Submit” node and one initial input. Add more nodes from
-            the Node Library in the editor.
+            Starts with the shared “Owner Submit” node. Add more nodes from the Node Library in
+            the editor.
           </p>
         </Modal>
       )}

@@ -1,4 +1,4 @@
-import type { WorkflowNode } from '@brook/contracts';
+import { DEFAULT_AI_TIMEOUT_SECONDS, type WorkflowNode } from '@brook/contracts';
 
 /** The optional automated work on a workflow node. */
 export type AutomatedWorker =
@@ -31,9 +31,8 @@ export function workerRetries(
 
 export function workerTimeoutSeconds(
   def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
-  defaults: { ai_timeout_seconds: number },
 ): number {
-  return automatedWorker(def)?.spec.timeout_seconds ?? defaults.ai_timeout_seconds;
+  return automatedWorker(def)?.spec.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS;
 }
 
 /**
@@ -50,11 +49,10 @@ export function renderEnvironmentValues(
 }
 
 /**
- * Expand `{{name}}` references using string initial inputs copied from the
- * value. Unknown names are left untouched so the missing reference stays
- * visible in the prompt.
+ * Expand `{{name}}` references using a node's string parameter values. Unknown
+ * names are left untouched so the missing reference stays visible.
  */
-export function renderInitialInputValues(
+export function renderParameterValues(
   value: string,
   variables: Record<string, string>,
 ): string {

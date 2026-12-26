@@ -11,7 +11,7 @@ import ReactFlow, {
   type Node,
   type NodeProps,
 } from 'reactflow';
-import { formatNodeStatus, type NodeState, type ProjectInitialInput } from '@brook/contracts';
+import { formatNodeStatus, type NodeState } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useEvents, useProject } from '../hooks';
 import {
@@ -26,7 +26,6 @@ import {
   relativeTime,
 } from '../components';
 import type { ProjectResponse } from '../types';
-import { ProjectInitialInputs } from '../ProjectInitialInputs';
 
 interface FlowNodeData {
   title: string;
@@ -115,8 +114,6 @@ function eventLabel(
       return `Agent question answered${node}`;
     case 'node.ai.question_closed':
       return `Agent question closed${node}`;
-    case 'node.outputs_committed':
-      return `Outputs committed${node}`;
     case 'node.passed':
       return `Node passed${node}`;
     case 'node.failed':
@@ -253,31 +250,6 @@ export function ProjectPage() {
     !meta.started_at && !corrupt && Object.values(nodes).every((n) => n.status === 'not_run');
 
   const sortedEvents = [...(events.data ?? [])].sort((a, b) => b.seq - a.seq).slice(0, 20);
-  const initialInputs: ProjectInitialInput[] = (() => {
-    if (meta.initial_inputs.length > 0) return meta.initial_inputs;
-    // Older projects predate the descriptor list; reconstruct what we can from
-    // their creation event and string-input metadata.
-    const created = (events.data ?? []).find((event) => event.type === 'project.created');
-    const rawPaths = created?.data?.initialInputs;
-    const paths = Array.isArray(rawPaths)
-      ? rawPaths.filter((path): path is string => typeof path === 'string')
-      : [];
-    const stringByPath = new Map(
-      (meta.string_inputs ?? []).map((input) => [input.path, input]),
-    );
-    const out: ProjectInitialInput[] = paths.map((path) => {
-      const stringInput = stringByPath.get(path);
-      return stringInput
-        ? { type: 'string', path, name: stringInput.name }
-        : { type: 'file', path };
-    });
-    for (const stringInput of meta.string_inputs ?? []) {
-      if (!out.some((input) => input.path === stringInput.path)) {
-        out.push({ type: 'string', path: stringInput.path, name: stringInput.name });
-      }
-    }
-    return out;
-  })();
 
   return (
     <div>
@@ -353,7 +325,6 @@ export function ProjectPage() {
 
       <div className="project-grid">
         <div>
-          <ProjectInitialInputs projectId={projectId} inputs={initialInputs} />
           <div className="card graph-card">
             <div className="card-head">
               <h2>Workflow</h2>

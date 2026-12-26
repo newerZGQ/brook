@@ -260,8 +260,8 @@ Revision 语义（沿用现有 Service）：
 |---|---|
 | `brook-core` | 核心约束、先读后写、完整对象、validate→update、revision 规则、禁止直接写文件/凭据/progress、处理 409 |
 | `brook-author-skill` | Skill 字段、纯指令限制、引用删除保护、已有项目快照 |
-| `brook-author-node` | 单自动化模式、I/O 路径、rework_carry、AI runtime/skill/ask_user_level、校验 |
-| `brook-author-workflow` | 引用 node id、DAG、initial inputs、defaults、validate、已有项目不受影响 |
+| `brook-author-node` | 单自动化模式、inputs 与描述、string_params 文件与描述、AI runtime/skill/ask_user_level、校验 |
+| `brook-author-workflow` | 引用 node id、DAG、节点 I/O 由节点声明、validate、已有项目不受影响 |
 | `brook-author-blueprint` | segment 引用 workflow id、handoff/rework、validate |
 | `brook-operate-project` | 查快照、正确的 revision 选择、impact flow、状态动作、评论、文件、快照不可变 |
 

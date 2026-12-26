@@ -120,6 +120,12 @@ async function ensureTestNode(
   app: FastifyInstance,
   node: Record<string, any>,
 ): Promise<void> {
+  const ai = node.ai
+    ? {
+        ...node.ai,
+        skills: node.ai.skills ?? [],
+      }
+    : undefined;
   const nd: Record<string, unknown> = {
     schema: 'node/v1',
     id: node.id,
@@ -128,8 +134,8 @@ async function ensureTestNode(
     ...(node.description ? { description: node.description } : {}),
     pass_method: node.pass_method,
     inputs: node.inputs ?? [],
-    outputs: node.outputs ?? [],
-    ...(node.ai ? { ai: { ...node.ai, skills: node.ai.skills ?? [] } } : {}),
+    ...(node.string_params ? { string_params: node.string_params } : {}),
+    ...(ai ? { ai } : {}),
     ...(node.script ? { script: node.script } : {}),
     ...(node.push ? { push: node.push } : {}),
     ...(node.pull ? { pull: node.pull } : {}),
@@ -382,7 +388,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(types).toContain('project.created');
     expect(types).toContain('project.started');
     expect(types).toContain('node.ai.attempt_started');
-    expect(types).toContain('node.outputs_committed');
     expect(types).toContain('review.changes_requested');
     expect(types).toContain('change_request.created');
     expect(types).toContain('change_request.resolved');
@@ -461,15 +466,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: 'timeout-smoke',
       name: 'Timeout Smoke',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
-      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
       nodes: [
         {
           id: 'smoke',
           title: 'Smoke',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/smoke.md', required: true }],
           ai: {
             agent: 'product-writer',
             prompt: 'Write artifacts/smoke.md.',
@@ -561,7 +563,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(snapshot.nodes['technical-design'].status).toBe('not_run');
   });
 
-  it('locks artifact edits while AI is drafting and accepts direct input uploads', async () => {
+  it('allows workspace edits while AI is drafting and accepts direct input uploads', async () => {
     const { app, service } = await setup((config) => {
       const profile = config.agentProfiles['product-writer'];
       if (profile) profile.options.fakeDelayMs = 400;
@@ -581,12 +583,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const drafting = await waitFor(service, projectId, (s) => s.nodes['prd-draft']?.phase === 'ai_drafting');
     expect(drafting.nodes['prd-draft'].status).toBe('running');
 
-    const locked = await app.inject({
+    const manual = await app.inject({
       method: 'PUT',
       url: `/api/projects/${projectId}/files/content`,
       payload: { path: 'artifacts/prd.md', content: 'manual edit during drafting' },
     });
-    expect(locked.statusCode).toBe(409);
+    expect(manual.statusCode).toBe(200);
     // Inputs remain editable while AI runs; the current attempt uses its snapshot.
     const input = await app.inject({
       method: 'PUT',
@@ -655,8 +657,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           revision: 1,
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/analysis.md', required: true }],
-          ai: { agent: 'engineering', prompt: 'Write the analysis.' },
+          ai: { agent: 'engineering', prompt: 'Write the analysis to artifacts/analysis.md.' },
         },
       },
     });
@@ -667,7 +668,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const summary = nodes.json().nodes.find((node: { id: string }) => node.id === 'analysis-draft');
     expect(summary.defaultAgent).toBe('engineering');
     expect(summary.inputs).toEqual([]);
-    expect(summary.outputs).toEqual([{ path: 'artifacts/analysis.md', required: true }]);
 
     const updated = await app.inject({
       method: 'PUT',
@@ -700,7 +700,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           name: 'Bad',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [],
         },
       },
     });
@@ -711,15 +710,16 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           id: 'node-assembled',
           name: 'Node Assembled',
           revision: 1,
-          initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
           nodes: [
             {
               id: 'analysis-draft',
               title: 'Analysis Draft',
               pass_method: 'ai_ready',
               inputs: [],
-              outputs: [{ path: 'artifacts/analysis.md', required: true }],
-              ai: { agent: 'product-writer', prompt: 'Write the analysis.' },
+              ai: {
+                agent: 'product-writer',
+                prompt: 'Write the analysis to artifacts/analysis.md.',
+              },
               node_ref: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
             },
             {
@@ -727,7 +727,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
               title: 'Review',
               pass_method: 'review',
               inputs: [{ path: 'artifacts/analysis.md', required: true }],
-              outputs: [],
               node_ref: { id: 'review', name: 'Review', revision: 1 },
             },
           ],
@@ -758,8 +757,11 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           name: 'Invalid Node',
           revision: 1,
           pass_method: 'ai_ready',
-          inputs: [{ path: 'inputs/a.md', required: true, rework_carry: true }],
-          outputs: [],
+          inputs: [{ path: 'inputs/a.md', required: true }],
+          string_params: {
+            path: 'records/params.json',
+            entries: [{ name: 'x', value: 'y', description: 'd' }],
+          },
         },
       },
     });
@@ -768,8 +770,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       .json()
       .errors.map((e: { code: string }) => e.code);
     expect(codes).toContain('ai_ready_without_ai');
-    expect(codes).toContain('rework_carry_on_input');
-    expect(codes).not.toContain('no_initial_inputs');
+    expect(codes).toContain('invalid_string_params_path');
 
     const original = await app.inject({ method: 'GET', url: '/api/workflows/requirements-development' });
     const workflow = original.json().workflow;
@@ -791,136 +792,84 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(stale.statusCode).toBe(409);
   });
 
-  it('allows zero or more initial inputs and copies them into new projects', async () => {
-    const { app } = await setup();
+  it('does not copy workflow-level initial inputs into new projects', async () => {
+    const { app, service } = await setup();
     await ensureTestNode(app, {
       id: 'stage',
       title: 'Stage',
       pass_method: 'owner_submit',
-      inputs: [],
-      outputs: [],
+      inputs: [{ path: 'inputs/notes.md', required: true }],
     });
-    const missing = await app.inject({
-      method: 'POST',
-      url: '/api/workflows/validate',
-      payload: {
-        schema: 'workflow-definition/v2',
-        id: 'missing-initial-inputs',
-        name: 'Missing Initial Inputs',
-        revision: 1,
-        nodes: ['stage'],
-        edges: [],
-        rework: {},
-      },
-    });
-    expect(missing.json().valid).toBe(true);
-
-    const badPaths = await app.inject({
-      method: 'POST',
-      url: '/api/workflows/validate',
-      payload: {
-        schema: 'workflow-definition/v2',
-        id: 'bad-initial-inputs',
-        name: 'Bad Initial Inputs',
-        revision: 1,
-        initial_inputs: [
-          { path: '../notes.md', content: 'escapes the workspace' },
-          { path: 'inputs/notes.md', content: '# Notes' },
-          { path: 'inputs/notes.md', content: '# Notes again' },
-          { path: 'inputs/empty.md', content: '' },
-        ],
-        nodes: ['stage'],
-        edges: [],
-        rework: {},
-      },
-    });
-    expect(badPaths.json().valid).toBe(false);
-    const badCodes = badPaths.json().errors.map((e: { code: string }) => e.code);
-    expect(badCodes).toContain('invalid_initial_input_path');
-    expect(badCodes).toContain('duplicate_initial_input');
-    expect(badCodes).toContain('initial_input_empty');
-
-    const binary = Buffer.from([0, 1, 2, 255]).toString('base64');
     const workflow = {
-      schema: 'workflow-definition/v1',
-      id: 'initial-inputs',
-      name: 'Initial Inputs',
+      schema: 'workflow-definition/v2',
+      id: 'legacy-initial-inputs',
+      name: 'Legacy Initial Inputs',
       revision: 1,
-      initial_inputs: [
-        {
-          path: 'inputs/notes.md',
-          description: 'Starting notes',
-          content: '# Notes\nStart here.',
-        },
-        {
-          path: 'inputs/context/data.bin',
-          content: binary,
-          encoding: 'base64',
-        },
-      ],
-      nodes: [
-        {
-          id: 'stage',
-          title: 'Stage',
-          pass_method: 'owner_submit',
-          inputs: [{ path: 'inputs/notes.md', required: true }],
-          outputs: [],
-        },
-      ],
+      initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes' }],
+      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 1 },
+      nodes: ['stage'],
       edges: [],
       rework: {},
     };
-    const createdWorkflow = await createWorkflowFromLegacy(app, workflow);
+    const createdWorkflow = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: { workflow },
+    });
     expect(createdWorkflow.statusCode).toBe(200);
+    const createdWorkflowBody = createdWorkflow.json();
+    expect('initial_inputs' in createdWorkflowBody).toBe(false);
+    expect('defaults' in createdWorkflowBody).toBe(false);
+
     const createdProject = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'Initial Inputs Project', workflowId: 'initial-inputs' },
+      payload: { name: 'Legacy Initial Inputs Project', workflowId: 'legacy-initial-inputs' },
     });
     expect(createdProject.statusCode).toBe(200);
-    const projectId = createdProject.json().project.id as string;
+    const project = createdProject.json() as ProjectSnapshot;
+    const files = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${project.project.id}/files?path=`,
+    });
+    expect(files.json().entries.map((entry: { name: string }) => entry.name)).not.toContain(
+      'inputs',
+    );
 
-    const notes = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=inputs/notes.md`,
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${project.project.id}/start`,
+      headers: header(project.project.revision),
+      payload: {},
     });
-    expect(notes.statusCode).toBe(200);
-    expect(notes.json().content).toBe('# Notes\nStart here.');
-    const binaryFile = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=inputs/context/data.bin`,
-    });
-    expect(binaryFile.statusCode).toBe(200);
-    expect(binaryFile.json().binary).toBe(true);
-    expect(binaryFile.json().bytes).toBe(4);
-
-    const events = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/events?after=0&limit=10`,
-    });
-    expect(events.json().events[0].data.initialInputs).toEqual([
-      'inputs/notes.md',
-      'inputs/context/data.bin',
-    ]);
+    expect(startRes.statusCode).toBe(200);
+    await waitFor(
+      service,
+      project.project.id,
+      (s) =>
+        s.nodes.stage?.status === 'running' &&
+        s.nodes.stage.phase === 'waiting_for_human' &&
+        s.nodes.stage.waiting_reason === 'missing_inputs',
+    );
   });
 
-  it('allows arbitrary workspace paths for inputs and outputs', async () => {
+  it('allows arbitrary workspace paths for inputs', async () => {
     const { app, service } = await setup();
     const workflow = {
       schema: 'workflow-definition/v1',
       id: 'arbitrary-paths',
       name: 'Arbitrary Paths',
       revision: 1,
-      initial_inputs: [{ path: 'teams/alpha/notes.md', content: '# Notes\nStart here.' }],
-      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {
           id: 'draft',
           title: 'Draft',
           pass_method: 'ai_ready',
           inputs: [{ path: 'teams/alpha/notes.md', required: true }],
-          outputs: [{ path: 'teams/beta/report.md', required: true }],
-          ai: { agent: 'product-writer', prompt: 'Draft the report.' },
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Draft the report and write teams/beta/report.md.',
+          },
         },
       ],
       edges: [],
@@ -928,42 +877,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     };
 
     await ensureTestNode(app, workflow.nodes[0]);
-    const reserved = await app.inject({
-      method: 'POST',
-      url: '/api/workflows/validate',
-      payload: {
-        schema: 'workflow-definition/v2',
-        id: 'reserved-paths',
-        name: 'Reserved Paths',
-        revision: 1,
-        nodes: ['draft'],
-        edges: [],
-        rework: {},
-        initial_inputs: [{ path: 'records/notes.md', content: '# Notes' }],
-      },
-    });
-    expect(reserved.json().valid).toBe(false);
-    expect(reserved.json().errors.map((e: { code: string }) => e.code)).toContain(
-      'invalid_initial_input_path',
-    );
-    const reservedOutput = await app.inject({
-      method: 'POST',
-      url: '/api/nodes/validate',
-      payload: {
-        node: {
-          ...workflow.nodes[0],
-          schema: 'node/v1',
-          id: 'reserved-output-node',
-          name: 'Reserved Output Node',
-          revision: 1,
-          outputs: [{ path: 'records/report.md', required: true }],
-        },
-      },
-    });
-    expect(reservedOutput.json().valid).toBe(false);
-    expect(
-      reservedOutput.json().errors.map((e: { code: string }) => e.code),
-    ).toContain('invalid_output_path');
 
     const workflowRes = await createWorkflowFromLegacy(app, workflow);
     expect(workflowRes.statusCode).toBe(200);
@@ -977,12 +890,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const snapshot = created.json() as ProjectSnapshot;
     const projectId = snapshot.project.id;
 
-    const initial = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=teams/alpha/notes.md`,
-    });
-    expect(initial.statusCode).toBe(200);
-    expect(initial.json().content).toBe('# Notes\nStart here.');
+    await createFile(app, projectId, 'teams/alpha/notes.md', '# Notes\nStart here.');
 
     const root = await app.inject({
       method: 'GET',
@@ -1015,125 +923,87 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(report.json().content).toContain('Draft generated by the fake agent');
   });
 
-  it('supports string initial inputs and interpolates them into AI prompts', async () => {
+  it('writes node string parameters to one JSON file and interpolates them into prompts', async () => {
     const { app, service } = await setup();
-    await ensureTestNode(app, {
-      id: 'stage',
-      title: 'Stage',
-      pass_method: 'owner_submit',
+    const string_params = {
+      path: 'inputs/params.json',
+      entries: [
+        { name: 'tone', value: 'concise', description: 'Tone of voice for the document' },
+        { name: 'audience', value: 'developers', description: 'Primary reader' },
+      ],
+    };
+    const node = {
+      id: 'params-draft',
+      title: 'Params Draft',
+      pass_method: 'ai_ready' as const,
       inputs: [],
-      outputs: [],
-    });
-    const bad = await app.inject({
-      method: 'POST',
-      url: '/api/workflows/validate',
-      payload: {
-        schema: 'workflow-definition/v2',
-        id: 'bad-string-inputs',
-        name: 'Bad String Inputs',
-        revision: 1,
-        initial_inputs: [
-          { type: 'string', path: 'inputs/missing-name.json', value: 'missing name' },
-          { type: 'string', path: 'inputs/tone.json', name: 'tone', value: 'formal' },
-          { type: 'string', path: 'inputs/tone-2.json', name: 'tone', value: 'casual' },
-          { type: 'string', path: 'inputs/empty.json', name: 'empty', value: '' },
-          { type: 'string', path: 'inputs/has-space.json', name: 'has space', value: 'value' },
-        ],
-        nodes: ['stage'],
-        edges: [],
-        rework: {},
+      string_params,
+      ai: {
+        agent: 'fake',
+        prompt:
+          'tone={{tone}}; audience={{audience}}; missing={{missing}}. Write artifacts/params.md.',
       },
-    });
-    expect(bad.json().valid).toBe(false);
-    const badCodes = bad.json().errors.map((e: { code: string }) => e.code);
-    expect(badCodes).toContain('invalid_initial_input_name');
-    expect(badCodes).toContain('duplicate_initial_input');
-    expect(badCodes).toContain('initial_input_empty');
-
-    const workflow = {
+    };
+    await ensureTestNode(app, node);
+    const workflow = await createWorkflowFromLegacy(app, {
       schema: 'workflow-definition/v1',
-      id: 'string-input-smoke',
-      name: 'String Input Smoke',
+      id: 'params-workflow',
+      name: 'Params Workflow',
       revision: 1,
-      initial_inputs: [
-        { type: 'file', path: 'inputs/source.md', content: '# Source\nInitial input.' },
-        {
-          type: 'string',
-          path: 'inputs/tone.json',
-          name: 'tone',
-          description: 'Tone for the document',
-          value: 'concise',
-        },
-      ],
-      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
-      nodes: [
-        {
-          id: 'draft',
-          title: 'String Draft',
-          pass_method: 'ai_ready',
-          inputs: [{ path: 'inputs/source.md', required: true }],
-          outputs: [{ path: 'artifacts/string-input.md', required: true }],
-          ai: {
-            agent: 'fake',
-            prompt: 'tone={{tone}}; missing={{missing}}',
-            retries: 0,
-            timeout_seconds: 20,
-          },
-        },
-      ],
+      nodes: [node],
       edges: [],
       rework: {},
-    };
-    const workflowRes = await createWorkflowFromLegacy(app, workflow);
-    expect(workflowRes.statusCode).toBe(200);
+    });
+    expect(workflow.statusCode).toBe(200);
+    const nodeResponse = await app.inject({ method: 'GET', url: '/api/nodes/params-draft' });
+    expect(nodeResponse.statusCode).toBe(200);
+    expect(nodeResponse.json().string_params.entries[0].description).toBe(
+      'Tone of voice for the document',
+    );
+
     const created = await app.inject({
       method: 'POST',
       url: '/api/projects',
-      payload: { name: 'String Input Test', workflowId: 'string-input-smoke' },
+      payload: { name: 'Params Project', workflowId: 'params-workflow' },
     });
     expect(created.statusCode).toBe(200);
     const snapshot = created.json() as ProjectSnapshot;
-    expect(snapshot.project.string_inputs).toEqual([
-      { name: 'tone', path: 'inputs/tone.json' },
-    ]);
-    expect(snapshot.project.initial_inputs).toEqual([
-      { type: 'file', path: 'inputs/source.md' },
-      {
-        type: 'string',
-        path: 'inputs/tone.json',
-        name: 'tone',
-        description: 'Tone for the document',
-      },
-    ]);
-    const stringInputFile = await app.inject({
+    const projectId = snapshot.project.id;
+    const parameterFile = await app.inject({
       method: 'GET',
-      url: `/api/projects/${snapshot.project.id}/files/content?path=inputs/tone.json`,
+      url: `/api/projects/${projectId}/files/content?path=inputs/params.json`,
     });
-    expect(stringInputFile.statusCode).toBe(200);
-    expect(JSON.parse(stringInputFile.json().content as string)).toEqual({ tone: 'concise' });
-    // Prompt values are read from the workspace JSON file, not project metadata.
-    const updatedStringInput = await app.inject({
+    expect(parameterFile.statusCode).toBe(200);
+    expect(JSON.parse(parameterFile.json().content as string)).toEqual({
+      tone: 'concise',
+      audience: 'developers',
+    });
+
+    const edited = await app.inject({
       method: 'PUT',
-      url: `/api/projects/${snapshot.project.id}/files/content`,
-      payload: { path: 'inputs/tone.json', content: '{"tone":"formal"}\n' },
+      url: `/api/projects/${projectId}/files/content`,
+      payload: {
+        path: 'inputs/params.json',
+        content: '{"tone":"formal","audience":"executives"}\n',
+      },
     });
-    expect(updatedStringInput.statusCode).toBe(200);
-    const startRes = await app.inject({
+    expect(edited.statusCode).toBe(200);
+    const start = await app.inject({
       method: 'POST',
-      url: `/api/projects/${snapshot.project.id}/start`,
+      url: `/api/projects/${projectId}/start`,
       headers: header(snapshot.project.revision),
       payload: {},
     });
-    expect(startRes.statusCode).toBe(200);
-    await waitFor(service, snapshot.project.id, (s) => s.nodes.draft?.status === 'passed');
-
-    const content = await app.inject({
+    expect(start.statusCode).toBe(200);
+    await waitFor(service, projectId, (s) => s.nodes['params-draft']?.status === 'passed');
+    const output = await app.inject({
       method: 'GET',
-      url: `/api/projects/${snapshot.project.id}/files/content?path=artifacts/string-input.md`,
+      url: `/api/projects/${projectId}/files/content?path=artifacts/params.md`,
     });
-    expect(content.statusCode).toBe(200);
-    const text = content.json().content as string;
+    expect(output.statusCode).toBe(200);
+    const text = output.json().content as string;
     expect(text).toContain('tone=formal');
+    expect(text).toContain('audience=executives');
     expect(text).toContain('missing={{missing}}');
   });
 
@@ -1144,9 +1014,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: 'delete-workflow',
       name: 'Delete Workflow',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes\nInitial input.' }],
       nodes: [
-        { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [], outputs: [] },
+        { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [] },
       ],
       edges: [],
       rework: {},
@@ -1180,7 +1049,6 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       revision: 1,
       pass_method: 'owner_submit',
       inputs: [],
-      outputs: [],
     };
     const createdCard = await app.inject({
       method: 'POST',
@@ -1231,18 +1099,15 @@ describe('agent owner questions', () => {
       id,
       name: 'Question Smoke',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
-      defaults: { max_rounds: 2, ai_retries: retries, ai_timeout_seconds: timeoutSeconds },
       nodes: [
         {
           id: 'draft',
           title: 'Draft',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/draft.md', required: true }],
           ai: {
             agent: 'product-writer',
-            prompt: 'Draft the output.',
+            prompt: 'Draft the output and write artifacts/draft.md.',
             retries,
             timeout_seconds: timeoutSeconds,
             ...(askUserLevel ? { ask_user_level: askUserLevel } : {}),
@@ -1306,7 +1171,6 @@ describe('agent owner questions', () => {
         activeAttemptId: string | null;
       };
       availableActions: string[];
-      outputsLocked: boolean;
     };
   }
 
@@ -1355,13 +1219,12 @@ describe('agent owner questions', () => {
     expect(detail.ai.questionsUsedThisRound).toBe(1);
     expect(detail.ai.activeAttemptId).toBeTruthy();
     expect(detail.availableActions).toContain('stop-agent');
-    expect(detail.outputsLocked).toBe(true);
-    const lockedWrite = await app.inject({
+    const manualWrite = await app.inject({
       method: 'PUT',
       url: `/api/projects/${projectId}/files/content`,
       payload: { path: 'artifacts/draft.md', content: 'manual edit while waiting' },
     });
-    expect(lockedWrite.statusCode).toBe(409);
+    expect(manualWrite.statusCode).toBe(200);
 
     const answerRes = await answerDraft(app, projectId, record!.id, answer);
     expect(answerRes.statusCode).toBe(200);
@@ -1550,7 +1413,6 @@ describe('agent owner questions', () => {
           revision: 1,
           pass_method: node.pass_method,
           inputs: node.inputs,
-          outputs: node.outputs,
           ai: { ...node.ai, skills: [] },
         });
       }
@@ -1636,32 +1498,28 @@ describe('agent owner questions', () => {
 });
 
 describe('generic rework', () => {
-  it('carries marked output documents upstream and lets any node rework any ancestor', async () => {
+  it('lets any node rework any ancestor with a change request', async () => {
     const { app, service } = await setup();
     const workflow = {
       schema: 'workflow-definition/v1',
       id: 'rework-demo',
       name: 'Rework Demo',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes\nInitial input.' }],
-      defaults: { max_rounds: 5, ai_retries: 0, ai_timeout_seconds: 30 },
       nodes: [
         {
           id: 'intake',
           title: 'Intake',
           pass_method: 'owner_submit',
           inputs: [{ path: 'inputs/notes.md', required: true }],
-          outputs: [{ path: 'artifacts/requirements.md', required: true }],
         },
         {
           id: 'server',
           title: 'Server Design',
           pass_method: 'ai_ready',
           inputs: [{ path: 'artifacts/requirements.md', required: true }],
-          outputs: [{ path: 'artifacts/design.md', required: true }],
           ai: {
             agent: 'engineering',
-            prompt: 'Draft the technical design from the requirements.',
+            prompt: 'Draft the technical design from the requirements and write artifacts/design.md.',
             retries: 0,
             timeout_seconds: 30,
           },
@@ -1671,12 +1529,9 @@ describe('generic rework', () => {
           title: 'Client Review',
           pass_method: 'review',
           inputs: [{ path: 'artifacts/design.md', required: true }],
-          outputs: [
-            { path: 'artifacts/review-report.md', required: true, rework_carry: true },
-          ],
           ai: {
             agent: 'product-writer',
-            prompt: 'Write a review report. Flag the missing retry policy.',
+            prompt: 'Write a review report to artifacts/review-report.md. Flag the missing retry policy.',
             retries: 0,
             timeout_seconds: 30,
           },
@@ -1741,18 +1596,12 @@ describe('generic rework', () => {
       url: `/api/projects/${projectId}/files/content?path=artifacts/design.md`,
     });
     expect(designContent.statusCode).toBe(200);
-    expect(designContent.json().content).toContain('Rework documents');
-    expect(designContent.json().content).toContain('artifacts/review-report.md');
-    expect(designContent.json().content).toContain('Flag the missing retry policy.');
     expect(designContent.json().content).toContain('Please add the retry policy.');
 
     const reviewRequest = afterReviewChanges.changeRequests.find(
       (cr) => cr.sourceNode === 'client' && cr.targetNode === 'server',
     );
     expect(reviewRequest?.trigger).toBe('review_changes');
-    expect(reviewRequest?.documents).toHaveLength(1);
-    expect(reviewRequest?.documents[0]?.path).toBe('artifacts/review-report.md');
-    expect(reviewRequest?.documents[0]?.content).toContain('Flag the missing retry policy.');
     expect(reviewRequest?.status).toBe('open');
 
     client = await getNode(app, projectId, 'client');
@@ -1779,7 +1628,6 @@ describe('generic rework', () => {
     expect(impactRes.statusCode).toBe(200);
     const impact = impactRes.json() as ReworkImpact;
     expect(impact.candidates.map((candidate) => candidate.targetNodeId)).toContain('intake');
-    expect(impact.documents).toEqual([]);
     const intakeCandidate = impact.candidates.find(
       (candidate) => candidate.targetNodeId === 'intake',
     );
@@ -1828,19 +1676,16 @@ describe('direct node agent configuration', () => {
       id: 'direct-agent-smoke',
       name: 'Direct Agent Smoke',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
-      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 30 },
       nodes: [
         {
           id: 'draft',
           title: 'Draft',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/draft.md', required: true }],
           ai: {
             agent: 'fake',
             model: 'fake-direct-model',
-            prompt: 'Draft the output.',
+            prompt: 'Draft the output and write artifacts/draft.md.',
             retries: 0,
             timeout_seconds: 30,
           },
@@ -2128,15 +1973,12 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'script-worker-smoke',
       name: 'Script Worker Smoke',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
-      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {
           id: 'stage',
           title: 'Script Stage',
           pass_method: 'ai_ready',
           inputs: [{ path: 'inputs/source.md', required: true }],
-          outputs: [{ path: 'artifacts/scripted.md', required: true }],
           script: {
             language: 'typescript',
             source: scriptSource,
@@ -2190,15 +2032,12 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'script-directory-input-smoke',
       name: 'Script Directory Input Smoke',
       revision: 1,
-      initial_inputs: [],
-      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {
           id: 'stage',
           title: 'Script Stage',
           pass_method: 'ai_ready',
           inputs: [{ path: 'repo/', required: true }],
-          outputs: [{ path: 'artifacts/read.md', required: true }],
           script: {
             language: 'typescript',
             source: [
@@ -2261,18 +2100,16 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'prompt-env-smoke',
       name: 'Prompt Env Smoke',
       revision: 1,
-      initial_inputs: [{ path: 'inputs/source.md', content: '# Source\nInitial input.' }],
-      defaults: { max_rounds: 1, ai_retries: 0, ai_timeout_seconds: 20 },
       nodes: [
         {
           id: 'draft',
           title: 'Prompt Draft',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/prompt.md', required: true }],
           ai: {
             agent: 'fake',
-            prompt: 'token=${PROMPT_TOKEN}; label=${PROMPT_LABEL}; missing=${MISSING_VALUE}',
+            prompt:
+              'token=${PROMPT_TOKEN}; label=${PROMPT_LABEL}; missing=${MISSING_VALUE}. Write artifacts/prompt.md.',
             retries: 0,
             timeout_seconds: 20,
           },
@@ -2501,10 +2338,9 @@ describe('skills and shared references', () => {
           revision: 1,
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'artifacts/draft.md', required: true }],
           ai: {
             agent: 'fake',
-            prompt: 'Write the draft.',
+            prompt: 'Write the draft to artifacts/draft.md.',
             skills: [skill.id],
           },
         },
@@ -2682,30 +2518,17 @@ describe('project blueprints', () => {
       id,
       name: id,
       revision: 1,
-      initial_inputs: [
-        {
-          type: 'file' as const,
-          path: 'inputs/shared.md',
-          content: '# Shared\n',
-          encoding: 'utf8' as const,
-        },
-      ],
-      defaults: { max_rounds: 3, ai_retries: 2, ai_timeout_seconds: 1800 },
       nodes: [
         {
           id: node.id,
           title: node.title,
           pass_method: id === 'blueprint-a' ? ('ai_ready' as const) : ('owner_submit' as const),
           inputs: [],
-          outputs:
-            id === 'blueprint-a'
-              ? [{ path: fresh ? `artifacts/${id}-new.md` : 'artifacts/a.md', required: true }]
-              : [],
           ...(id === 'blueprint-a'
             ? {
                 ai: {
                   agent: 'fake',
-                  prompt: 'Write the draft.',
+                  prompt: 'Write the draft to artifacts/a.md.',
                   ask_user_level: 'off' as const,
                 },
               }
@@ -2857,61 +2680,16 @@ describe('project blueprints', () => {
     expect(removeSource.statusCode).toBe(422);
   });
 
-  it('refuses conflicting initial inputs while compiling a blueprint', async () => {
-    const { app } = await setup();
-    const a = workflow('blueprint-a', { id: 'draft', title: 'Draft' });
-    const b = {
-      ...workflow('blueprint-b', { id: 'finish', title: 'Finish' }),
-      initial_inputs: [
-        { type: 'file' as const, path: 'inputs/shared.md', content: '# Different\n', encoding: 'utf8' as const },
-      ],
-    };
-    for (const definition of [a, b]) {
-      const res = await createWorkflowFromLegacy(app, definition);
-      expect(res.statusCode).toBe(200);
-    }
-    const blueprint = {
-      schema: 'blueprint/v2',
-      id: 'conflict',
-      name: 'Conflict',
-      revision: 1,
-      segments: [
-        { key: 'a', workflow_id: 'blueprint-a' },
-        { key: 'b', workflow_id: 'blueprint-b' },
-      ],
-      handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
-      rework: [],
-    };
-    const validation = await app.inject({
-      method: 'POST',
-      url: '/api/blueprints/validate',
-      payload: { blueprint },
-    });
-    expect(validation.json().valid).toBe(false);
-    expect(validation.json().errors.map((issue: { code: string }) => issue.code)).toContain(
-      'initial_input_conflict',
-    );
-    const createdBlueprint = await app.inject({
-      method: 'POST',
-      url: '/api/blueprints',
-      payload: { blueprint },
-    });
-    expect(createdBlueprint.statusCode).toBe(422);
-    expect(
-      createdBlueprint.json().error.details.errors.map((issue: { code: string }) => issue.code),
-    ).toContain('initial_input_conflict');
-  });
 });
 
 describe('execution workers', () => {
-  it('waits for a named worker, dispatches the attempt, and keeps remote outputs on the worker', async () => {
+  it('waits for a named worker, dispatches the attempt, and keeps remote workspace writes on the worker', async () => {
     const { app, service } = await setup();
     const workflowRes = await createWorkflowFromLegacy(app, {
           schema: 'workflow-definition/v1',
           id: 'remote-worker-test',
           name: 'Remote Worker Test',
           revision: 1,
-          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
           nodes: [
             {
               id: 'draft',
@@ -2919,10 +2697,9 @@ describe('execution workers', () => {
               pass_method: 'ai_ready',
               worker: 'worker-a',
               inputs: [],
-              outputs: [{ path: 'artifacts/remote.md', required: true }],
               ai: {
                 agent: 'fake',
-                prompt: 'Draft remotely.',
+                prompt: 'Draft remotely to artifacts/remote.md.',
                 ask_user_level: 'off',
               },
             },
@@ -3027,39 +2804,10 @@ describe('execution workers', () => {
         attemptId: job!.attemptId,
         token: job!.token,
         result: { status: 'succeeded', summary: 'remote draft' },
-        files: [
-          {
-            path: 'artifacts/remote.md',
-            data: Buffer.from('# Created on worker-a\n').toString('base64'),
-          },
-          {
-            path: 'artifacts/extra/worker-note.txt',
-            data: Buffer.from('selected extra file\n').toString('base64'),
-          },
-          {
-            path: 'artifacts/unselected.txt',
-            data: Buffer.from('must not be committed\n').toString('base64'),
-          },
-        ],
       },
     });
     expect(complete.statusCode).toBe(200);
     await waitFor(service, projectId, (state) => state.nodes.draft?.status === 'passed');
-    const content = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,
-    });
-    expect(content.statusCode).toBe(404);
-    const selectedExtra = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=artifacts/extra/worker-note.txt`,
-    });
-    expect(selectedExtra.statusCode).toBe(404);
-    const unselectedExtra = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=artifacts/unselected.txt`,
-    });
-    expect(unselectedExtra.statusCode).toBe(404);
     const workerList = await app.inject({ method: 'GET', url: '/api/workers' });
     expect(workerList.json().workers).toEqual(
       expect.arrayContaining([
@@ -3092,7 +2840,6 @@ describe('execution workers', () => {
           id: 'shared-worker-name-test',
           name: 'Shared Worker Name Test',
           revision: 1,
-          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
           nodes: [
             {
               id: 'draft',
@@ -3100,8 +2847,11 @@ describe('execution workers', () => {
               pass_method: 'ai_ready',
               worker: 'android',
               inputs: [],
-              outputs: [{ path: 'artifacts/android.md', required: true }],
-              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
+              ai: {
+                agent: 'fake',
+                prompt: 'Draft to artifacts/android.md.',
+                ask_user_level: 'off',
+              },
             },
           ],
           edges: [],
@@ -3237,7 +2987,6 @@ describe('execution workers', () => {
           id: 'worker-cancel-test',
           name: 'Worker Cancel Test',
           revision: 1,
-          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
           nodes: [
             {
               id: 'draft',
@@ -3245,8 +2994,11 @@ describe('execution workers', () => {
               pass_method: 'ai_ready',
               worker: 'no-such-worker',
               inputs: [],
-              outputs: [{ path: 'artifacts/cancel.md', required: true }],
-              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
+              ai: {
+                agent: 'fake',
+                prompt: 'Draft to artifacts/cancel.md.',
+                ask_user_level: 'off',
+              },
             },
           ],
           edges: [],
@@ -3288,97 +3040,6 @@ describe('execution workers', () => {
     expect(cancelled.json().nodes.draft.ai.attempt).toBe(0);
   });
 
-  it('passes remote attempts without returning outputs to the coordinator', async () => {
-    const { app, service } = await setup();
-    const workflowRes = await createWorkflowFromLegacy(app, {
-          schema: 'workflow-definition/v1',
-          id: 'required-return-test',
-          name: 'Required Return Path Test',
-          revision: 1,
-          defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 1 },
-          nodes: [
-            {
-              id: 'draft',
-              title: 'Draft',
-              pass_method: 'ai_ready',
-              worker: 'worker-a',
-              inputs: [],
-              outputs: [{ path: 'artifacts/remote.md', required: true }],
-              ai: { agent: 'fake', prompt: 'Draft.', ask_user_level: 'off' },
-            },
-          ],
-          edges: [],
-          rework: {},
-    });
-    expect(workflowRes.statusCode).toBe(200);
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/projects',
-      payload: { name: 'Required return project', workflowId: 'required-return-test' },
-    });
-    const snapshot = created.json() as ProjectSnapshot;
-    const projectId = snapshot.project.id;
-    await app.inject({
-      method: 'POST',
-      url: `/api/projects/${projectId}/start`,
-      headers: header(snapshot.project.revision),
-      payload: {},
-    });
-    await waitFor(service, projectId, (state) => state.nodes.draft?.phase === 'waiting_for_worker');
-    const register = await app.inject({
-      method: 'POST',
-      url: '/internal/workers/register',
-      payload: {
-        name: 'worker-a',
-        protocolVersion: WORKER_PROTOCOL_VERSION,
-        version: 'test',
-        runtimes: ['fake'],
-        concurrency: 1,
-      },
-    });
-    expect(register.statusCode).toBe(200);
-
-    let job: {
-      attemptId: string;
-      token: string;
-      request: { nodeId: string };
-    } | null = null;
-    for (let index = 0; index < 20 && !job; index += 1) {
-      const poll = await app.inject({
-        method: 'GET',
-        url: '/internal/workers/worker-a/jobs?wait=500',
-      });
-      job = poll.json().job;
-    }
-    expect(job).toBeTruthy();
-    const complete = await app.inject({
-      method: 'POST',
-      url: `/internal/workers/worker-a/jobs/${job!.attemptId}/complete`,
-      payload: {
-        schema: 'worker-completion/v1',
-        attemptId: job!.attemptId,
-        token: job!.token,
-        result: { status: 'succeeded', summary: 'remote draft' },
-        files: [
-          {
-            path: 'artifacts/remote.md',
-            data: Buffer.from('# Required output only\n').toString('base64'),
-          },
-        ],
-      },
-    });
-    expect(complete.statusCode).toBe(200);
-    await waitFor(
-      service,
-      projectId,
-      (state) => state.nodes.draft?.status === 'passed',
-    );
-    const notCommitted = await app.inject({
-      method: 'GET',
-      url: `/api/projects/${projectId}/files/content?path=artifacts/remote.md`,
-    });
-    expect(notCommitted.statusCode).toBe(404);
-  });
 });
 
 describe('application data location', () => {
@@ -3456,7 +3117,6 @@ describe('push and pull transfer nodes', () => {
       id: 'local-transfer-test',
       name: 'Local Transfer Test',
       revision: 1,
-      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
       worker: 'local',
       nodes: [
         {
@@ -3464,7 +3124,6 @@ describe('push and pull transfer nodes', () => {
           title: 'Publish',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'shared/dir/', required: true }],
           push: {
             source: 'source/dir/',
             target: 'shared/dir/',
@@ -3477,7 +3136,6 @@ describe('push and pull transfer nodes', () => {
           title: 'Fetch',
           pass_method: 'ai_ready',
           inputs: [],
-          outputs: [{ path: 'copy/dir/', required: true }],
           pull: {
             source: 'shared/dir/',
             target: 'copy/dir/',
@@ -3547,7 +3205,6 @@ describe('push and pull transfer nodes', () => {
       id: 'remote-push-test',
       name: 'Remote Push Test',
       revision: 1,
-      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
       nodes: [
         {
           id: 'publish',
@@ -3555,7 +3212,6 @@ describe('push and pull transfer nodes', () => {
           pass_method: 'ai_ready',
           worker: 'worker-a',
           inputs: [],
-          outputs: [{ path: 'shared/report.md', required: true }],
           push: {
             source: 'artifacts/report.md',
             target: 'shared/report.md',
@@ -3662,7 +3318,6 @@ describe('push and pull transfer nodes', () => {
       id: 'remote-pull-test',
       name: 'Remote Pull Test',
       revision: 1,
-      defaults: { max_rounds: 2, ai_retries: 0, ai_timeout_seconds: 5 },
       nodes: [
         {
           id: 'fetch',
@@ -3670,7 +3325,6 @@ describe('push and pull transfer nodes', () => {
           pass_method: 'ai_ready',
           worker: 'worker-b',
           inputs: [],
-          outputs: [],
           pull: {
             source: 'shared/report.md',
             target: 'artifacts/pulled.md',

@@ -65,24 +65,8 @@ export interface TaskPackage {
   attempt: number;
   passMethod: string;
   prompt: string;
-  /** String initial inputs from the workflow, keyed by input name. */
-  variables: Record<string, string>;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
-  outputs: Array<{ path: string; required: boolean; description?: string }>;
   openChangeRequests: Array<{ id: string; sourceNode: string; comment: string }>;
-  /** Read-only snapshots of outputs marked rework_carry by the requesting node. */
-  reworkDocuments: Array<{
-    requestId: string;
-    sourceNode: string;
-    sourceRound: number;
-    path: string;
-    description?: string;
-    required: boolean;
-    round: number;
-    sha256: string;
-    bytes: number;
-    content: string;
-  }>;
   openComments: Array<{ id: string; body: string }>;
   /** Node-level question policy; `off` means no interactive human. */
   askUserLevel: AskUserLevel;

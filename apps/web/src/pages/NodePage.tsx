@@ -141,11 +141,6 @@ function IoTable({
                     <Link to={href} className="mono-link">
                       {item.path}
                     </Link>
-                    {item.reworkCarry && (
-                      <span className="pill warn" style={{ marginLeft: 8 }} title="Snapshot is carried to an upstream node on rework">
-                        rework carry
-                      </span>
-                    )}
                   </td>
                   <td>{item.required ? 'Required' : 'Optional'}</td>
                   <td>
@@ -158,6 +153,44 @@ function IoTable({
           </tbody>
         </table>
       )}
+    </div>
+  );
+}
+
+function StringParamsTable({
+  params,
+  projectId,
+}: {
+  params: NonNullable<NodeDetail['definition']['string_params']>;
+  projectId: string;
+}) {
+  const href = `/projects/${projectId}/files?path=${encodeURIComponent(params.path)}`;
+  return (
+    <div className="io-block">
+      <div className="card-head">
+        <h2>String parameters</h2>
+        <span className="muted small">
+          JSON file · <Link to={href}>{params.path}</Link>
+        </span>
+      </div>
+      <table className="io-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {params.entries.map((entry) => (
+            <tr key={entry.name}>
+              <td>
+                <code>{entry.name}</code>
+              </td>
+              <td className="muted small">{entry.description || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -178,7 +211,7 @@ function statusBanner(detail: NodeDetail) {
     return (
       <InfoBanner>
         {workerName} is running this step for round {state.round}
-        {!state.ai.active_attempt_id ? ' (queued)' : ''}. Editing declared outputs is locked while it runs.
+        {!state.ai.active_attempt_id ? ' (queued)' : ''}.
       </InfoBanner>
     );
   }
@@ -236,7 +269,7 @@ function statusBanner(detail: NodeDetail) {
     );
   }
   if (definition.pass_method === 'owner_submit' && state.phase === 'human_work') {
-    return <InfoBanner>Edit the declared outputs in Files, then use Submit when the required outputs are ready.</InfoBanner>;
+    return <InfoBanner>Prepare the workspace files in Files, then use Submit when ready.</InfoBanner>;
   }
   return null;
 }
@@ -431,7 +464,6 @@ export function NodePage() {
 
   const selectedReworkCandidate =
     reworkImpact?.candidates.find((candidate) => candidate.targetNodeId === reworkTargetId) ?? null;
-  const hasReworkDocuments = reworkImpact?.documents.some((doc) => doc.exists) ?? false;
 
   const confirmRework = () => {
     if (!selectedReworkCandidate) return;
@@ -561,7 +593,7 @@ export function NodePage() {
                     type="button"
                     className="button primary"
                     disabled={!can('approve') || action.isPending}
-                    title={!can('approve') ? 'Required inputs or outputs are missing' : undefined}
+                    title={!can('approve') ? 'Required inputs are missing' : undefined}
                     onClick={approve}
                   >
                     Approve
@@ -585,7 +617,7 @@ export function NodePage() {
                 </div>
                 {!can('approve') && (
                   <p className="muted small">
-                    Approve becomes available after the required inputs exist and the required outputs are present.
+                    Approve becomes available after the required inputs exist.
                   </p>
                 )}
                 {node.reworkTarget && (
@@ -598,7 +630,7 @@ export function NodePage() {
             )}
             {definition.pass_method === 'owner_submit' && (
               <div className="action-panel">
-                <p className="muted small">Submit passes the node when required inputs and outputs are ready.</p>
+                <p className="muted small">Submit passes the node when required inputs are ready.</p>
                 <div className="button-row">
                   <button
                     type="button"
@@ -650,8 +682,8 @@ export function NodePage() {
             {can('rework') && (
               <div className="action-panel">
                 <p className="muted small">
-                  Rework restarts an upstream node and its affected downstream nodes. Outputs marked{' '}
-                  <code>rework carry</code> are sent as read-only feedback.
+                  Rework restarts an upstream node and its affected downstream nodes. A rework
+                  note is required and is included in the target prompt.
                 </p>
                 <div className="button-row">
                   <button
@@ -681,13 +713,15 @@ export function NodePage() {
               items={node.inputs}
               projectId={projectId}
             />
-            <div className="divider" />
-            <IoTable
-              title="Declared outputs"
-              hint="Coordinator workspace · remote outputs stay on the worker"
-              items={node.outputs}
-              projectId={projectId}
-            />
+            {definition.string_params && (
+              <>
+                <div className="divider" />
+                <StringParamsTable
+                  params={definition.string_params}
+                  projectId={projectId}
+                />
+              </>
+            )}
           </div>
 
           <div className="card">
@@ -916,20 +950,6 @@ export function NodePage() {
                       </span>
                     </div>
                     {cr.comment && <p>{cr.comment}</p>}
-                    {cr.documents.length > 0 && (
-                      <details className="prompt-details">
-                        <summary>{cr.documents.length} rework document(s)</summary>
-                        {cr.documents.map((doc) => (
-                          <div key={`${cr.id}:${doc.path}`}>
-                            <div className="mono-small">
-                              {doc.path} · round {doc.round}
-                            </div>
-                            {doc.description && <div className="muted small">{doc.description}</div>}
-                            <pre>{doc.content}</pre>
-                          </div>
-                        ))}
-                      </details>
-                    )}
                     <div className="muted small">
                       Created {formatDateTime(cr.createdAt)} · Round {cr.sourceRound}
                       {cr.resolvedAt
@@ -1087,7 +1107,7 @@ export function NodePage() {
                 disabled={
                   action.isPending ||
                   !selectedReworkCandidate ||
-                  (!reworkComment.trim() && !hasReworkDocuments)
+                  !reworkComment.trim()
                 }
                 onClick={confirmRework}
               >
@@ -1100,45 +1120,6 @@ export function NodePage() {
             Rework is requested by <strong>{reworkImpact.originNodeTitle}</strong> (round{' '}
             {reworkImpact.originRound}, {reworkImpact.originStatus}). Choose any ancestor to restart; affected
             downstream nodes wait for the new upstream result.
-          </p>
-
-          <h3>Rework documents</h3>
-          {reworkImpact.documents.length === 0 ? (
-            <p className="muted small">
-              This node has no outputs marked <code>rework carry</code>. Provide a rework note below.
-            </p>
-          ) : (
-            <table className="io-table">
-              <thead>
-                <tr>
-                  <th>Output</th>
-                  <th>Required</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {reworkImpact.documents.map((doc) => (
-                  <tr key={doc.path}>
-                    <td>
-                      <code>{doc.path}</code>
-                      {doc.description && <div className="muted small">{doc.description}</div>}
-                    </td>
-                    <td>{doc.required ? 'Required' : 'Optional'}</td>
-                    <td>
-                      {doc.exists ? (
-                        <span className="io-status good">Snapshot available</span>
-                      ) : (
-                        <span className="io-status warn">File missing</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <p className="muted small">
-            Marked outputs are snapshotted when the rework starts and injected into the upstream automation attempt as
-            read-only documents. They are not declared inputs of the target node.
           </p>
 
           <Field
@@ -1208,11 +1189,7 @@ export function NodePage() {
 
           <Field
             label="Rework note"
-            hint={
-              hasReworkDocuments
-                ? 'Optional when rework documents are available; also included in the target prompt.'
-                : 'Required when no rework document is available.'
-            }
+            hint="Required. The note is included in the target prompt."
           >
             <textarea
               rows={3}

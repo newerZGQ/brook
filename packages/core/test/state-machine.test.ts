@@ -22,23 +22,8 @@ import {
 
 class MockProbe implements WorkspaceProbe {
   missing = new Set<string>();
-  inputExists() {
-    return true;
-  }
   inputsSatisfied(def: { id: string }) {
     return !this.missing.has(def.id);
-  }
-  outputExists() {
-    return true;
-  }
-  outputNonEmpty() {
-    return true;
-  }
-  requiredOutputsExist() {
-    return true;
-  }
-  requiredOutputsNonEmpty() {
-    return true;
   }
 }
 

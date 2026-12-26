@@ -172,11 +172,8 @@ async function setup(): Promise<{
       round: 1,
       attempt: 1,
       passMethod: 'ai_ready',
-      prompt: 'Draft the PRD from the requirement brief.',
-      variables: {},
+      prompt: 'Draft the PRD from the requirement brief and write artifacts/prd.md.',
       inputs: [{ path: 'artifacts/requirement-brief.md', required: true }],
-      outputs: [{ path: 'artifacts/prd.md', required: true }],
-      reworkDocuments: [],
       openChangeRequests: [
         { id: 'cr_1', sourceNode: 'prd-review', comment: 'Make metrics measurable.' },
       ],
@@ -185,7 +182,7 @@ async function setup(): Promise<{
       questionLimit: 0,
       questionsUsed: 0,
       answeredQuestions: [],
-      rules: ['Write every required output.', 'Do not change workflow state.'],
+      rules: ['Work only inside the workspace.', 'Do not change workflow state.'],
     },
     materials: {
       attemptDir,
@@ -313,7 +310,9 @@ describe('DshAgentRuntime', () => {
     expect(capture.env.SECRET_LEAK_TEST).toBeUndefined();
 
     const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
-    expect(prompt).toContain('Draft the PRD from the requirement brief.');
+    expect(prompt).toContain(
+      'Draft the PRD from the requirement brief and write artifacts/prd.md.',
+    );
     expect(prompt).toContain('Make metrics measurable.');
     expect(prompt).toContain('Clarify rollout.');
     expect(prompt).toContain('artifacts/prd.md');

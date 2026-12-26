@@ -24,7 +24,6 @@ export interface IoAvailability {
   required: boolean;
   kind: 'file' | 'directory';
   description?: string;
-  reworkCarry?: boolean;
   exists: boolean;
   nonEmpty: boolean;
 }
@@ -51,7 +50,6 @@ export interface NodeDetail {
   definition: WorkflowNode;
   state: NodeState;
   inputs: IoAvailability[];
-  outputs: IoAvailability[];
   comments: Comment[];
   changeRequests: ChangeRequest[];
   questions: AgentQuestion[];
@@ -74,7 +72,6 @@ export interface NodeDetail {
     activeAttemptId: string | null;
   };
   attempts: AttemptSummary[];
-  outputsLocked: boolean;
 }
 
 function ioKind(p: string): 'file' | 'directory' {
@@ -83,7 +80,7 @@ function ioKind(p: string): 'file' | 'directory' {
 
 function ioStatus(
   workspaceDir: string,
-  io: { path: string; required: boolean; description?: string; rework_carry?: boolean },
+  io: { path: string; required: boolean; description?: string },
 ): IoAvailability {
   const abs = path.join(workspaceDir, io.path);
   const kind = ioKind(io.path);
@@ -106,7 +103,6 @@ function ioStatus(
     required: io.required,
     kind,
     ...(io.description ? { description: io.description } : {}),
-    ...(io.rework_carry ? { reworkCarry: true } : {}),
     exists,
     nonEmpty,
   };
@@ -140,8 +136,7 @@ function availableActions(
       node.phase !== 'awaiting_answer' &&
       node.phase !== 'waiting_for_worker' &&
       node.phase !== 'waiting_for_human' &&
-      probe.inputsSatisfied(def) &&
-      probe.requiredOutputsNonEmpty(def)
+      probe.inputsSatisfied(def)
     ) {
       actions.push('submit');
     }
@@ -149,7 +144,7 @@ function availableActions(
   if (node.status === 'running' && def.pass_method === 'review' && node.phase === 'awaiting_review') {
     actions.push('reject');
     actions.push('request-changes');
-    if (probe.inputsSatisfied(def) && probe.requiredOutputsExist(def)) {
+    if (probe.inputsSatisfied(def)) {
       actions.push('approve');
     }
   }
@@ -229,7 +224,6 @@ export async function buildNodeDetail(
     definition: def,
     state,
     inputs: def.inputs.map((io) => ioStatus(workspaceDir, io)),
-    outputs: def.outputs.map((io) => ioStatus(workspaceDir, io)),
     comments,
     changeRequests,
     questions,
@@ -258,10 +252,5 @@ export async function buildNodeDetail(
       activeAttemptId: state.ai.active_attempt_id,
     },
     attempts: await readAttempts(projectDir, nodeId),
-    outputsLocked:
-      state.status === 'running' &&
-      (state.phase === 'ai_drafting' ||
-        state.phase === 'awaiting_answer' ||
-        state.phase === 'waiting_for_worker'),
   };
 }

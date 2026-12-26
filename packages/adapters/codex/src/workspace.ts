@@ -42,7 +42,7 @@ export async function readSandboxFile(
   if (!st || st.isSymbolicLink() || !st.isFile()) return null;
   const buffer = await fs.readFile(file);
   if (buffer.includes(0)) {
-    throw new Error(`declared output ${file} is binary; workflow outputs must be text`);
+    throw new Error(`workspace file ${file} is binary; workflow files must be text`);
   }
   return { content: buffer.toString('utf8'), hash: sha256(buffer), mtimeMs: st.mtimeMs };
 }

@@ -113,11 +113,8 @@ async function setup(extraEnv: Record<string, string> = {}) {
       round: 1,
       attempt: 1,
       passMethod: 'ai_ready',
-      prompt: 'Draft the PRD from the notes.',
-      variables: {},
+      prompt: 'Draft the PRD from the notes and write artifacts/draft.md.',
       inputs: [{ path: 'inputs/notes.md', required: true }],
-      outputs: [{ path: 'artifacts/draft.md', required: true }],
-      reworkDocuments: [],
       openChangeRequests: [],
       openComments: [],
       askUserLevel: 'off',
@@ -146,7 +143,7 @@ describe('CodexAgentRuntime', () => {
     expect(health.version).toContain('0.179.0-fake');
   });
 
-  it('runs a Codex SDK thread in the project workspace and writes declared outputs directly', async () => {
+  it('runs a Codex SDK thread in the project workspace and writes workspace files directly', async () => {
     const { runtime, request, captureFile } = await setup();
     const written: Array<{ path: string; content: string }> = [];
     const result = await runtime.start(request, {
@@ -184,7 +181,7 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args).toContain('exec');
     expect(capture.args).toContain('--skip-git-repo-check');
     expect(capture.cwd).toBe(request.materials.workspaceDir);
-    expect(capture.input).toContain('Draft the PRD from the notes.');
+    expect(capture.input).toContain('Draft the PRD from the notes and write artifacts/draft.md.');
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask'))).toBe(false);
   });
 

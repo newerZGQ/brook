@@ -29,7 +29,7 @@ describe('workflow library', () => {
     await expect(library.delete('missing-workflow', 1)).rejects.toMatchObject({
       code: 'not_found',
     });
-    await library.delete('requirements-development', 4);
+    await library.delete('requirements-development', 5);
     await expect(library.get('requirements-development')).rejects.toMatchObject({
       code: 'not_found',
     });
@@ -40,19 +40,23 @@ describe('workflow library', () => {
     expect(workflows.some((workflow) => workflow.id === 'requirements-development')).toBe(false);
   });
 
-  it('allows removing every initial input from the built-in workflow without restoring it on restart', async () => {
+  it('keeps workflow-level inputs and defaults out of library entries', async () => {
     const { dir, library } = await setupLibrary();
     const workflow = await library.get('requirements-development');
+    expect('initial_inputs' in workflow).toBe(false);
+    expect('defaults' in workflow).toBe(false);
     await library.update(
       'requirements-development',
-      { ...workflow, initial_inputs: [] },
+      { ...workflow, description: 'Edited workflow' },
       workflow.revision,
     );
 
     const restarted = new WorkflowLibrary({ dir });
     await restarted.init();
     const reloaded = await restarted.get('requirements-development');
-    expect(reloaded.initial_inputs).toEqual([]);
+    expect(reloaded.description).toBe('Edited workflow');
+    expect('initial_inputs' in reloaded).toBe(false);
+    expect('defaults' in reloaded).toBe(false);
   });
 
   it('generates workflow ids and enforces unique workflow names', async () => {

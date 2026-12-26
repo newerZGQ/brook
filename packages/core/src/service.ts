@@ -7,7 +7,6 @@ import type {
   BlueprintSummary,
   Comment,
   CreateProjectInput,
-  InitialInputDocument,
   InboxItem,
   NodeState,
   ProjectEvent,
@@ -162,7 +161,6 @@ export interface WorkflowSummary {
   description?: string;
   nodeCount: number;
   nodeIds: string[];
-  initialInputCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
 }
@@ -399,7 +397,6 @@ export class ProductService {
       return {
         compilation: {
           result: { valid: false, errors, warnings: [] },
-          initialInputs: [],
           source: {
             blueprint: { id: input.id, name: input.name },
             segments: input.segments.map((segment) => ({
@@ -702,7 +699,6 @@ export class ProductService {
         ...(workflow.description ? { description: workflow.description } : {}),
         nodeCount: workflow.nodes.length,
         nodeIds: workflow.nodes,
-        initialInputCount: workflow.initial_inputs.length,
         usedByBlueprints: blueprints.filter((blueprint) =>
           blueprint.segments.some((segment) => segment.workflow_id === workflow.id),
         ).length,
@@ -961,7 +957,6 @@ export class ProductService {
     const name = input.name.trim();
     if (!name) throw new AppError('bad_request', 'project name must not be empty', undefined, 400);
     let workflow: ProjectWorkflow;
-    let initialInputs: InitialInputDocument[];
     let source: ProjectSource;
 
     if (input.blueprintId) {
@@ -973,7 +968,6 @@ export class ProductService {
         }, 422);
       }
       workflow = compiled.workflow;
-      initialInputs = compiled.initialInputs;
       source = compiled.source;
     } else {
       const entry = await this.workflows.get(input.workflowId!);
@@ -984,7 +978,6 @@ export class ProductService {
         }, 422);
       }
       workflow = projectWorkflowFromWorkflow(resolution.workflow);
-      initialInputs = entry.initial_inputs;
       source = sourceFromWorkflow(resolution.workflow);
     }
 
@@ -1022,17 +1015,6 @@ export class ProductService {
     const now = new Date().toISOString();
     const projectId = randomId('prj');
     const dir = path.join(this.projectRoot, projectId);
-    const stringInputs = initialInputs
-      .filter((input) => input.type === 'string' && input.name && input.path)
-      .map((input) => ({ name: input.name as string, path: input.path as string }));
-    const initialInputMeta = initialInputs
-      .filter((input) => input.path)
-      .map((input) => ({
-        type: input.type,
-        path: input.path as string,
-        ...(input.type === 'string' && input.name ? { name: input.name } : {}),
-        ...(input.description ? { description: input.description } : {}),
-      }));
     const workflowRaw = toYaml(workflow);
     const meta: ProjectMeta = {
       schema: 'project/v1',
@@ -1045,24 +1027,24 @@ export class ProductService {
       copied_at: now,
       workflow_sha256: sha256(workflowRaw),
       revision: 0,
-      string_inputs: stringInputs,
-      initial_inputs: initialInputMeta,
       skill_snapshots: skillSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
     await ensureDir(path.join(workspaceDir, 'records'));
-    for (const input of initialInputs) {
-      const targetPath = input.path;
-      if (!targetPath) continue;
-      const content =
-        input.type === 'string'
-          ? `${JSON.stringify({ [input.name as string]: input.value ?? '' }, null, 2)}\n`
-          : input.encoding === 'base64'
-            ? Buffer.from(input.content, 'base64')
-            : input.content;
-      const target = await safeResolve(workspaceDir, targetPath);
-      await atomicWrite(target, content);
+    const parameterFiles = new Map<string, string>();
+    for (const node of workflow.nodes) {
+      if (!node.string_params) continue;
+      const values = Object.fromEntries(
+        node.string_params.entries.map((entry) => [entry.name, entry.value]),
+      );
+      parameterFiles.set(
+        node.string_params.path,
+        `${JSON.stringify(values, null, 2)}\n`,
+      );
+    }
+    for (const [relPath, content] of parameterFiles) {
+      await atomicWrite(await safeResolve(workspaceDir, relPath), content);
     }
     await ensureDir(path.join(progressDir, 'nodes'));
     await ensureDir(path.join(progressDir, 'comments'));
@@ -1096,12 +1078,6 @@ export class ProductService {
       data: {
         name,
         source,
-        initialInputs: initialInputs
-          .filter((input) => input.path)
-          .map((input) => input.path as string),
-        initialStringInputs: initialInputs
-          .filter((input) => input.type === 'string' && input.name)
-          .map((input) => input.name as string),
       },
     };
     await appendLinesFsync(
@@ -1165,7 +1141,7 @@ export class ProductService {
 
   getProjectFiles(projectId: string): ProjectFiles {
     const actor = this.getActorOrThrow(projectId);
-    return new ProjectFiles(actor.getWorkspaceDir(), () => actor.getSnapshot());
+    return new ProjectFiles(actor.getWorkspaceDir());
   }
 
   async getEvents(

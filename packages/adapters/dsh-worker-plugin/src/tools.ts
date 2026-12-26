@@ -76,13 +76,13 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_read_artifact',
     description:
-      'Read the current text content of one declared output from the workspace (a declared output file or a file inside a declared output directory).',
+      'Read the current text content of one workspace file. Reads go directly to the project workspace; binary files fail.',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: 'Declared output path, for example artifacts/prd.md.',
+          description: 'Workspace-relative file path, for example artifacts/prd.md.',
         },
       },
       required: ['path'],
@@ -102,18 +102,17 @@ export function registerTools(ctx: PluginContext): void {
   register(ctx, {
     name: 'workflow_write_artifact',
     description:
-      'Write the full text content of a declared input or output file, or of a file under a declared input or output directory. Writes go directly to the workspace.',
+      'Write the full text content of a workspace file. Any workspace-relative file path is allowed except records/. Writes go directly to the workspace.',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description:
-            'Declared input or output path, for example artifacts/prd.md or repo/src/app.ts.',
+          description: 'Workspace-relative file path, for example artifacts/prd.md or repo/src/app.ts.',
         },
         content: {
           type: 'string',
-          description: 'Complete Markdown or plain-text content for the artifact.',
+          description: 'Complete Markdown or plain-text content for the file.',
         },
       },
       required: ['path', 'content'],
@@ -136,7 +135,7 @@ export function registerTools(ctx: PluginContext): void {
     register(ctx, {
       name: 'workflow_ask_user',
       description:
-        'Ask the project owner one question and wait for the answer. Use this only when required information is missing and cannot be inferred from the declared inputs or current artifacts. The call pauses the attempt until the owner answers or the attempt is closed. Follow the task rules for the configured question budget.',
+        'Ask the project owner one question and wait for the answer. Use this only when required information is missing and cannot be inferred from the workspace context. The call pauses the attempt until the owner answers or the attempt is closed. Follow the task rules for the configured question budget.',
       parameters: {
         type: 'object',
         properties: {

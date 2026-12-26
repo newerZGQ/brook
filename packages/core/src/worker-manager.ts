@@ -62,7 +62,6 @@ export interface WorkerCompletionPayload {
   attemptId: string;
   token: string;
   result: AttemptResult;
-  files?: WorkerReturnedFile[];
   logs?: WorkerReturnedFile[];
   sessions?: WorkerReturnedFile[];
 }
@@ -98,7 +97,6 @@ interface PendingJob {
   context: {
     attemptDir: string;
     stagingDir: string;
-    outputPaths: Set<string>;
   };
 }
 
@@ -106,7 +104,6 @@ interface DeliveredJob {
   pending: PendingJob;
   attemptDir: string;
   stagingDir: string;
-  outputPaths: Set<string>;
 }
 
 interface Waiter {
@@ -518,7 +515,6 @@ export class WorkerManager {
         pending,
         attemptDir: pending.context.attemptDir,
         stagingDir: pending.context.stagingDir,
-        outputPaths: pending.context.outputPaths,
       });
       pending.accepted = true;
       pending.onAccepted?.();
@@ -638,7 +634,6 @@ export class WorkerManager {
       context: {
         attemptDir: materials.attemptDir,
         stagingDir: materials.stagingDir,
-        outputPaths: new Set(job.request.task.outputs.map((output) => output.path)),
       },
     };
     if (!worker.online || this.workers.get(pending.workerKey) !== worker) {

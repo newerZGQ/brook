@@ -1,7 +1,6 @@
 import {
   answeredQuestionsLines,
   questionPolicyLines,
-  reworkDocumentLines,
   skillLines,
   taskHeaderLines,
 } from '@brook/agent-adapter-kit';
@@ -22,7 +21,7 @@ export function renderPrompt(request: AttemptRequest): string {
     `You are working in the project workspace: ${request.materials.workspaceDir}`,
   );
   lines.push(
-    'Declared input and output paths are workspace-relative and may be files or directories. You may read and write them; the stage task says whether an input should be modified.',
+    'Any workspace file may be read or written; records/ is system-managed and read-only. Declared input paths are listed below. The stage task names the files to create or modify.',
   );
   lines.push('');
   if (task.inputs.length === 0) {
@@ -42,26 +41,6 @@ export function renderPrompt(request: AttemptRequest): string {
     );
   }
   lines.push('');
-  lines.push('## Declared outputs');
-  lines.push('');
-  if (task.outputs.length === 0) {
-    lines.push('No outputs are declared.');
-  } else {
-    for (const output of task.outputs) {
-      lines.push(
-        `- ${output.path} — ${output.path.endsWith('/') ? 'directory — ' : ''}${
-          output.required ? 'required' : 'optional'
-        }${
-          output.description ? ` — ${output.description}` : ''
-        }`,
-      );
-    }
-    lines.push('');
-    lines.push(
-      'Write each required output to its declared path. Directory outputs are directories under their declared path. Every required output must exist and be non-empty when the attempt finishes.',
-    );
-  }
-  lines.push('');
   if (task.openChangeRequests.length > 0) {
     lines.push('## Open change requests for this node');
     lines.push('');
@@ -70,7 +49,6 @@ export function renderPrompt(request: AttemptRequest): string {
     }
     lines.push('');
   }
-  lines.push(...reworkDocumentLines(task));
   if (task.openComments.length > 0) {
     lines.push('## Open comments for this node');
     lines.push('');
@@ -89,10 +67,10 @@ export function renderPrompt(request: AttemptRequest): string {
   lines.push('## Execution rules');
   lines.push('');
   lines.push('- Work only inside this workspace.');
-  lines.push('- Declared inputs and outputs may be read and written; follow the stage task for whether to modify an input.');
-  lines.push('- A final chat summary does not replace the required output files.');
+  lines.push('- Workspace files may be read and written; follow the stage task for whether to modify an input.');
+  lines.push('- A final chat summary does not replace the workspace changes requested by the stage task.');
   lines.push('- Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.');
   lines.push('');
-  lines.push('Finish with a short plain-text summary. The summary does not replace the written output artifacts.');
+  lines.push('Finish with a short plain-text summary. The summary does not replace the workspace changes.');
   return lines.join('\n');
 }

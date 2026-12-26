@@ -17,8 +17,6 @@ export type FakeBehavior =
   | 'success'
   | 'fail'
   | 'throw'
-  | 'omit_required'
-  | 'empty_output'
   | 'timeout';
 
 export interface FakeAgentOptions {
@@ -58,17 +56,6 @@ function renderOutput(
     }
     lines.push('');
   }
-  if (task.reworkDocuments.length > 0) {
-    lines.push('## Rework documents');
-    lines.push('');
-    for (const doc of task.reworkDocuments) {
-      lines.push(`### ${doc.path} (from ${doc.sourceNode}, round ${doc.sourceRound})`);
-      if (doc.description) lines.push(doc.description);
-      lines.push('');
-      lines.push(doc.content);
-      lines.push('');
-    }
-  }
   if (task.openComments.length > 0) {
     lines.push('## Open comments');
     lines.push('');
@@ -81,12 +68,6 @@ function renderOutput(
   lines.push('');
   for (const input of task.inputs) {
     lines.push(`- \`${input.path}\`${input.required ? ' (required)' : ' (optional)'}`);
-  }
-  lines.push('');
-  lines.push('## Declared outputs');
-  lines.push('');
-  for (const output of task.outputs) {
-    lines.push(`- \`${output.path}\`${output.required ? ' (required)' : ' (optional)'}`);
   }
   lines.push('');
   if (task.answeredQuestions.length > 0) {
@@ -108,6 +89,25 @@ function renderOutput(
     lines.push('');
   }
   return `${lines.join('\n')}\n`;
+}
+
+const TEXT_FILE = /\.((?:md|markdown|txt|json|jsonl|ya?ml|ts|tsx|js|jsx|css|html|csv))$/i;
+
+function targetFiles(request: AttemptRequest): string[] {
+  const task = request.task;
+  const inputs = task.inputs.map((input) => input.path.replace(/\/$/, ''));
+  const matches = task.prompt.match(
+    /(?:^|[\s`'"(])((?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]+)(?=$|[\s`'"),.;:!?])/g,
+  ) ?? [];
+  const targets = new Set<string>();
+  for (const raw of matches) {
+    const candidate = raw.trim().replace(/^['"(`]/, '').replace(/['"`),]$/, '');
+    if (!TEXT_FILE.test(candidate)) continue;
+    if (candidate.startsWith('records/')) continue;
+    if (inputs.some((input) => candidate === input || candidate.startsWith(`${input}/`))) continue;
+    targets.add(candidate);
+  }
+  return [...targets];
 }
 
 export class FakeAgentRuntime implements AgentRuntime {
@@ -246,13 +246,8 @@ export class FakeAgentRuntime implements AgentRuntime {
       };
     }
     const content = renderOutput(request, askedQuestions);
-    for (const output of request.task.outputs) {
-      if (behavior === 'omit_required' && output.required) continue;
-      if (behavior === 'empty_output' && output.required) {
-        await host.tools.writeArtifact(output.path, '');
-        continue;
-      }
-      await host.tools.writeArtifact(output.path, content);
+    for (const target of targetFiles(request)) {
+      await host.tools.writeArtifact(target, content);
     }
     return {
       status: 'succeeded',

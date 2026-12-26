@@ -172,7 +172,7 @@ export function ProjectsPage() {
           ) : (
             <Field
               label="Workflow"
-              hint="Copied into the project with its initial inputs. The project is not started automatically."
+              hint="Copied into the project. The project is not started automatically."
             >
               <select
                 value={effectiveWorkflowId}

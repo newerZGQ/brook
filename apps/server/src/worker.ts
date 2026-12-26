@@ -16,7 +16,6 @@ import {
 import {
   WORKER_PROTOCOL_VERSION,
   createAttemptTools,
-  FsWorkspaceProbe,
   safeResolve,
   type WorkerCompletionPayload,
   type WorkerJobPayload,
@@ -662,8 +661,10 @@ export async function runWorker(): Promise<void> {
       };
       const { tools } = createAttemptTools({
         workspaceDir,
-        inputs: request.task.inputs,
-        outputs: request.task.outputs,
+        inputs: request.task.inputs.map((input) => ({
+          ...input,
+          description: input.description ?? '',
+        })),
       });
       active.set(job.attemptId, {
         token: job.token,
@@ -747,22 +748,6 @@ export async function runWorker(): Promise<void> {
         }
       }
       clearInterval(statusTimer);
-      if (result.status === 'succeeded' && request.task.transfer?.kind !== 'push') {
-        const probe = new FsWorkspaceProbe(workspaceDir);
-        const missing = request.task.outputs
-          .filter((output) => output.required)
-          .filter((output) => !probe.outputNonEmpty(output));
-        if (missing.length > 0) {
-          result = {
-            status: 'failed',
-            code: 'output_contract_failed',
-            message: `required outputs are missing or empty in worker workspace: ${missing
-              .map((output) => output.path)
-              .join(', ')}`,
-          };
-        }
-      }
-
       const payload: WorkerCompletionPayload = {
         schema: 'worker-completion/v1',
         attemptId: job.attemptId,
@@ -810,9 +795,9 @@ export async function runWorker(): Promise<void> {
           return null;
         });
       if (completionResponse && !completionResponse.ok && completionResponse.status < 500) {
-        // Completion carries base64 files and can hit the coordinator's HTTP
-        // body limit. Send a small, explicit failure so the attempt does not
-        // hang until its execution timeout with no diagnostics.
+        // Completion carries base64 logs and session files and can hit the
+        // coordinator's HTTP body limit. Send a small, explicit failure so the
+        // attempt does not hang until its execution timeout with no diagnostics.
         await fetch(
           `${coordinator}/internal/workers/${encodeURIComponent(name)}/jobs/${encodeURIComponent(
             job.attemptId,

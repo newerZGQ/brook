@@ -9,16 +9,12 @@ import type {
   WaitingReason,
   ProjectWorkflow,
 } from '@brook/contracts';
+import { DEFAULT_MAX_ROUNDS } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
 import { hasAutomatedWorker } from './worker.js';
 
 export interface WorkspaceProbe {
-  inputExists(io: WorkflowNode['inputs'][number]): boolean;
   inputsSatisfied(node: WorkflowNode): boolean;
-  outputExists(io: WorkflowNode['outputs'][number]): boolean;
-  outputNonEmpty(io: WorkflowNode['outputs'][number]): boolean;
-  requiredOutputsExist(node: WorkflowNode): boolean;
-  requiredOutputsNonEmpty(node: WorkflowNode): boolean;
 }
 
 export interface EngineContext {
@@ -59,8 +55,8 @@ export function nodeDef(ctx: EngineContext, nodeId: string): WorkflowNode {
   return def;
 }
 
-export function maxRoundsOf(ctx: EngineContext, def: WorkflowNode): number {
-  return def.max_rounds ?? ctx.workflow.defaults.max_rounds;
+export function maxRoundsOf(def: WorkflowNode): number {
+  return def.max_rounds ?? DEFAULT_MAX_ROUNDS;
 }
 
 export function allPredsPassed(ctx: EngineContext, nodeId: string): boolean {
@@ -113,7 +109,7 @@ export function beginNewRound(
 ): boolean {
   const def = nodeDef(ctx, node.node_id);
   const nextRound = node.round + 1;
-  if (!options.explicit && nextRound > maxRoundsOf(ctx, def)) {
+  if (!options.explicit && nextRound > maxRoundsOf(def)) {
     failNode(ctx, node, 'max_rounds');
     return false;
   }
@@ -336,7 +332,7 @@ export function computeReworkImpact(
       currentStatus: node.status,
       currentRound: node.round,
       nextRound,
-      willExceedMaxRounds: nextRound > maxRoundsOf(ctx, def),
+      willExceedMaxRounds: nextRound > maxRoundsOf(def),
       isOrigin: id === originId,
       isTarget: id === targetId,
     });
@@ -399,7 +395,7 @@ export function computeReopenImpact(
       nodeTitle: def.title,
       currentRound: node.round,
       nextRound,
-      willExceedMaxRounds: nextRound > maxRoundsOf(ctx, def),
+      willExceedMaxRounds: nextRound > maxRoundsOf(def),
     });
   }
   return plans;

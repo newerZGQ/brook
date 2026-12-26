@@ -6,7 +6,7 @@ import {
   type ValidationResult,
   type WorkflowNode,
 } from '@brook/contracts';
-import { checkIoPath, isReservedWorkspacePath } from './workflow.js';
+import { checkIoPath, isReservedWorkspacePath, validateStringParams } from './workflow.js';
 
 export interface ValidateNodeOptions {
   runtimeIds?: string[];
@@ -23,9 +23,9 @@ export interface NodeValidationOutcome {
 
 /**
  * Validate one reusable node. Node validation is intentionally local to
- * the node: workflow-level rules such as DAG reachability, unique output
- * ownership across nodes, and review rework ancestors only apply once the node
- * is instantiated into a workflow.
+ * the node: workflow-level rules such as DAG reachability, shared string
+ * parameter files, and review rework ancestors only apply once the node is
+ * instantiated into a workflow.
  */
 export function validateNode(
   input: unknown,
@@ -47,17 +47,6 @@ export function validateNode(
   }
   const node = parsed.data;
 
-  for (const [i, io] of node.outputs.entries()) {
-    const problem = checkIoPath(io.path, 'output');
-    if (problem) {
-      errors.push({
-        code: 'invalid_output_path',
-        message: `node "${node.id}" output #${i + 1} (${io.path}): ${problem}`,
-        path: `outputs.${i}.path`,
-        severity: 'error',
-      });
-    }
-  }
   for (const [i, io] of node.inputs.entries()) {
     const problem = checkIoPath(io.path, 'input');
     if (problem) {
@@ -68,14 +57,9 @@ export function validateNode(
         severity: 'error',
       });
     }
-    if (io.rework_carry) {
-      errors.push({
-        code: 'rework_carry_on_input',
-        message: `node "${node.id}" input "${io.path}" cannot be marked rework_carry; only outputs can be carried on rework`,
-        path: `inputs.${i}.rework_carry`,
-        severity: 'error',
-      });
-    }
+  }
+  if (node.string_params) {
+    errors.push(...validateStringParams(node.id, node.string_params));
   }
 
   const automationCount = [node.ai, node.script, node.push, node.pull].filter(Boolean).length;
@@ -220,7 +204,7 @@ export function nodeToSummary(
     ...(node.description ? { description: node.description } : {}),
     pass_method: node.pass_method,
     inputs: node.inputs,
-    outputs: node.outputs,
+    ...(node.string_params ? { string_params: node.string_params } : {}),
     ...(node.ai ? { ai: node.ai } : {}),
     ...(node.script ? { script: node.script } : {}),
     ...(node.push ? { push: node.push } : {}),
@@ -243,7 +227,7 @@ export function workflowNodeFromNode(node: NodeDefinition): WorkflowNode {
     title: node.name,
     pass_method: node.pass_method,
     inputs: node.inputs.map((io) => ({ ...io })),
-    outputs: node.outputs.map((io) => ({ ...io })),
+    ...(node.string_params ? { string_params: structuredClone(node.string_params) } : {}),
     ...(node.ai ? { ai: structuredClone(node.ai) } : {}),
     ...(node.script ? { script: structuredClone(node.script) } : {}),
     ...(node.push ? { push: structuredClone(node.push) } : {}),

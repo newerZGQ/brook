@@ -32,7 +32,6 @@ describe('reusable nodes', () => {
     expect(aiCard?.hasAi).toBe(true);
     expect(aiCard?.defaultAgent).toBe('fake');
     expect(aiCard?.ai?.ask_user_level).toBe('medium');
-    expect(aiCard?.outputs.length).toBeGreaterThan(0);
   });
 
   it('validates the node-level agent question level', () => {
@@ -42,7 +41,6 @@ describe('reusable nodes', () => {
       name: 'Question Node',
       pass_method: 'ai_ready',
       inputs: [],
-      outputs: [{ path: 'artifacts/draft.md', required: true }],
       ai: { agent: 'default', prompt: 'Draft it.', ask_user_level: 'high' },
     } as const;
     const valid = validateNode(base, { profileIds: ['default'] });
@@ -68,7 +66,6 @@ describe('reusable nodes', () => {
         name: 'Broken',
         pass_method: 'ai_ready',
         inputs: [{ path: '../secret/notes.md', required: true }],
-        outputs: [],
       },
       { profileIds: ['default'] },
     );
@@ -84,7 +81,6 @@ describe('reusable nodes', () => {
         name: 'Team Folders',
         pass_method: 'ai_ready',
         inputs: [{ path: 'teams/alpha/notes.md', required: true }],
-        outputs: [{ path: 'teams/beta/draft.md', required: true }],
         ai: { agent: 'default', prompt: 'Draft it.' },
       },
       { profileIds: ['default'] },
@@ -98,7 +94,6 @@ describe('reusable nodes', () => {
         name: 'Draft',
         pass_method: 'ai_ready',
         inputs: [],
-        outputs: [{ path: 'artifacts/draft.md', required: true }],
         ai: { agent: 'missing-profile', prompt: 'Draft it.' },
       },
       { profileIds: ['default'] },
@@ -114,7 +109,6 @@ describe('reusable nodes', () => {
       name: 'Publish',
       pass_method: 'ai_ready',
       inputs: [],
-      outputs: [],
     } as const;
     const valid = validateNode({
       ...base,
@@ -147,32 +141,47 @@ describe('reusable nodes', () => {
     );
   });
 
-  it('allows rework_carry only on outputs', () => {
+  it('validates a node string-parameters file and entry names', () => {
     const base = {
       schema: 'node/v1',
-      id: 'rework-node',
-      name: 'Rework Node',
+      id: 'params-node',
+      name: 'Params Node',
       pass_method: 'ai_ready',
       inputs: [],
-      outputs: [
-        { path: 'artifacts/draft.md', required: true },
-        { path: 'artifacts/review.md', required: true, rework_carry: true },
-      ],
-      ai: { agent: 'default', prompt: 'Draft and review.' },
+      string_params: {
+        path: 'inputs/params.json',
+        entries: [
+          { name: 'tone', value: 'concise', description: 'Tone of the document' },
+        ],
+      },
+      ai: { agent: 'default', prompt: 'Tone={{tone}}' },
     } as const;
     const valid = validateNode(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.outputs[1]?.rework_carry).toBe(true);
+    expect(valid.node?.string_params?.entries[0]?.description).toBe('Tone of the document');
 
     const invalid = validateNode(
       {
         ...base,
-        inputs: [{ path: 'artifacts/input.md', required: true, rework_carry: true }],
+        string_params: {
+          path: 'records/params.json',
+          entries: [
+            { name: 'has space', value: 'x', description: '' },
+            { name: 'tone', value: 'x', description: '' },
+            { name: 'tone', value: 'y', description: '' },
+          ],
+        },
       },
       { profileIds: ['default'] },
     );
     expect(invalid.result.valid).toBe(false);
-    expect(invalid.result.errors.map((issue) => issue.code)).toContain('rework_carry_on_input');
+    expect(invalid.result.errors.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining([
+        'invalid_string_params_path',
+        'invalid_string_params_name',
+        'duplicate_string_params_name',
+      ]),
+    );
   });
 
   it('validates TypeScript script workers and rejects competing workers', () => {
@@ -182,7 +191,6 @@ describe('reusable nodes', () => {
       name: 'Script Node',
       pass_method: 'ai_ready',
       inputs: [],
-      outputs: [{ path: 'artifacts/scripted.md', required: true }],
       script: {
         language: 'typescript',
         source: "export default async function (ctx) { await ctx.writeArtifact('artifacts/scripted.md', 'ok'); }",
@@ -210,7 +218,6 @@ describe('reusable nodes', () => {
 
     const noOutputs = validateNode({
       ...base,
-      outputs: [],
     });
     expect(noOutputs.result.valid).toBe(true);
   });
@@ -224,7 +231,6 @@ describe('reusable nodes', () => {
       revision: 1,
       pass_method: 'ai_ready',
       inputs: [{ path: 'artifacts/prd.md', required: true }],
-      outputs: [{ path: 'artifacts/design.md', required: true }],
       ai: { agent: 'engineering', prompt: 'Draft the technical design.' },
     });
     expect(created.revision).toBe(1);
@@ -255,7 +261,6 @@ describe('reusable nodes', () => {
       name: 'Technical Draft',
       pass_method: 'owner_submit',
       inputs: [],
-      outputs: [],
     });
     expect(created.id).toBe('technical-draft');
     expect(created.revision).toBe(1);
@@ -266,7 +271,6 @@ describe('reusable nodes', () => {
         name: ' technical draft ',
         pass_method: 'owner_submit',
         inputs: [],
-        outputs: [],
       }),
     ).rejects.toMatchObject({ code: 'bad_request' });
 
@@ -275,7 +279,6 @@ describe('reusable nodes', () => {
       name: '技术方案',
       pass_method: 'owner_submit',
       inputs: [],
-      outputs: [],
     });
     expect(unicode.id).toMatch(/^node-[0-9a-f]{6}$/);
 
@@ -303,7 +306,7 @@ describe('reusable nodes', () => {
     dirs.push(dir);
     const library = new NodeLibrary({ dir, profileIds: () => ['default'] });
     await library.init();
-    await library.delete('owner-submit', 1);
+    await library.delete('owner-submit', 2);
     await expect(library.get('owner-submit')).rejects.toMatchObject({ code: 'not_found' });
     await expect(library.delete('review', 99)).rejects.toMatchObject({
       code: 'revision_conflict',

@@ -84,8 +84,10 @@ Load this before creating or editing a Node.
 - A Node has at most one automation: ai, script, push, or pull. Manual/review Nodes have none.
   \`ai_ready\` needs an automation. Push and pull must use \`ai_ready\`, and their source/target
   must both be files or both be directories (trailing slash means directory).
-- Inputs and outputs are normalized workspace-relative paths. \`records/\` is reserved and
-  cannot be an output. \`rework_carry\` is valid only on outputs. Directory paths end with /.
+- Inputs are normalized workspace-relative paths with descriptions. Directory paths end
+  with /. \`records/\` is system-managed.
+- String parameters live in one workspace JSON file referenced by \`string_params.path\`;
+  each entry has name, value, and description. Prompts reference values as \`{{name}}\`.
 - AI fields: ai.agent is a runtime id from config (for example dsh or codex), ai.model is
   optional, ai.skills are existing Skill ids, ai.ask_user_level is off/low/medium/high.
   Prompt must be non-empty.
@@ -96,18 +98,18 @@ Load this before creating or editing a Node.
   {
     id: 'brook-author-workflow',
     name: 'Author a Workflow',
-    description: 'When creating or editing a Workflow, its edges, defaults or initial inputs.',
+    description: 'When creating or editing a Workflow and its edges.',
     content: `# Author a Workflow
 
-Load this before creating or editing a Workflow or its initial inputs.
+Load this before creating or editing a Workflow.
 
 - A Workflow library entry is \`workflow-definition/v2\`: it stores node library ids in
   \`nodes\`, not copied node definitions. Read every referenced Node with brook_get first.
 - Read the Workflow with brook_get (kind workflows). Modify the \`workflow\` object from the
   returned detail wrapper; keep its existing \`revision\` and stored id.
-- Edges must reference Nodes in the Workflow; the graph must be a DAG. Initial input paths
-  and string-input names must be unique and paths must never be under \`records/\`.
-  Rework targets must be valid ancestors; rely on brook_validate for the complete rules.
+- Edges must reference Nodes in the Workflow; the graph must be a DAG. Node input/output
+  paths are declared on each referenced Node. Rework targets must be valid ancestors; rely
+  on brook_validate for the complete rules.
 - If a Node definition must change, edit the Node first; workflows reference it by id.
 - Validate the complete draft with brook_validate (kind workflows), then brook_update with
   the current revision. Never edit a project's frozen workflow.yaml.

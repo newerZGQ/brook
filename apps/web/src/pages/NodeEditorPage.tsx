@@ -77,8 +77,63 @@ export function NodeEditorPage() {
     markDirty();
   };
 
-  const setIo = (field: 'inputs' | 'outputs', list: IoSpec[]) => {
-    updateDraft((prev) => ({ ...prev, [field]: list }));
+  const setInputs = (list: IoSpec[]) => {
+    updateDraft((prev) => ({ ...prev, inputs: list }));
+  };
+
+  const addStringParameter = () => {
+    updateDraft((prev) => {
+      if (prev.string_params) {
+        return {
+          ...prev,
+          string_params: {
+            ...prev.string_params,
+            entries: [
+              ...prev.string_params.entries,
+              { name: '', value: '', description: '' },
+            ],
+          },
+        };
+      }
+      return {
+        ...prev,
+        string_params: {
+          path: `inputs/${prev.id}.json`,
+          entries: [{ name: '', value: '', description: '' }],
+        },
+      };
+    });
+  };
+
+  const updateStringParameter = (
+    index: number,
+    patch: Partial<NonNullable<NodeDefinition['string_params']>['entries'][number]>,
+  ) => {
+    updateDraft((prev) => {
+      if (!prev.string_params) return prev;
+      return {
+        ...prev,
+        string_params: {
+          ...prev.string_params,
+          entries: prev.string_params.entries.map((entry, i) =>
+            i === index ? { ...entry, ...patch } : entry,
+          ),
+        },
+      };
+    });
+  };
+
+  const removeStringParameter = (index: number) => {
+    updateDraft((prev) => {
+      if (!prev.string_params) return prev;
+      const entries = prev.string_params.entries.filter((_entry, i) => i !== index);
+      if (entries.length === 0) {
+        const next = { ...prev };
+        delete next.string_params;
+        return next;
+      }
+      return { ...prev, string_params: { ...prev.string_params, entries } };
+    });
   };
 
   const defaultAgentId = (): string =>
@@ -188,7 +243,7 @@ export function NodeEditorPage() {
               ))}
             </select>
           </Field>
-          <Field label="Max rounds" hint="Leave empty to use the workflow default.">
+          <Field label="Max rounds" hint="Leave empty to use the default of 3.">
             <input
               type="number"
               min={1}
@@ -234,116 +289,141 @@ export function NodeEditorPage() {
             <button
               type="button"
               className="button small"
-              onClick={() => setIo('inputs', [...draft.inputs, { path: '', required: true }])}
+              onClick={() =>
+                setInputs([...draft.inputs, { path: '', required: true, description: '' }])
+              }
             >
               + Input
             </button>
           </div>
           {draft.inputs.length === 0 && <p className="muted small">No declared inputs.</p>}
           {draft.inputs.map((io, index) => (
-            <div className="io-row" key={index}>
-              <input
-                value={io.path}
-                placeholder="team-a/notes.md or team-a/"
-                onChange={(event) =>
-                  setIo(
-                    'inputs',
-                    draft.inputs.map((item, i) => (i === index ? { ...item, path: event.target.value } : item)),
-                  )
-                }
-              />
-              <label className="checkbox">
+            <div className="io-entry" key={index}>
+              <div className="io-row">
                 <input
-                  type="checkbox"
-                  checked={io.required}
+                  value={io.path}
+                  placeholder="team-a/notes.md or team-a/"
                   onChange={(event) =>
-                    setIo(
-                      'inputs',
+                    setInputs(
                       draft.inputs.map((item, i) =>
-                        i === index ? { ...item, required: event.target.checked } : item,
+                        i === index ? { ...item, path: event.target.value } : item,
                       ),
                     )
                   }
                 />
-                Required
-              </label>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Remove input"
-                onClick={() => setIo('inputs', draft.inputs.filter((_item, i) => i !== index))}
-              >
-                ×
-              </button>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={io.required}
+                    onChange={(event) =>
+                      setInputs(
+                        draft.inputs.map((item, i) =>
+                          i === index ? { ...item, required: event.target.checked } : item,
+                        ),
+                      )
+                    }
+                  />
+                  Required
+                </label>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Remove input"
+                  onClick={() => setInputs(draft.inputs.filter((_item, i) => i !== index))}
+                >
+                  ×
+                </button>
+              </div>
+              <input
+                className="io-description"
+                value={io.description}
+                placeholder="Describe what this input provides"
+                onChange={(event) =>
+                  setInputs(
+                    draft.inputs.map((item, i) =>
+                      i === index ? { ...item, description: event.target.value } : item,
+                    ),
+                  )
+                }
+              />
             </div>
           ))}
         </div>
 
         <div className="sidebar-section">
           <div className="card-head">
-            <h3>Outputs</h3>
+            <h3>String parameters</h3>
             <button
               type="button"
               className="button small"
-              onClick={() => setIo('outputs', [...draft.outputs, { path: '', required: true }])}
+              onClick={addStringParameter}
             >
-              + Output
+              + Parameter
             </button>
           </div>
-          <p className="muted small">Mark outputs to send their snapshot upstream on rework.</p>
-          {draft.outputs.length === 0 && <p className="muted small">No declared outputs.</p>}
-          {draft.outputs.map((io, index) => (
-            <div className="io-row" key={index}>
-              <input
-                value={io.path}
-                placeholder="team-b/draft.md"
-                onChange={(event) =>
-                  setIo(
-                    'outputs',
-                    draft.outputs.map((item, i) => (i === index ? { ...item, path: event.target.value } : item)),
-                  )
-                }
-              />
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={io.required}
-                  onChange={(event) =>
-                    setIo(
-                      'outputs',
-                      draft.outputs.map((item, i) =>
-                        i === index ? { ...item, required: event.target.checked } : item,
-                      ),
-                    )
-                  }
-                />
-                Required
-              </label>
-              <label className="checkbox" title="Send this output snapshot to an upstream target when a node requests rework">
-                <input
-                  type="checkbox"
-                  checked={!!io.rework_carry}
-                  onChange={(event) =>
-                    setIo(
-                      'outputs',
-                      draft.outputs.map((item, i) =>
-                        i === index ? { ...item, rework_carry: event.target.checked } : item,
-                      ),
-                    )
-                  }
-                />
-                Carry on rework
-              </label>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Remove output"
-                onClick={() => setIo('outputs', draft.outputs.filter((_item, i) => i !== index))}
+          {!draft.string_params ? (
+            <p className="muted small">No string parameters.</p>
+          ) : (
+            <>
+              <Field
+                label="Parameters file"
+                hint="Workspace-relative JSON file holding all string parameters for this node."
               >
-                ×
-              </button>
-            </div>
-          ))}
+                <input
+                  value={draft.string_params.path}
+                  onChange={(event) =>
+                    updateDraft((prev) =>
+                      prev.string_params
+                        ? {
+                            ...prev,
+                            string_params: {
+                              ...prev.string_params,
+                              path: event.target.value,
+                            },
+                          }
+                        : prev,
+                    )
+                  }
+                />
+              </Field>
+              {draft.string_params.entries.map((entry, index) => (
+                <div className="param-entry" key={index}>
+                  <div className="param-row">
+                    <input
+                      value={entry.name}
+                      placeholder="Parameter name"
+                      onChange={(event) =>
+                        updateStringParameter(index, { name: event.target.value })
+                      }
+                    />
+                    <input
+                      value={entry.value}
+                      placeholder="Initial value"
+                      onChange={(event) =>
+                        updateStringParameter(index, { value: event.target.value })
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Remove string parameter"
+                      onClick={() => removeStringParameter(index)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <input
+                    className="param-description"
+                    value={entry.description}
+                    placeholder="Describe this parameter (visible to owners)"
+                    onChange={(event) =>
+                      updateStringParameter(index, { description: event.target.value })
+                    }
+                  />
+                </div>
+              ))}
+            </>
+          )}
         </div>
 
               <WorkerEditor

@@ -27,12 +27,8 @@ async function setupAttempt() {
     { path: 'docs/notes.md', required: true },
     { path: 'repo/', required: true },
   ];
-  const outputs = [
-    { path: 'artifacts/out.md', required: true },
-    { path: 'outdir/', required: true },
-  ];
   const materials = await createAttemptMaterials({ attemptDir, workspaceDir });
-  return { workspaceDir, attemptDir, inputs, outputs, materials };
+  return { workspaceDir, attemptDir, inputs, materials };
 }
 
 describe('attempt materials', () => {
@@ -43,8 +39,8 @@ describe('attempt materials', () => {
   });
 
   it('reads, writes, and lists declared workspace paths directly', async () => {
-    const { workspaceDir, attemptDir, inputs, outputs } = await setupAttempt();
-    const { tools } = createAttemptTools({ workspaceDir, inputs, outputs });
+    const { workspaceDir, inputs } = await setupAttempt();
+    const { tools } = createAttemptTools({ workspaceDir, inputs });
     const statuses = await tools.listInputs();
     const repo = statuses.find((status) => status.path === 'repo/');
     expect(repo?.exists).toBe(true);
@@ -66,8 +62,12 @@ describe('attempt materials', () => {
     );
     await expect(tools.readArtifact('artifacts/out.md')).resolves.toBe('# Output\n');
     await expect(tools.readArtifact('outdir/file.txt')).resolves.toBe('directory output\n');
-    await expect(tools.writeArtifact('undeclared.txt', 'nope')).rejects.toMatchObject({
-      code: 'not_declared',
+    await tools.writeArtifact('undeclared.txt', 'allowed');
+    await expect(fs.readFile(path.join(workspaceDir, 'undeclared.txt'), 'utf8')).resolves.toBe(
+      'allowed',
+    );
+    await expect(tools.writeArtifact('records/out.md', 'nope')).rejects.toMatchObject({
+      code: 'invalid_path',
     });
     await expect(tools.writeArtifact('../escape.txt', 'nope')).rejects.toMatchObject({
       code: 'invalid_path',

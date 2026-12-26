@@ -8,43 +8,27 @@ export type PassMethod = z.infer<typeof passMethodSchema>;
 export const ioSpecSchema = z.object({
   path: z.string().min(1),
   required: z.boolean().default(false),
-  description: z.string().optional(),
-  /**
-   * Output-only marker. When true, the current file is snapshotted and sent to
-   * the target node when this node creates or triggers a rework request.
-   */
-  rework_carry: z.boolean().optional(),
+  description: z.string().default(''),
 });
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
-export const initialInputTypeSchema = z.enum(['file', 'string']);
-export type InitialInputType = z.infer<typeof initialInputTypeSchema>;
+export const stringParameterSchema = z.object({
+  name: z.string().min(1),
+  value: z.string().default(''),
+  description: z.string().default(''),
+});
+export type StringParameter = z.infer<typeof stringParameterSchema>;
 
 /**
- * An initial input that every project created from the workflow starts with.
- *
- * - `file` inputs carry a workspace-relative `path` and are materialized under
- *   `workspace/` at project creation. Text documents use UTF-8; uploaded
- *   binaries use base64.
- * - `string` inputs carry a literal `value` and a unique `name`. They are not
- *   written to the workspace; node prompts can reference them as `{{name}}`.
- *
- * Entries without a `type` are legacy file inputs.
+ * A node's string parameters are stored together in one workspace JSON file.
+ * The file contains a flat object of parameter name to value; the entries here
+ * define the names, initial values, and human-editable descriptions.
  */
-export const initialInputDocumentSchema = z.object({
-  type: initialInputTypeSchema.default('file'),
-  /** Workspace-relative destination path for file inputs. */
-  path: z.string().optional(),
-  /** Variable name for string inputs. */
-  name: z.string().optional(),
-  description: z.string().optional(),
-  /** File input content (UTF-8 text or base64 binary). */
-  content: z.string().default(''),
-  /** Literal value for string inputs. */
-  value: z.string().optional(),
-  encoding: z.enum(['utf8', 'base64']).default('utf8'),
+export const stringParametersSchema = z.object({
+  path: z.string().min(1),
+  entries: z.array(stringParameterSchema).min(1),
 });
-export type InitialInputDocument = z.infer<typeof initialInputDocumentSchema>;
+export type StringParameters = z.infer<typeof stringParametersSchema>;
 
 export const aiSpecSchema = z.object({
   /**
@@ -126,7 +110,7 @@ export const workflowNodeSchema = z.object({
   title: z.string().min(1),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
-  outputs: z.array(ioSpecSchema).default([]),
+  string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
@@ -148,12 +132,9 @@ export const edgeSchema = z.object({
 });
 export type EdgeDefinition = z.infer<typeof edgeSchema>;
 
-export const workflowDefaultsSchema = z.object({
-  max_rounds: z.number().int().positive().default(3),
-  ai_retries: z.number().int().nonnegative().default(2),
-  ai_timeout_seconds: z.number().int().positive().default(1800),
-});
-export type WorkflowDefaults = z.infer<typeof workflowDefaultsSchema>;
+export const DEFAULT_MAX_ROUNDS = 3;
+export const DEFAULT_AI_RETRIES = 2;
+export const DEFAULT_AI_TIMEOUT_SECONDS = 1800;
 
 export const workflowDefinitionSchema = z.object({
   schema: z.literal('workflow-definition/v1'),
@@ -161,11 +142,8 @@ export const workflowDefinitionSchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
-  /** Documents copied into `workspace/` whenever a project is created. */
-  initial_inputs: z.array(initialInputDocumentSchema).default([]),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
-  defaults: workflowDefaultsSchema.optional(),
   nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   rework: z.record(z.string(), z.string()).default({}),
@@ -193,7 +171,7 @@ export const nodeSchema = z.object({
   description: z.string().optional(),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
-  outputs: z.array(ioSpecSchema).default([]),
+  string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
@@ -215,10 +193,8 @@ export const workflowLibraryEntrySchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
-  initial_inputs: z.array(initialInputDocumentSchema).default([]),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
-  defaults: workflowDefaultsSchema.optional(),
   /** Node-library ids in this workflow. Each node may appear at most once. */
   nodes: z.array(workflowNodeIdSchema).min(1),
   edges: z.array(edgeSchema).default([]),
@@ -237,7 +213,6 @@ export const projectWorkflowSchema = z.object({
   schema: z.literal('workflow/v1'),
   name: z.string().min(1),
   description: z.string().optional(),
-  defaults: workflowDefaultsSchema,
   nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   rework: z.record(z.string(), z.string()).default({}),
@@ -267,7 +242,7 @@ export const nodeSummarySchema = z.object({
   description: z.string().optional(),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
-  outputs: z.array(ioSpecSchema).default([]),
+  string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),

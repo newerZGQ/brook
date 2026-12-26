@@ -319,8 +319,7 @@ describe('Agent conversations', () => {
         name: 'Agent Created Node',
         pass_method: 'ai_ready',
         inputs: [],
-        outputs: [{ path: 'artifacts/agent.md', required: true }],
-        ai: { agent: 'fake', prompt: 'Draft it.', skills: [] },
+        ai: { agent: 'fake', prompt: 'Draft it to artifacts/agent.md.', skills: [] },
       },
     })) as { id: string; revision: number; ai: { prompt: string } };
     expect(createdNode.id).toBe('agent-created-node');
@@ -358,7 +357,6 @@ describe('Agent conversations', () => {
         nodes: [createdNode.id],
         edges: [],
         rework: {},
-        initial_inputs: [],
       },
     })) as { id: string; revision: number };
     expect(workflow.id).toBe('agent-created-workflow');

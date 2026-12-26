@@ -1,11 +1,14 @@
 import {
+  DEFAULT_AI_RETRIES,
+  DEFAULT_AI_TIMEOUT_SECONDS,
+  DEFAULT_MAX_ROUNDS,
   workflowLibraryEntrySchema,
   workflowDefinitionSchema,
-  workflowDefaultsSchema,
   type EdgeDefinition,
   type WorkflowNode,
   type NodeDefinition,
   type IoSpec,
+  type StringParameters,
   type ValidationIssue,
   type ValidationResult,
   type ProjectWorkflow,
@@ -43,17 +46,11 @@ export interface WorkflowGraphInfo {
   topo: string[];
 }
 
-export function resolveDefaults(workflow: WorkflowDefinition) {
-  return workflowDefaultsSchema.parse(workflow.defaults ?? {});
-}
-
 export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): ProjectWorkflow {
-  const defaults = resolveDefaults(workflow);
   const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
     ...node,
     inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
-    outputs: node.outputs.map((io) => ({ ...io, required: io.required ?? false })),
-    max_rounds: node.max_rounds ?? defaults.max_rounds,
+    max_rounds: node.max_rounds ?? DEFAULT_MAX_ROUNDS,
     worker: node.worker ?? workflow.worker ?? 'local',
     ...(node.ai
       ? {
@@ -66,8 +63,8 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
               : {}),
             ...(node.ai.maxTokens ? { maxTokens: node.ai.maxTokens } : {}),
             prompt: node.ai.prompt,
-            retries: node.ai.retries ?? defaults.ai_retries,
-            timeout_seconds: node.ai.timeout_seconds ?? defaults.ai_timeout_seconds,
+            retries: node.ai.retries ?? DEFAULT_AI_RETRIES,
+            timeout_seconds: node.ai.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
             ...(node.ai.ask_user_level
               ? { ask_user_level: node.ai.ask_user_level }
               : {}),
@@ -80,8 +77,8 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           script: {
             language: 'typescript' as const,
             source: node.script.source,
-            retries: node.script.retries ?? defaults.ai_retries,
-            timeout_seconds: node.script.timeout_seconds ?? defaults.ai_timeout_seconds,
+            retries: node.script.retries ?? DEFAULT_AI_RETRIES,
+            timeout_seconds: node.script.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
@@ -90,8 +87,8 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           push: {
             source: node.push.source,
             target: node.push.target,
-            retries: node.push.retries ?? defaults.ai_retries,
-            timeout_seconds: node.push.timeout_seconds ?? defaults.ai_timeout_seconds,
+            retries: node.push.retries ?? DEFAULT_AI_RETRIES,
+            timeout_seconds: node.push.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
@@ -100,8 +97,8 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           pull: {
             source: node.pull.source,
             target: node.pull.target,
-            retries: node.pull.retries ?? defaults.ai_retries,
-            timeout_seconds: node.pull.timeout_seconds ?? defaults.ai_timeout_seconds,
+            retries: node.pull.retries ?? DEFAULT_AI_RETRIES,
+            timeout_seconds: node.pull.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
@@ -110,7 +107,6 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
     schema: 'workflow/v1',
     name: workflow.name,
     ...(workflow.description ? { description: workflow.description } : {}),
-    defaults,
     nodes,
     edges: workflow.edges,
     rework: workflow.rework,
@@ -179,9 +175,7 @@ export function resolveWorkflowEntry(
     name: entry.name,
     revision: entry.revision,
     ...(entry.description ? { description: entry.description } : {}),
-    initial_inputs: entry.initial_inputs,
     ...(entry.worker ? { worker: entry.worker } : {}),
-    ...(entry.defaults ? { defaults: entry.defaults } : {}),
     nodes: resolvedNodes,
     edges: entry.edges,
     rework: entry.rework,
@@ -278,7 +272,7 @@ export function checkIoPath(p: string, kind: 'input' | 'output'): string | undef
   if (kind === 'output') {
     if (normalized !== p) return 'path must be normalized';
     if (normalized === 'records' || normalized.startsWith('records/')) {
-      return 'outputs cannot be written under records/';
+      return 'path cannot target records/';
     }
     return undefined;
   }
@@ -291,14 +285,60 @@ export function isReservedWorkspacePath(p: string): boolean {
   return normalized === 'records' || normalized.startsWith('records/');
 }
 
-export function checkInitialInputPath(p: string): string | undefined {
-  const problem = checkIoPath(p, 'input');
-  if (problem) return problem;
-  if (p.endsWith('/')) return 'initial inputs must be files, not directories';
-  if (p === 'records' || p.startsWith('records/')) {
-    return 'initial inputs cannot be written under records/';
+export function validateStringParams(
+  nodeId: string,
+  params: StringParameters,
+): ValidationIssue[] {
+  const errors: ValidationIssue[] = [];
+  const pathProblem = checkIoPath(params.path, 'input');
+  if (pathProblem) {
+    errors.push({
+      code: 'invalid_string_params_path',
+      message: `node "${nodeId}" string parameters file (${params.path}): ${pathProblem}`,
+      nodeId,
+      path: 'string_params.path',
+      severity: 'error',
+    });
+  } else if (params.path.endsWith('/')) {
+    errors.push({
+      code: 'invalid_string_params_path',
+      message: `node "${nodeId}" string parameters path must be a file: ${params.path}`,
+      nodeId,
+      path: 'string_params.path',
+      severity: 'error',
+    });
+  } else if (isReservedWorkspacePath(params.path)) {
+    errors.push({
+      code: 'invalid_string_params_path',
+      message: `node "${nodeId}" string parameters file cannot be under records/`,
+      nodeId,
+      path: 'string_params.path',
+      severity: 'error',
+    });
   }
-  return undefined;
+  const seen = new Set<string>();
+  for (const [i, entry] of params.entries.entries()) {
+    if (/[\s{}]/.test(entry.name)) {
+      errors.push({
+        code: 'invalid_string_params_name',
+        message: `node "${nodeId}" string parameter name must not contain spaces or braces: ${entry.name}`,
+        nodeId,
+        path: `string_params.entries.${i}.name`,
+        severity: 'error',
+      });
+    }
+    if (seen.has(entry.name)) {
+      errors.push({
+        code: 'duplicate_string_params_name',
+        message: `node "${nodeId}" declares string parameter "${entry.name}" more than once`,
+        nodeId,
+        path: `string_params.entries.${i}.name`,
+        severity: 'error',
+      });
+    }
+    seen.add(entry.name);
+  }
+  return errors;
 }
 
 export function validateWorkflowDefinition(
@@ -332,90 +372,6 @@ export function validateWorkflowDefinition(
   }
   if (workflow.nodes.length === 0) {
     errors.push({ code: 'no_nodes', message: 'workflow must define at least one node', severity: 'error' });
-  }
-
-  const seenInitialInputPaths = new Set<string>();
-  const seenInitialInputNames = new Set<string>();
-  for (const [i, doc] of workflow.initial_inputs.entries()) {
-    if (doc.type === 'string') {
-      const path = doc.path ?? '';
-      const name = doc.name?.trim() ?? '';
-      const label = `initial input #${i + 1}${path ? ` (${path})` : ''}`;
-      const pathProblem = checkInitialInputPath(path);
-      if (pathProblem) {
-        errors.push({
-          code: 'invalid_initial_input_path',
-          message: `${label}: ${pathProblem}`,
-          severity: 'error',
-        });
-      }
-      if (seenInitialInputPaths.has(path)) {
-        errors.push({
-          code: 'duplicate_initial_input',
-          message: `${label}: initial input paths must be unique`,
-          severity: 'error',
-        });
-      }
-      seenInitialInputPaths.add(path);
-      if (!name) {
-        errors.push({
-          code: 'invalid_initial_input_name',
-          message: `${label}: string initial input must declare a name`,
-          severity: 'error',
-        });
-      } else {
-        if (/[\s{}]/.test(name)) {
-          errors.push({
-            code: 'invalid_initial_input_name',
-            message: `${label}: string initial input names must not contain spaces or braces`,
-            severity: 'error',
-          });
-        }
-        if (seenInitialInputNames.has(name)) {
-          errors.push({
-            code: 'duplicate_initial_input',
-            message: `${label}: initial input names must be unique`,
-            severity: 'error',
-          });
-        }
-        seenInitialInputNames.add(name);
-      }
-      if (!(doc.value ?? '').trim()) {
-        errors.push({
-          code: 'initial_input_empty',
-          message: `${label}: string initial input must not be empty`,
-          severity: 'error',
-        });
-      }
-      continue;
-    }
-    const path = doc.path ?? '';
-    const label = `initial input #${i + 1}${path ? ` (${path})` : ''}`;
-    const problem = checkInitialInputPath(path);
-    if (problem) {
-      errors.push({
-        code: 'invalid_initial_input_path',
-        message: `${label}: ${problem}`,
-        severity: 'error',
-      });
-    }
-    if (seenInitialInputPaths.has(path)) {
-      errors.push({
-        code: 'duplicate_initial_input',
-        message: `${label}: initial input paths must be unique`,
-        severity: 'error',
-      });
-    }
-    seenInitialInputPaths.add(path);
-    const bytes =
-      doc.encoding === 'base64' ? Buffer.from(doc.content, 'base64').length : doc.content.trim().length;
-    if (bytes === 0) {
-      errors.push({
-        code: 'initial_input_empty',
-        message: `${label}: initial input document must not be empty`,
-        severity: 'error',
-      });
-    }
   }
 
   const seenEdges = new Set<string>();
@@ -489,30 +445,8 @@ export function validateWorkflowDefinition(
     }
   }
 
-  const outputOwner = new Map<string, string>();
+  const stringParamsByPath = new Map<string, string>();
   for (const node of workflow.nodes) {
-    for (const [i, io] of node.outputs.entries()) {
-      const problem = checkIoPath(io.path, 'output');
-      if (problem) {
-        errors.push({
-          code: 'invalid_output_path',
-          message: `node "${node.id}" output #${i + 1} (${io.path}): ${problem}`,
-          nodeId: node.id,
-          severity: 'error',
-        });
-      }
-      const owner = outputOwner.get(io.path);
-      if (owner && owner !== node.id) {
-        errors.push({
-          code: 'duplicate_output_path',
-          message: `output "${io.path}" is declared by both "${owner}" and "${node.id}"`,
-          nodeId: node.id,
-          severity: 'error',
-        });
-      } else {
-        outputOwner.set(io.path, node.id);
-      }
-    }
     for (const [i, io] of node.inputs.entries()) {
       const problem = checkIoPath(io.path, 'input');
       if (problem) {
@@ -524,13 +458,20 @@ export function validateWorkflowDefinition(
         });
         continue;
       }
-      if (io.rework_carry) {
+    }
+    if (node.string_params) {
+      errors.push(...validateStringParams(node.id, node.string_params));
+      const signature = JSON.stringify(node.string_params.entries);
+      const other = stringParamsByPath.get(node.string_params.path);
+      if (other !== undefined && other !== signature) {
         errors.push({
-          code: 'rework_carry_on_input',
-          message: `node "${node.id}" input "${io.path}" cannot be marked rework_carry; only outputs can be carried on rework`,
+          code: 'string_params_conflict',
+          message: `string parameters file "${node.string_params.path}" is declared with different parameters by another node`,
           nodeId: node.id,
           severity: 'error',
         });
+      } else {
+        stringParamsByPath.set(node.string_params.path, signature);
       }
     }
   }

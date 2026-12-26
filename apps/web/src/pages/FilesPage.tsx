@@ -6,7 +6,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import ReactMarkdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
 import { api, errorMessage } from '../api';
-import { useDirectory, useFileContent, useProject } from '../hooks';
+import { useDirectory, useFileContent } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -16,7 +16,7 @@ import {
   Modal,
   PageHeader,
 } from '../components';
-import type { FileReadResult, ProjectResponse } from '../types';
+import type { FileReadResult } from '../types';
 
 function dirnameOf(filePath: string): string {
   const index = filePath.lastIndexOf('/');
@@ -52,7 +52,6 @@ export function FilesPage() {
   const dir = (searchParams.get('dir') ?? (selectedPath ? dirnameOf(selectedPath) : '')).replace(/^\/+|\/+$/g, '');
   const directory = useDirectory(projectId, dir);
   const fileContent = useFileContent(projectId, selectedPath ?? '');
-  const project = useProject(projectId);
 
   const [draft, setDraft] = useState('');
   const [dirty, setDirty] = useState(false);
@@ -66,21 +65,7 @@ export function FilesPage() {
   const loadedPathRef = useRef<string | null>(null);
 
   const isRecord = !!selectedPath && (selectedPath === 'records' || selectedPath.startsWith('records/'));
-  const lockedByNode = (() => {
-    if (!project.data || !selectedPath) return null;
-    for (const def of project.data.workflow.nodes) {
-      if (!def.outputs.some((o) => o.path === selectedPath)) continue;
-      const node = project.data.nodes[def.id];
-      if (
-        node?.status === 'running' &&
-        (node.phase === 'ai_drafting' || node.phase === 'awaiting_answer')
-      ) {
-        return def.title;
-      }
-    }
-    return null;
-  })();
-  const readOnly = isRecord || !!lockedByNode;
+  const readOnly = isRecord;
 
   const targetDir = dir;
 
@@ -358,11 +343,9 @@ export function FilesPage() {
                   </button>
                 </div>
               </div>
-              {(isRecord || lockedByNode) && (
+              {isRecord && (
                 <div className="banner info">
-                  {isRecord
-                    ? 'Generated record — read-only. Overwritten on the next review decision.'
-                    : `This file is being written by “${lockedByNode}” — editing is locked here.`}
+                  Generated record — read-only. Overwritten on the next review decision.
                 </div>
               )}
               {mode === 'preview' && selectedPath.endsWith('.md') ? (

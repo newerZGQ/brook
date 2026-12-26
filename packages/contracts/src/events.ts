@@ -17,7 +17,6 @@ export const eventTypeSchema = z.enum([
   'node.ai.question_asked',
   'node.ai.question_answered',
   'node.ai.question_closed',
-  'node.outputs_committed',
   'node.passed',
   'node.failed',
   'node.invalidated',

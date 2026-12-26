@@ -79,7 +79,7 @@ re-registering with the same instance id updates its existing registration. A wo
 project workspace with the same relative folder structure as the project workspace
 (`<worker-app-data>/projects/<projectId>/workspace`). Runtime installations and provider
 credentials live on the worker. File inputs are seeded into that workspace when missing;
-directory inputs and outputs stay on the worker-local workspace. The v0.6 trust boundary
+all file writes stay on the worker-local workspace. The v0.6 trust boundary
 is a trusted private network with no worker authentication or pairing.
 
 The **Workers** page manages predefined worker names in
@@ -97,9 +97,8 @@ different worker name. Q&A, owner actions, and all project writes remain on the
 coordinator.
 
 Attempt metadata, file-input seeds, logs, and session records travel as JSON bodies.
-Declared outputs are not returned to the coordinator: they stay in the worker-local
-workspace, and the worker validates required outputs there before reporting success.
-Use **push** and **pull** transfer nodes to move a file or directory between a worker
+Workspace files written on a worker stay in the worker-local workspace; they are not
+returned to the coordinator. Use **push** and **pull** transfer nodes to move a file or directory between a worker
 workspace and the coordinator project workspace when another worker needs it. Push copies
 from the node's worker workspace to a coordinator path; pull copies from a coordinator
 path to the node's worker workspace. Transfers use the same workspace-relative paths on
@@ -179,9 +178,9 @@ apply it first.
 1. Create a project from the `Requirements Development` workflow or a blueprint that
    references it (the UI defaults to a blueprint when one exists). The project is
    `not_run` until you click **Start project**.
-2. On **Files**, the workflow's initial input document is already present at
-   `inputs/requirement-notes.md`. Edit it with your requirement notes (or upload additional
-   context files), then create the intake output (`artifacts/requirement-brief.md`).
+2. On **Files**, create `inputs/requirement-notes.md` and write your requirement notes
+   (or create additional context files), then create the intake file
+   (`artifacts/requirement-brief.md`).
 3. Open **Requirement Intake** and click **Submit**. `PRD Draft` enters `Running` and the
    AI automation drafts automatically — there is no Generate button.
 4. Review and **Approve**, **Request changes**, or **Reject**. Request changes requires a
@@ -198,7 +197,7 @@ Review → Technical Design → Technical Review → Final Approval.
 ## Nodes and workflows
 
 The Node Library supports **reusable nodes** stored under
-`<app-data>/nodes/` that capture one node's pass method, declared inputs/outputs, automation
+`<app-data>/nodes/` that capture one node's pass method, declared inputs, string parameters, automation
 (none, AI, or TypeScript script), AI prompt, agent runtime, model, retries, timeout,
 `ask_user_level`, selected skills, and max rounds. Workflows store only node ids; they
 reference the node library instead of copying node definitions. In the workflow editor,
@@ -234,10 +233,10 @@ snapshots. Deleted built-in entries are not recreated on restart.
 A workflow node can select an execution worker, either through the workflow default or a
 node override. The editor uses a selection list containing `local`, worker presets, and
 currently registered worker names. A preset can be created on the Workers page before a
-worker registers under that name. Remote attempts keep declared outputs in the
-worker-local workspace and validate them there; output files are not returned to the
-coordinator unless a push transfer node copies them there. A pull transfer node on the
-destination worker copies coordinator files into its local workspace.
+worker registers under that name. Remote attempts write files in the worker-local
+workspace; those files are not returned to the coordinator unless a push transfer node
+copies them there. A pull transfer node on the destination worker copies coordinator
+files into its local workspace.
 
 A **blueprint** composes one or more workflow references into a reusable project flow.
 Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
@@ -259,39 +258,42 @@ removed node are reported as invalid and block project creation until the owner 
 them. Existing projects never change. Duplicate a blueprint if the old assembly must
 remain available for future projects.
 
-## Workflow initial inputs
+## Node inputs, string parameters, and workspace files
 
-A workflow may define any number of **initial inputs**, including zero. A workflow
-may carry any mix of `file` and `string` inputs.
+Workflows contain only node references, edges, and rework targets. They have no
+workflow-level inputs, outputs, string parameters, or default configuration. Each node
+owns its declared `inputs`, `string_params`, prompt, automation settings, and limits.
+Nodes may declare zero inputs and zero string parameters.
 
-- **File inputs** are documents such as Markdown/plain-text files created in the workflow
-  editor, uploaded files stored in the workflow definition as base64, or files copied from
-  an existing project's workspace (**Choose existing file…**). Each file input has a
-  workspace-relative path and an optional description; the editor defaults to paths under
-  `inputs/`, but any workspace folder (for example a team folder) is allowed.
-- **String inputs** are literal values with a unique name, a workspace-relative JSON file
-  path, a value, and an optional description. Each string input is materialized as its own
-  JSON file containing a key/value object (for example `inputs/tone.json` with
-  `{"tone":"concise"}`). Node prompts can reference a string input as `{{name}}` (for
-  example `{{tone}}`); the value is read from the workspace JSON file at attempt time, and
-  unknown references are left untouched. Script automations receive the same values as
-  `ctx.variables`.
+**File inputs** are workspace-relative file or directory paths with a required flag and a
+human-editable description. The Node Library editor shows and edits that description.
 
-Creating a project writes every initial input into that project's `workspace/` at its
-declared path before the project starts (string inputs are written as JSON files). The
-project then owns those files: later workflow edits and other projects do not affect them.
-The project page lists the workflow's initial inputs and lets the owner edit each input's
-file content or string value in place; string edits rewrite the JSON key/value file.
-The built-in Requirements Development workflow ships with `inputs/requirement-notes.md` for
-the owner to fill in. Workflow validation rejects duplicate paths or string names, paths
-that escape the workspace or target the system-managed `records/` folder, or empty file
-contents/string values. Initial inputs are workflow-level; nodes do not carry them.
-Node inputs and outputs also have no minimum or maximum count; nodes may declare zero
-inputs and zero outputs.
+**String parameters** are entries with a unique name, an initial value, and an editable
+description. All string parameters for one node are stored in one workspace JSON file
+whose path is `string_params.path` (a flat `{"name":"value"}` object). Creating a project
+writes each node's parameter file at its declared path. Node prompts reference values as
+`{{name}}`; values are read from the current workspace JSON file at attempt time, so the
+owner can edit them on **Files**. Descriptions are edited in the Node Library and are not
+written into the JSON file. Script nodes can read the parameter file directly (for
+example with `ctx.readArtifact('inputs/params.json')`).
 
-Node inputs and outputs accept any workspace-relative path. There is no required folder
+There is no `outputs` field or output contract. Automation can create or modify any file
+in the workspace except system-managed `records/`; the stage prompt names the files to
+produce or change.
+
+Whichever node is placed first is the starting node; there is no special initial-node
+type. Its declared inputs are the project's initial inputs: create those files in the
+project's `workspace/` on the **Files** page (or through the files API) before the node
+can run. Required inputs gate the node, so a missing required input leaves it waiting
+with `missing_inputs`. Creating a project does not seed file inputs; it only writes each
+node's configured string-parameter JSON file.
+
+Limits such as max rounds, retries, and timeouts live on the node that automates the
+step. Unset values use the built-in defaults (3 rounds, 2 retries, 1800 seconds).
+
+Node inputs accept any workspace-relative path. There is no required folder
 layout: different teams can keep files in different folders. Only `records/` is reserved
-for system-generated files. Inputs and outputs may be files or directories, and automation
+for system-generated files. Inputs may be files or directories, and automation
 may read and write them in place; the stage prompt tells the agent whether an input should
 be modified. Inputs are not copied into attempt materials and directories are not
 enumerated by the workflow discovery tools.
@@ -299,7 +301,7 @@ enumerated by the workflow discovery tools.
 Each execution worker uses its own persistent local workspace with the same relative folder
 structure. Directory contents must exist locally on the worker that runs the node. File
 inputs that are absent from a remote worker's workspace may be seeded from the coordinator.
-Outputs are written directly to the active worker's workspace. **Push** and **pull** nodes
+Workspace changes are written directly to the active worker's workspace. **Push** and **pull** nodes
 consequently have a direction: push must run on the worker that holds the source files and
 writes the coordinator workspace; pull runs on the worker that should receive the files.
 
@@ -317,7 +319,7 @@ are overwritten. `Owner submit` and `Review` still wait for the owner.
 A script automation contains inline TypeScript source. Brook writes the source into the
 attempt material directory and runs it with Node.js (TypeScript transform enabled). A
 top-level script runs normally; a default export (or named `run`) receives a context object
-with metadata, the declared inputs/outputs, configured variables as `env`, material paths,
+with metadata, the declared inputs, configured environment as `env`, material paths,
 and helpers `readInput(path)`, `readArtifact(path)`, and `writeArtifact(path, content)`.
 For example:
 
@@ -335,7 +337,7 @@ Scripts receive the configured environment as `process.env` (in addition to the 
 values in `ctx.env`). Scripts run with the node workspace as their working directory;
 `BROOK_INPUTS_DIR`, `BROOK_CURRENT_DIR`, `BROOK_STAGING_DIR`, and `BROOK_WORKSPACE_DIR`
 all point at that workspace. `ctx.readInput`, `ctx.readArtifact`, and `ctx.writeArtifact`
-read and write declared workspace paths directly.
+read declared inputs and read or write workspace files directly; `records/` is read-only.
 
 Settings includes an **Environment variables** editor in `.env` format (`KEY=value` per
 line, with `#` comment lines and quoted values). The map is stored under `env` in
@@ -345,20 +347,16 @@ stored value and deleting a line removes the variable. Scripts always receive th
 values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
 left literal. Values injected into prompts are sent to the selected agent runtime.
 
-## Rework documents and generic rework
+## Generic rework
 
 Any node can be a rework origin, and any ancestor node can be its target. In addition to
 the review-node **Request changes** shortcut, every non-entry node shows **Rework from
 upstream…**; the UI lists all ancestors with an impact preview and confirms through an
 impact token tied to the current project revision.
 
-An output can be marked with `rework_carry: true` in a workflow or node. When that
-node creates a rework request, each marked output that exists is snapshotted into the
-request (`progress/change-requests/<id>.json`). The target's next AI attempt receives those
-snapshots as read-only `reworkDocuments` in its prompt; they are not declared inputs and do
-not add graph dependencies. The output content is still defined solely by the node's own
-prompt or owner edits. A rework request resolves when its source node passes again, and a
-newer request from the same source supersedes older open requests.
+A rework note is required and is included in the target prompt. A rework request resolves
+when its source node passes again, and a newer request from the same source supersedes
+older open requests.
 
 Generic rework resets the target and every already-run descendant (passed, failed, or
 running) into new rounds, gates the descendants, aborts active attempts for those nodes,
@@ -584,8 +582,7 @@ deployment exposes a different model route.
 Codex support is built in (`@brook/adapter-codex`) and uses the official
 `@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the node
 workspace with `workspace-write`, no network, no web search, and no approval prompts.
-Declared inputs and outputs are read and written in place; outputs are validated in the
-worker-local workspace after the attempt.
+Workspace files are read and written in place; `records/` is read-only.
 
 ```yaml
 agentRuntimes:
@@ -655,17 +652,15 @@ Core rules implemented:
 - `Reopen` cascades through all passed downstream nodes and confirms an impact token tied
   to the project revision (stale confirmation returns 409).
 - Generic rework can start from any node to any ancestor, resets passed, failed, and
-  running descendants, and carries snapshots of outputs marked `rework_carry` into the
-  target attempt's prompt. It uses the same impact-token confirmation and leaves parallel
-  branches untouched.
+  running descendants, and requires a rework note that is included in the target attempt's
+  prompt. It uses the same impact-token confirmation and leaves parallel branches untouched.
 - `Reject` fails the node with reason `rejected` and does not advance downstream nodes.
 - `Retry` is an explicit owner override that starts a new round and bypasses `max_rounds`;
   automatic round starts enforce the configured cap.
 - AI retries are attempts inside a round (`retries + 1` attempts), not new rounds. Timeout,
-  adapter failure, contract failure, and restart loss all follow the same retry policy.
-- Attempts read and write declared workspace paths directly. Required outputs are validated
-  after a successful attempt, on the coordinator for local attempts and on the worker for
-  remote attempts. Because writes are direct, a failed attempt can leave partial changes.
+  adapter failure, and restart loss all follow the same retry policy.
+- Attempts read and write workspace files directly. There is no declared-output contract;
+  because writes are direct, a failed attempt can leave partial changes.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
   node/project/workflow revisions for optimistic concurrency.
@@ -675,23 +670,23 @@ Core rules implemented:
   and treats interrupted attempts as failed attempts (`agent_lost_on_restart`).
 - Per-project AI attempts are serialized (one attempt per project); the global cap is
   `ai.concurrency` (default 1).
-- File edits never pass/fail/reopen a node. Declared outputs of a node in `ai_drafting`
-  are locked for in-app editing (409). Direct workspace edits remain possible and may be
-  overwritten by a successful attempt. Records are read-only through the API.
+- File edits never pass/fail/reopen a node. Workspace edits remain possible while an
+  automation runs and may be overwritten by a successful attempt. Records are read-only
+  through the API.
 - Workflow, node, blueprint, and skill libraries live in the application-level data
   directory and reference each other by id. Project creation resolves those references
   into one frozen `progress/workflow.yaml`, copies selected skills into `progress/skills/`,
   and records the workflow SHA-256; later library edits do not affect existing projects.
   Tampering with the copied workflow makes the project read-only (digest mismatch).
 - Worker dispatch preserves the single project attempt rule. A node waits for its named
-  worker without starting an execution timeout. Remote outputs stay in the worker-local
-  project workspace and are validated there instead of being returned to the coordinator.
+  worker without starting an execution timeout. Remote workspace files stay in the
+  worker-local project workspace instead of being returned to the coordinator.
 
 Project layout:
 
 ```text
 workspace/
-  ...            # arbitrary workspace-relative input/output paths
+  ...            # arbitrary workspace paths, including node parameter files
   records/       # system-generated records (read-only through the API)
 progress/
   project.yaml
@@ -785,26 +780,25 @@ Implemented test layers:
   activations, review/AI phases, missing inputs, Request changes propagation, Reopen
   cascade, generic rework reset, max rounds, Retry override, not_run gating.
 - `packages/core/test/nodes.test.ts` — node tests: validation (including the
-  question level and rework_carry), built-in nodes, revisioned updates, and duplication.
+  question level and string parameters), built-in nodes, revisioned updates, and duplication.
 - `packages/core/test/workflow-planning.test.ts` — worker placement precedence, return
   return-path inheritance, and rejection of a missing downstream return selection.
 - `packages/core/test/config-migration.test.ts` — legacy library path-key and directory
   migration to `workflows` and `nodes`.
 - `packages/agent-adapter-kit/test/kit.test.ts` — shared adapter-kit tests for prompt
-  sections (including rework documents and skills), environment filtering, and health
-  caching.
+  sections (including skills), environment filtering, and health caching.
 - `apps/server/test/integration.test.ts` — service/API integration tests with the fake
   agent: full Requirements Development flow with rework, review records, event audit,
   reopen impact/cascade and stale-token 409, AI timeout/exhausted retries, reject/retry,
-  AI drafting edit lock, direct input upload, same-origin host-mapping access, workflow
+  workspace edits during AI drafting, direct input upload, same-origin host-mapping access, workflow
   validation/optimistic concurrency, node CRUD plus assembly into a workflow, agent
   questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop agent,
-  retry context, service-restart recovery), generic rework carrying marked documents to
-  any ancestor, agent settings redaction/update/hot-reload, plus the adapter catalog and
+  retry context, service-restart recovery), generic rework to any ancestor,
+  agent settings redaction/update/hot-reload, plus the adapter catalog and
   default SDK profile/runtime health, skill CRUD and project skill snapshots, live
   node/workflow/blueprint references and reference deletion protection, blueprint
   assembly/validation, worker
-  registration/dispatch/return (including selected return-path commit), and waiting-worker
+  registration/dispatch/completion, and waiting-worker
   cancellation.
 - `packages/adapters/dsh/test/adapter.test.ts` — 10 DSH SDK adapter tests with a stub DSH
   Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
@@ -839,7 +833,7 @@ Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
   profile files were placed in the project.
 - Started a real coordinator and a separate worker process. The node first parked in
   `waiting_for_worker`; after registration it ran on the worker, answered a coordinator-side
-  agent question, and wrote its outputs into the worker-local project workspace.
+  agent question, and wrote workspace files into the worker-local project workspace.
 
 The Playwright specs in `e2e/` exercise the SPA end to end (project creation/start, file
 uploads, AI draft, Request changes, review records, reopen confirmation, inbox, workflow

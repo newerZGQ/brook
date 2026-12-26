@@ -1,26 +1,11 @@
-import { workflowDefaultsSchema, type WorkflowLibraryEntry } from '@brook/contracts';
+import type { WorkflowLibraryEntry } from '@brook/contracts';
 
 export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowLibraryEntry = {
   schema: 'workflow-definition/v2',
   id: 'requirements-development',
   name: 'Requirements Development',
-  revision: 4,
+  revision: 5,
   description: 'Requirements intake to final approval.',
-  initial_inputs: [
-    {
-      type: 'file',
-      path: 'inputs/requirement-notes.md',
-      description: 'Initial requirement notes for the owner to fill in before submitting Requirement Intake.',
-      content:
-        '# Requirement Notes\n\nDescribe the requirement: its users, goals, constraints, and links to related documents.\n',
-      encoding: 'utf8',
-    },
-  ],
-  defaults: workflowDefaultsSchema.parse({
-    max_rounds: 3,
-    ai_retries: 2,
-    ai_timeout_seconds: 1800,
-  }),
   nodes: [
     'requirement-intake',
     'prd-draft',

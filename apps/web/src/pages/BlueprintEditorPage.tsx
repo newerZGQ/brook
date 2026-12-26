@@ -880,9 +880,13 @@ export function BlueprintEditorPage() {
                 <dd>
                   {selectedNodeInfo.node.inputs.map((input) => input.path).join(', ') || 'None'}
                 </dd>
-                <dt>Outputs</dt>
+                <dt>String params</dt>
                 <dd>
-                  {selectedNodeInfo.node.outputs.map((output) => output.path).join(', ') || 'None'}
+                  {selectedNodeInfo.node.string_params
+                    ? `${selectedNodeInfo.node.string_params.path} (${selectedNodeInfo.node.string_params.entries
+                        .map((entry) => entry.name)
+                        .join(', ')})`
+                    : 'None'}
                 </dd>
               </dl>
               <p className="muted small">

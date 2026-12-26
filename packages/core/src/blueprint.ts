@@ -1,9 +1,7 @@
 import {
   blueprintSchema,
-  workflowDefaultsSchema,
   type Blueprint,
   type BlueprintEndpoint,
-  type InitialInputDocument,
   type ProjectSource,
   type ProjectWorkflow,
   type ValidationIssue,
@@ -19,7 +17,6 @@ import {
 export interface BlueprintCompilation {
   result: ValidationResult;
   workflow?: ProjectWorkflow;
-  initialInputs: InitialInputDocument[];
   source: ProjectSource;
 }
 
@@ -45,17 +42,6 @@ export function sourceFromWorkflow(workflow: WorkflowDefinition): ProjectSource 
 
 export function projectWorkflowKey(input: { segmentIndex: number; nodeId: string }): string {
   return `seg-${input.segmentIndex + 1}-${input.nodeId}`;
-}
-
-function inputSignature(input: InitialInputDocument): string {
-  return JSON.stringify({
-    type: input.type,
-    path: input.path ?? '',
-    name: input.name ?? '',
-    content: input.type === 'file' ? input.content : '',
-    value: input.type === 'string' ? input.value ?? '' : '',
-    encoding: input.type === 'file' ? input.encoding : 'utf8',
-  });
 }
 
 function error(
@@ -108,7 +94,6 @@ export function compileBlueprint(
         })),
         warnings: [],
       },
-      initialInputs: [],
       source,
     };
   }
@@ -116,9 +101,6 @@ export function compileBlueprint(
   const blueprint = parsed.data;
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
-  const initialInputs: InitialInputDocument[] = [];
-  const initialInputPaths = new Map<string, string>();
-  const initialStringNames = new Map<string, string>();
   const compiledNodes = [];
   const compiledEdges = [];
   const compiledRework: Record<string, string> = {};
@@ -214,43 +196,6 @@ export function compileBlueprint(
       compiledRework[from] = to;
     }
 
-    for (const item of resolved.workflow.initial_inputs) {
-      const path = item.path ?? '';
-      const label = `workflow "${resolved.workflow.name}" initial input${path ? ` ${path}` : ''}`;
-      if (!path) {
-        error(errors, 'initial_input_path_missing', `${label}: path is missing`);
-        continue;
-      }
-      const previousPath = initialInputPaths.get(path);
-      if (previousPath !== undefined && previousPath !== inputSignature(item)) {
-        error(
-          errors,
-          'initial_input_conflict',
-          `${label} conflicts with another initial input at the same path`,
-        );
-        continue;
-      }
-      if (item.type === 'string') {
-        const name = item.name?.trim() ?? '';
-        if (!name) {
-          error(errors, 'initial_input_name_missing', `${label}: string name is missing`);
-          continue;
-        }
-        const previousName = initialStringNames.get(name);
-        if (previousName !== undefined && previousName !== path) {
-          error(
-            errors,
-            'initial_input_name_conflict',
-            `${label} reuses string input name "${name}" from another path`,
-          );
-          continue;
-        }
-        initialStringNames.set(name, path);
-      }
-      if (previousPath === inputSignature(item)) continue;
-      initialInputPaths.set(path, inputSignature(item));
-      initialInputs.push(item);
-    }
     const sourceSegment = source.segments.find((item) => item.key === segment.key);
     if (sourceSegment) {
       sourceSegment.workflow = {
@@ -337,8 +282,6 @@ export function compileBlueprint(
     name: blueprint.name,
     revision: 1,
     ...(blueprint.description ? { description: blueprint.description } : {}),
-    initial_inputs: initialInputs,
-    defaults: workflowDefaultsSchema.parse({}),
     nodes: compiledNodes,
     edges: compiledEdges,
     rework: compiledRework,
@@ -350,7 +293,6 @@ export function compileBlueprint(
   if (!validation.workflow || !valid) {
     return {
       result: { valid: false, errors: allErrors, warnings: allWarnings },
-      initialInputs,
       source,
     };
   }
@@ -360,12 +302,10 @@ export function compileBlueprint(
       schema: 'workflow/v1',
       name: blueprint.name,
       ...(blueprint.description ? { description: blueprint.description } : {}),
-      defaults: workflowDefaultsSchema.parse(validation.workflow.defaults ?? {}),
       nodes: validation.workflow.nodes,
       edges: validation.workflow.edges,
       rework: validation.workflow.rework,
     },
-    initialInputs,
     source,
   };
 }
