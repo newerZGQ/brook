@@ -14,7 +14,6 @@ import {
   beginNewRound,
   onNodePassed,
   passNode,
-  recheckWaitingInputs,
   startProjectNodes,
   type EngineContext,
   type WorkspaceProbe,
@@ -22,8 +21,12 @@ import {
 
 class MockProbe implements WorkspaceProbe {
   missing = new Set<string>();
+  missingParams = new Set<string>();
   inputsSatisfied(def: { id: string }) {
     return !this.missing.has(def.id);
+  }
+  parametersSatisfied(def: { id: string }) {
+    return !this.missingParams.has(def.id);
   }
 }
 
@@ -117,16 +120,25 @@ describe('workflow state machine', () => {
     expect(nodes.get('technical-design')!.phase).toBe('ai_drafting');
   });
 
-  it('waits for missing required inputs and resumes when they arrive', () => {
+  it('fails before start when required inputs are missing', () => {
     const { ctx, nodes, probe } = setup();
     probe.missing.add('requirement-intake');
     startProjectNodes(ctx);
-    expect(nodes.get('requirement-intake')!.phase).toBe('waiting_for_human');
-    expect(nodes.get('requirement-intake')!.waiting_reason).toBe('missing_inputs');
-    probe.missing.delete('requirement-intake');
-    const changed = recheckWaitingInputs(ctx);
-    expect(changed).toEqual(['requirement-intake']);
-    expect(nodes.get('requirement-intake')!.phase).toBe('human_work');
+    const node = nodes.get('requirement-intake')!;
+    expect(node.status).toBe('failed');
+    expect(node.failure_reason).toBe('missing_inputs');
+    expect(node.phase).toBeNull();
+  });
+
+  it('fails before start when required string parameters are missing', () => {
+    const { ctx, nodes, probe } = setup();
+    probe.missingParams.add('prd-draft');
+    startProjectNodes(ctx);
+    pass(ctx, 'requirement-intake', 'owner_submit');
+    const node = nodes.get('prd-draft')!;
+    expect(node.status).toBe('failed');
+    expect(node.failure_reason).toBe('missing_inputs');
+    expect(node.phase).toBeNull();
   });
 
   it('request changes invalidates affected passed nodes and gates them', () => {

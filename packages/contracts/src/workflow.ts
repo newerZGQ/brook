@@ -16,6 +16,7 @@ export const stringParameterSchema = z.object({
   name: z.string().min(1),
   value: z.string().default(''),
   description: z.string().default(''),
+  required: z.boolean().default(false),
 });
 export type StringParameter = z.infer<typeof stringParameterSchema>;
 

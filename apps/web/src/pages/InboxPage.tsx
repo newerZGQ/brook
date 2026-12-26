@@ -8,7 +8,6 @@ const kindLabels: Record<InboxItem['kind'], string> = {
   agent_question: 'Agent question',
   draft_ready: 'AI draft ready',
   node_failed: 'Node failed',
-  missing_input: 'Missing input',
 };
 
 export function InboxPage() {

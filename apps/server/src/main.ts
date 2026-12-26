@@ -59,7 +59,7 @@ async function main(): Promise<void> {
   await app.listen({ host, port });
   service.startScheduling();
   const projectRoot = config.paths.projects ?? path.join(appDataDir, 'projects');
-  const watcher = new WorkspaceWatcher(projectRoot, service, hub, log);
+  const watcher = new WorkspaceWatcher(projectRoot, hub, log);
   await watcher.start();
   console.log(`Brook is listening on http://${host}:${port}`);
   console.log(`App data: ${appDataDir}`);

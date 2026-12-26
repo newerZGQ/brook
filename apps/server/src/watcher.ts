@@ -1,12 +1,10 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
-import type { ProductService } from '@brook/core';
 import type { SseHub } from './sse.js';
 
 /**
  * Watches every project's workspace/ for direct edits and input uploads. File
- * changes only invalidate UI caches and re-check nodes waiting on inputs; they
- * never pass, fail, or reopen a node.
+ * changes only invalidate UI caches; they never pass, fail, or reopen a node.
  */
 export class WorkspaceWatcher {
   private watcher: FSWatcher | undefined;
@@ -15,7 +13,6 @@ export class WorkspaceWatcher {
 
   constructor(
     private readonly projectRoot: string,
-    private readonly service: ProductService,
     private readonly hub: SseHub,
     private readonly log: (message: string, details?: Record<string, unknown>) => void = () => undefined,
   ) {}
@@ -49,9 +46,6 @@ export class WorkspaceWatcher {
         type: 'workspace.changed',
         projectId,
         at: new Date().toISOString(),
-      });
-      void this.service.notifyWorkspaceChanged(projectId).catch((err) => {
-        this.log('input re-check failed', { projectId, error: String((err as Error).message) });
       });
     }, 200);
     this.timers.set(projectId, timer);

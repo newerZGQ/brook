@@ -847,9 +847,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       service,
       project.project.id,
       (s) =>
-        s.nodes.stage?.status === 'running' &&
-        s.nodes.stage.phase === 'waiting_for_human' &&
-        s.nodes.stage.waiting_reason === 'missing_inputs',
+        s.nodes.stage?.status === 'failed' &&
+        s.nodes.stage.failure_reason === 'missing_inputs',
     );
   });
 
@@ -928,8 +927,13 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const string_params = {
       path: 'inputs/params.json',
       entries: [
-        { name: 'tone', value: 'concise', description: 'Tone of voice for the document' },
-        { name: 'audience', value: 'developers', description: 'Primary reader' },
+        {
+          name: 'tone',
+          value: 'concise',
+          description: 'Tone of voice for the document',
+          required: true,
+        },
+        { name: 'audience', value: 'developers', description: 'Primary reader', required: true },
       ],
     };
     const node = {
@@ -960,6 +964,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(nodeResponse.json().string_params.entries[0].description).toBe(
       'Tone of voice for the document',
     );
+    expect(nodeResponse.json().string_params.entries[0].required).toBe(true);
 
     const created = await app.inject({
       method: 'POST',
@@ -984,7 +989,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       url: `/api/projects/${projectId}/files/content`,
       payload: {
         path: 'inputs/params.json',
-        content: '{"tone":"formal","audience":"executives"}\n',
+        content: '{"audience":"executives"}\n',
       },
     });
     expect(edited.statusCode).toBe(200);
@@ -995,6 +1000,31 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: {},
     });
     expect(start.statusCode).toBe(200);
+    await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.nodes['params-draft']?.status === 'failed' &&
+        s.nodes['params-draft'].failure_reason === 'missing_inputs',
+    );
+    const restore = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${projectId}/files/content`,
+      payload: {
+        path: 'inputs/params.json',
+        content: '{"tone":"formal","audience":"executives"}\n',
+      },
+    });
+    expect(restore.statusCode).toBe(200);
+    const failedNode = await getNode(app, projectId, 'params-draft');
+    const retry = await action(
+      app,
+      projectId,
+      'params-draft',
+      'retry',
+      failedNode.state.revision,
+    );
+    expect(retry.statusCode).toBe(200);
     await waitFor(service, projectId, (s) => s.nodes['params-draft']?.status === 'passed');
     const output = await app.inject({
       method: 'GET',

@@ -135,7 +135,6 @@ function availableActions(
       node.phase !== 'ai_drafting' &&
       node.phase !== 'awaiting_answer' &&
       node.phase !== 'waiting_for_worker' &&
-      node.phase !== 'waiting_for_human' &&
       probe.inputsSatisfied(def)
     ) {
       actions.push('submit');

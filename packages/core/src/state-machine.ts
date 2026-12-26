@@ -15,6 +15,7 @@ import { hasAutomatedWorker } from './worker.js';
 
 export interface WorkspaceProbe {
   inputsSatisfied(node: WorkflowNode): boolean;
+  parametersSatisfied(node: WorkflowNode): boolean;
 }
 
 export interface EngineContext {
@@ -139,8 +140,15 @@ export function activateNode(ctx: EngineContext, node: NodeState): void {
   if (node.status !== 'running') return;
   const def = nodeDef(ctx, node.node_id);
   const targetWorker = def.worker ?? 'local';
-  if (targetWorker === 'local' && !ctx.probe.inputsSatisfied(def)) {
-    setNodePhase(ctx, node, 'waiting_for_human', 'missing_inputs');
+  if (!ctx.probe.parametersSatisfied(def)) {
+    failNode(ctx, node, 'missing_inputs');
+    return;
+  }
+  if (
+    (targetWorker === 'local' || !hasAutomatedWorker(def)) &&
+    !ctx.probe.inputsSatisfied(def)
+  ) {
+    failNode(ctx, node, 'missing_inputs');
     return;
   }
   const workerDone = hasAutomatedWorker(def) && node.ai.completed_round === node.round;
@@ -193,9 +201,6 @@ function resumeGatedNode(ctx: EngineContext, node: NodeState): void {
     node.waiting_reason = null;
     activateNode(ctx, node);
     return;
-  }
-  if (node.phase === 'waiting_for_human' && node.waiting_reason === 'missing_inputs') {
-    activateNode(ctx, node);
   }
 }
 
@@ -403,20 +408,4 @@ export function computeReopenImpact(
 
 export function applyReopen(ctx: EngineContext, nodeId: string): string[] {
   return invalidateFrom(ctx, nodeId, undefined, 'reopen');
-}
-
-export function recheckWaitingInputs(ctx: EngineContext): string[] {
-  const changed: string[] = [];
-  for (const id of ctx.graph.topo) {
-    const node = ctx.nodes.get(id);
-    if (!node) continue;
-    if (node.status !== 'running') continue;
-    if (node.phase !== 'waiting_for_human' || node.waiting_reason !== 'missing_inputs') continue;
-    if (!allPredsPassed(ctx, id)) continue;
-    const def = nodeDef(ctx, id);
-    if (!ctx.probe.inputsSatisfied(def)) continue;
-    activateNode(ctx, node);
-    changed.push(id);
-  }
-  return changed;
 }

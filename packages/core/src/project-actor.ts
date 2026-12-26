@@ -83,7 +83,6 @@ import {
   failNode,
   nodeDef,
   passNode,
-  recheckWaitingInputs,
   setNodePhase,
   startProjectNodes,
   type EngineContext,
@@ -1072,10 +1071,9 @@ export class ProjectActor {
       if (
         node.phase === 'ai_drafting' ||
         node.phase === 'awaiting_answer' ||
-        node.phase === 'waiting_for_worker' ||
-        node.phase === 'waiting_for_human'
+        node.phase === 'waiting_for_worker'
       ) {
-        throw stateConflict('Submit is not available while AI is running or inputs are missing', {
+        throw stateConflict('Submit is not available while AI is running', {
           phase: node.phase,
         });
       }
@@ -1608,12 +1606,6 @@ export class ProjectActor {
       }
     }
     return out;
-  }
-
-  async onWorkspaceChanged(): Promise<void> {
-    await this.runCommand((c) => {
-      recheckWaitingInputs(c.engine);
-    }, { actor: { kind: 'system', id: 'watcher' } });
   }
 
   // ---------------------------------------------------------------------------
@@ -2312,7 +2304,9 @@ export class ProjectActor {
               },
               node.round,
             );
-            if (attemptNumber >= maxAttempts) {
+            if (failure.code === 'missing_inputs') {
+              failNode(c.engine, node, 'missing_inputs');
+            } else if (attemptNumber >= maxAttempts) {
               failNode(c.engine, node, 'ai_retries_exhausted');
             }
           }

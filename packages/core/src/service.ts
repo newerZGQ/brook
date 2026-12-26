@@ -1469,12 +1469,6 @@ export class ProductService {
     return actor.getSnapshot();
   }
 
-  async notifyWorkspaceChanged(projectId: string): Promise<void> {
-    const actor = this.actors.get(projectId);
-    if (!actor) return;
-    await actor.onWorkspaceChanged();
-  }
-
   getAttemptRegistry(): AttemptRegistry {
     return this.attempts;
   }

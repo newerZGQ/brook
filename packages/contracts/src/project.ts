@@ -112,7 +112,6 @@ export const inboxItemKindSchema = z.enum([
   'agent_question',
   'draft_ready',
   'node_failed',
-  'missing_input',
 ]);
 export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
 

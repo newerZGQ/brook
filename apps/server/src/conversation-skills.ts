@@ -87,7 +87,10 @@ Load this before creating or editing a Node.
 - Inputs are normalized workspace-relative paths with descriptions. Directory paths end
   with /. \`records/\` is system-managed.
 - String parameters live in one workspace JSON file referenced by \`string_params.path\`;
-  each entry has name, value, and description. Prompts reference values as \`{{name}}\`.
+  each entry has name, value, description, and a required flag. Prompts reference values
+  as \`{{name}}\`.
+- Required file inputs and required string parameters are checked before the node
+  starts; missing or empty required values fail the node with \`missing_inputs\`.
 - AI fields: ai.agent is a runtime id from config (for example dsh or codex), ai.model is
   optional, ai.skills are existing Skill ids, ai.ask_user_level is off/low/medium/high.
   Prompt must be non-empty.

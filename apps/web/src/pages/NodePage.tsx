@@ -41,6 +41,7 @@ const failureLabels: Record<string, string> = {
   ai_retries_exhausted: 'AI retries exhausted',
   aborted_by_owner: 'Stopped by owner',
   dispatch_cancelled: 'Waiting cancelled by owner',
+  missing_inputs: 'Required inputs or parameters are missing',
 };
 
 const attemptStatusLabels: Record<string, string> = {
@@ -76,7 +77,6 @@ const questionCloseLabels: Record<string, string> = {
 };
 
 const waitingLabels: Record<string, string> = {
-  missing_inputs: 'Required inputs are missing',
   upstream_rework: 'Waiting for upstream rework',
   review_rework: 'Waiting for reworked content',
   worker_unavailable: 'Waiting for its execution worker',
@@ -177,6 +177,7 @@ function StringParamsTable({
         <thead>
           <tr>
             <th>Name</th>
+            <th>Required</th>
             <th>Description</th>
           </tr>
         </thead>
@@ -186,6 +187,7 @@ function StringParamsTable({
               <td>
                 <code>{entry.name}</code>
               </td>
+              <td>{entry.required ? 'Required' : 'Optional'}</td>
               <td className="muted small">{entry.description || '—'}</td>
             </tr>
           ))}
@@ -228,15 +230,6 @@ function statusBanner(detail: NodeDetail) {
       <InfoBanner>
         AI is waiting for your answer in round {state.round}. Answer below to let the same attempt continue,
         or stop the agent to end this attempt.
-      </InfoBanner>
-    );
-  }
-  if (state.status === 'running' && state.phase === 'waiting_for_human') {
-    return (
-      <InfoBanner>
-        {waitingLabels[state.waiting_reason ?? 'missing_inputs']}. Add the required inputs in the{' '}
-        <Link to={`/projects/${detail.projectId}/files?dir=inputs`}>Files</Link> page; the node continues
-        automatically when the inputs arrive.
       </InfoBanner>
     );
   }

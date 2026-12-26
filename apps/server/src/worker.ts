@@ -16,6 +16,7 @@ import {
 import {
   WORKER_PROTOCOL_VERSION,
   createAttemptTools,
+  inputsSatisfied,
   safeResolve,
   type WorkerCompletionPayload,
   type WorkerJobPayload,
@@ -683,7 +684,13 @@ export async function runWorker(): Promise<void> {
 
       const runtime = runtimes.get(request.profile.runtimeId);
       let result: AttemptResult;
-      if (request.task.transfer) {
+      if (!inputsSatisfied(workspaceDir, request.task.inputs)) {
+        result = {
+          status: 'failed',
+          code: 'missing_inputs',
+          message: 'required inputs are missing in the worker workspace',
+        };
+      } else if (request.task.transfer) {
         result =
           request.task.transfer.kind === 'push'
             ? await runPushTransfer(

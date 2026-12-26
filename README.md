@@ -268,8 +268,8 @@ Nodes may declare zero inputs and zero string parameters.
 **File inputs** are workspace-relative file or directory paths with a required flag and a
 human-editable description. The Node Library editor shows and edits that description.
 
-**String parameters** are entries with a unique name, an initial value, and an editable
-description. All string parameters for one node are stored in one workspace JSON file
+**String parameters** are entries with a unique name, an initial value, a required flag,
+and an editable description. All string parameters for one node are stored in one workspace JSON file
 whose path is `string_params.path` (a flat `{"name":"value"}` object). Creating a project
 writes each node's parameter file at its declared path. Node prompts reference values as
 `{{name}}`; values are read from the current workspace JSON file at attempt time, so the
@@ -284,8 +284,11 @@ produce or change.
 Whichever node is placed first is the starting node; there is no special initial-node
 type. Its declared inputs are the project's initial inputs: create those files in the
 project's `workspace/` on the **Files** page (or through the files API) before the node
-can run. Required inputs gate the node, so a missing required input leaves it waiting
-with `missing_inputs`. Creating a project does not seed file inputs; it only writes each
+can run. Before a node starts, Brook checks every required file input and every required
+string parameter. If a required file or non-empty directory is absent, or a required
+parameter is missing or empty in its JSON file, the node fails immediately with
+`missing_inputs`; add the files or values and use **Retry** to start a new round. Optional
+items never block the node. Creating a project does not seed file inputs; it only writes each
 node's configured string-parameter JSON file.
 
 Limits such as max rounds, retries, and timeouts live on the node that automates the
@@ -776,8 +779,8 @@ pnpm verify     # build + tests
 
 Implemented test layers:
 
-- `packages/core/test/state-machine.test.ts` — 11 workflow state-machine tests: start,
-  activations, review/AI phases, missing inputs, Request changes propagation, Reopen
+- `packages/core/test/state-machine.test.ts` — 12 workflow state-machine tests: start,
+  activations, review/AI phases, missing-input/parameter start failures, Request changes propagation, Reopen
   cascade, generic rework reset, max rounds, Retry override, not_run gating.
 - `packages/core/test/nodes.test.ts` — node tests: validation (including the
   question level and string parameters), built-in nodes, revisioned updates, and duplication.

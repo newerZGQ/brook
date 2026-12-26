@@ -90,7 +90,7 @@ export function NodeEditorPage() {
             ...prev.string_params,
             entries: [
               ...prev.string_params.entries,
-              { name: '', value: '', description: '' },
+              { name: '', value: '', description: '', required: true },
             ],
           },
         };
@@ -99,7 +99,7 @@ export function NodeEditorPage() {
         ...prev,
         string_params: {
           path: `inputs/${prev.id}.json`,
-          entries: [{ name: '', value: '', description: '' }],
+          entries: [{ name: '', value: '', description: '', required: true }],
         },
       };
     });
@@ -403,6 +403,16 @@ export function NodeEditorPage() {
                         updateStringParameter(index, { value: event.target.value })
                       }
                     />
+                    <label className="checkbox">
+                      <input
+                        type="checkbox"
+                        checked={entry.required}
+                        onChange={(event) =>
+                          updateStringParameter(index, { required: event.target.checked })
+                        }
+                      />
+                      Required
+                    </label>
                     <button
                       type="button"
                       className="icon-button"

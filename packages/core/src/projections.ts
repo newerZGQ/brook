@@ -14,8 +14,7 @@ export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
   review_due: 1,
   draft_ready: 2,
-  missing_input: 3,
-  node_failed: 4,
+  node_failed: 3,
 };
 
 export function deriveProjectStatus(nodes: Iterable<NodeState>): ProjectStatus {
@@ -88,14 +87,6 @@ export function buildInbox(
         kind: 'draft_ready',
         round: node.round,
         aiDraft: true,
-      });
-    }
-    if (node.phase === 'waiting_for_human' && node.waiting_reason === 'missing_inputs') {
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:missing:${node.round}`,
-        kind: 'missing_input',
-        round: node.round,
       });
     }
   }
