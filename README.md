@@ -1,19 +1,37 @@
-# Brook — Long-Run Collaborative Workflow v0.8
+# Brook — From Enterprise Experience to Workflow-Driven Multi-Agent Execution v0.8
 
-A local, single-owner workflow product for fixed long-running processes with AI automations,
-human gates, explicit rounds, and file-based state. This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
+Brook is a local, single-owner product for turning the experience an enterprise already has into
+reusable, human-readable workflow assets, then letting workflows and multiple AI agents do
+the work. It combines fixed long-running processes, AI automations, human gates, explicit
+rounds, and file-based state: a team writes down how it scopes requirements, reviews a
+design, or applies a house rule once — as a Skill, Node, Workflow, or Blueprint — and every
+project that uses it executes that knowledge through AI agents, deterministic scripts, file
+transfers, and owner decisions. The Agent drawer lets the owner author those assets and
+operate projects directly through Brook tools, with the same validation and state machine
+as the UI.
+
+The result is not a chat assistant that answers one prompt at a time. It is an execution
+system with explicit work, accountable human gates, visible files, and a feedback loop:
+questions, review comments, rework, and decisions produced by real projects become the
+material for improving the next version of the workflow. The product purpose, operating
+loop, and current boundaries are in [`docs/PRODUCT-VISION.md`](docs/PRODUCT-VISION.md); the
+non-negotiable storage rules are in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
+
+This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
 multi-machine execution and project blueprint features, plus v0.7 single-registration workers
 and project-internal push/pull transfer nodes, plus v0.8 Agent conversations that edit the
 authoring libraries and operate projects through Brook tools. The documents are:
 
+- `docs/PRODUCT-VISION.md` (product purpose: capture enterprise experience, execute it with
+  workflows and multiple agents, and improve it from real project feedback)
 - `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/TECH-DESIGN-Long-Run-Collaborative-Workflow-v0.4.md`
 - `docs/PRD-Agent-User-Questions-v0.5.md`
 - `docs/PRD-Multi-Machine-Collaboration-v0.6.md`
 - `docs/PRD-Transfer-Nodes-v0.7.md`
 - `docs/PRD-Agent-Conversation-v0.8.md`
-- `docs/PRINCIPLES.md` (core principles: files are the source of truth and all project
-  content is visible to the user)
+- `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
+  is visible to the user, and captured experience is executed through workflows and agents)
 
 The earlier v0.4/v0.5 documents predate the v0.6 vocabulary: node cards are now **Nodes**,
 workflow templates are now **Workflows**, and blueprints and projects keep their names.
@@ -22,6 +40,37 @@ The product has its own Node/TypeScript service and React SPA. DeepSeek Harness 
 OpenAI Codex are AI execution and conversation runtimes behind a versioned Agent Runtime SPI,
 not the product UI or workflow engine. Both adapters use their official SDK clients
 (`@deepseek-ai/dsh-sdk-client` and `@openai/codex-sdk`).
+
+## Product intent: capture, execute, improve
+
+Brook's reason to exist is to help an enterprise turn existing experience into work that
+workflows and multiple AI agents can execute directly. The loop has three stages:
+
+1. **Capture.** Write existing know-how into the application libraries: a **Skill** for
+   standards and instructions, a **Node** for one step's inputs, parameters, prompt,
+   automation, runtime, and limits, a **Workflow** for the ordered process and human gates,
+   and a **Blueprint** for assembling several workflows into a project. Project-specific
+   context stays in the project workspace. Capture is explicit: either the owner edits the
+   asset, or the Agent drawer makes the change through validated Brook tools.
+2. **Execute.** A project compiles those definitions into a frozen workflow. Workflow nodes
+   call AI agents, deterministic scripts, or push/pull transfers, with owner submit/review
+   gates where judgment must remain human. Different nodes can select DSH, Codex, or another
+   registered runtime and model, and automated nodes can be dispatched to remote workers.
+   The v0.8 Agent drawer can also operate a project and maintain the authoring libraries
+   through the same `ProductService` methods as the UI.
+3. **Improve.** Questions, answers, review comments, change requests, rework notes, records,
+   events, and resulting workspace files stay in the project as readable files. They show
+   where a workflow or instruction needs work. The owner (or the Agent drawer) can update the
+   library, duplicate an asset to try a variant, or compose a new blueprint. New projects
+   pick up the change; existing projects keep their own frozen snapshot.
+
+"Multi-agent" here means **workflow-coordinated execution**, not an unconstrained agent
+team. One workflow can use different agent runtimes for different nodes, several workers can
+run different projects and stages, and the conversation agent can act as an author/operator
+through Brook tools. A single project still has one active automation attempt at a time, and
+owner gates remain the authority for approval and rework. See
+[`docs/PRODUCT-VISION.md`](docs/PRODUCT-VISION.md) for the full positioning and the current
+boundaries.
 
 ## Quick start (fake agent, no credentials)
 
@@ -859,5 +908,6 @@ workflow libraries and blueprints are local to the application data directory. W
 execution is supported only on a trusted private network with no worker authentication;
 the coordinator's UI must not be exposed to untrusted networks. Blueprints have no history
 or nested blueprints: projects keep their own resolved snapshot, and duplicating a
-blueprint is the way to preserve an old composition. The long-term multi-user direction remains future
-work; project/node ids and the Agent Runtime SPI are kept ready for it.
+blueprint is the way to preserve an old composition. Multi-user collaboration remains future
+work and is prioritized only where it strengthens the experience-to-execution loop;
+project/node ids and the Agent Runtime SPI are kept ready for it.

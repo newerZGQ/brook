@@ -5,10 +5,17 @@
 | 版本 | v0.8（增量，基于 v0.7） |
 | 日期 | 2026-12-21 |
 | 状态 | MVP 已实现 |
-| 基线 | `README.md`、`docs/PRINCIPLES.md`、现有 DSH / Codex 适配器 |
+| 基线 | `README.md`、`docs/PRINCIPLES.md`、`docs/PRODUCT-VISION.md`、现有 DSH / Codex 适配器 |
 | 适用范围 | 应用级 Agent 对话；修改 Skill / Node / Workflow / Blueprint 库；操作 Project |
 
 ## 0. 摘要
+
+Brook 的产品初衷是辅助企业沉淀已有经验，再让工作流和多 Agent 直接完成工作。
+v0.4–v0.7 已经提供了可复用的 Skill / Node / Workflow / Blueprint、工作流状态机、人工门禁、
+Agent 问答和多机 worker 执行；v0.8 的 Agent 对话把这个闭环变成 owner 可以直接委派工作的
+入口：Agent 不只是回答问题，而是在受控工具桥内维护经验库、创建和操作项目、执行 owner
+动作。执行仍由工作流、ProjectActor 和状态机负责，Agent 不能绕过它们。当前产品定位见
+`docs/PRODUCT-VISION.md`。
 
 每个页面右上角的 AI icon 打开右侧 Agent 浮窗；浮窗允许 owner 新建会话，选择 DSH、Codex
 （或配置好的其他支持对话的 runtime）及可选的 model、provider、reasoning effort，通过自然语言
