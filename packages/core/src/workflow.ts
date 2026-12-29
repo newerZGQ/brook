@@ -55,6 +55,7 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
   const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
     ...node,
     inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
+    outputs: (node.outputs ?? []).map((output) => ({ ...output })),
     worker: node.worker ?? workflow.worker ?? 'local',
     ...(node.ai
       ? {
@@ -301,6 +302,36 @@ export function isReservedWorkspacePath(p: string): boolean {
   return normalized === 'records' || normalized.startsWith('records/');
 }
 
+export function validateOutputSpecs(
+  nodeId: string,
+  outputs: Array<{ path: string }>,
+  hasAutomation: boolean,
+): ValidationIssue[] {
+  const errors: ValidationIssue[] = [];
+  for (const [i, output] of outputs.entries()) {
+    const problem = checkIoPath(output.path, 'output');
+    if (problem) {
+      errors.push({
+        code: 'invalid_output_path',
+        message: `node "${nodeId}" output #${i + 1} (${output.path}): ${problem}`,
+        nodeId,
+        path: `outputs.${i}.path`,
+        severity: 'error',
+      });
+    }
+  }
+  if (outputs.length > 0 && !hasAutomation) {
+    errors.push({
+      code: 'outputs_without_automation',
+      message: `node "${nodeId}" declares outputs but has no ai or script automation`,
+      nodeId,
+      path: 'outputs',
+      severity: 'error',
+    });
+  }
+  return errors;
+}
+
 export function validateStringParams(
   nodeId: string,
   params: StringParameters,
@@ -494,6 +525,9 @@ export function validateWorkflowDefinition(
 
   const stringParamsByPath = new Map<string, string>();
   for (const node of workflow.nodes) {
+    errors.push(
+      ...validateOutputSpecs(node.id, node.outputs, Boolean(node.ai || node.script)),
+    );
     for (const [i, io] of node.inputs.entries()) {
       const problem = checkIoPath(io.path, 'input');
       if (problem) {

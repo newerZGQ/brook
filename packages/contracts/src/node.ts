@@ -22,6 +22,7 @@ export const failureReasonSchema = z.enum([
   'aborted_by_owner',
   'dispatch_cancelled',
   'missing_inputs',
+  'missing_outputs',
   'agent_failed',
   'loop_stopped',
 ]);

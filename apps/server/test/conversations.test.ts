@@ -319,11 +319,20 @@ describe('Agent conversations', () => {
         name: 'Agent Created Node',
         pass_method: 'ai_ready',
         inputs: [],
+        outputs: [{ path: 'artifacts/agent.md', description: 'Agent draft' }],
         ai: { agent: 'fake', prompt: 'Draft it to artifacts/agent.md.', skills: [] },
       },
-    })) as { id: string; revision: number; ai: { prompt: string } };
+    })) as {
+      id: string;
+      revision: number;
+      ai: { prompt: string };
+      outputs: Array<{ path: string; description: string }>;
+    };
     expect(createdNode.id).toBe('agent-created-node');
     expect(createdNode.revision).toBe(1);
+    expect(createdNode.outputs).toEqual([
+      { path: 'artifacts/agent.md', description: 'Agent draft' },
+    ]);
 
     const validated = (await conversations.executeTool('brook_validate', {
       kind: 'nodes',

@@ -17,6 +17,7 @@ import {
   WORKER_PROTOCOL_VERSION,
   createAttemptTools,
   inputsSatisfied,
+  missingOutputs,
   safeResolve,
   type WorkerCompletionPayload,
   type WorkerJobPayload,
@@ -755,6 +756,20 @@ export async function runWorker(): Promise<void> {
         }
       }
       clearInterval(statusTimer);
+      if (
+        result.status === 'succeeded' &&
+        !request.task.transfer &&
+        request.task.outputs.length > 0
+      ) {
+        const missing = missingOutputs(workspaceDir, request.task.outputs);
+        if (missing.length > 0) {
+          result = {
+            status: 'failed',
+            code: 'missing_outputs',
+            message: `declared outputs are missing: ${missing.join(', ')}`,
+          };
+        }
+      }
       const payload: WorkerCompletionPayload = {
         schema: 'worker-completion/v1',
         attemptId: job.attemptId,

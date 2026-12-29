@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
-  IoSpec,
   NodeDefinition,
   ValidationIssue,
   ValidationResult,
@@ -24,6 +23,40 @@ const passMethods: Array<{ value: NodeDefinition['pass_method']; label: string }
   { value: 'ai_ready', label: 'Automation ready' },
   { value: 'review', label: 'Review' },
 ];
+
+function ReadOnlyIoSection({
+  title,
+  hint,
+  items,
+}: {
+  title: string;
+  hint: string;
+  items: Array<{ path: string; required?: boolean; description?: string }>;
+}) {
+  return (
+    <div className="sidebar-section">
+      <div className="card-head">
+        <h3>{title}</h3>
+        <span className="muted small">{hint}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="muted small">None declared.</p>
+      ) : (
+        items.map((io, index) => (
+          <div className="io-entry" key={`${io.path}-${index}`}>
+            <div className="io-row">
+              <code>{io.path}</code>
+              {io.required !== undefined && (
+                <span className="muted small">{io.required ? 'Required' : 'Optional'}</span>
+              )}
+            </div>
+            <p className="muted small">{io.description || '—'}</p>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
 
 export function NodeEditorPage() {
   const { nodeId = '' } = useParams();
@@ -75,10 +108,6 @@ export function NodeEditorPage() {
   const updateDraft = (updater: (prev: NodeDefinition) => NodeDefinition) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
-  };
-
-  const setInputs = (list: IoSpec[]) => {
-    updateDraft((prev) => ({ ...prev, inputs: list }));
   };
 
   const addStringParameter = () => {
@@ -270,72 +299,17 @@ export function NodeEditorPage() {
           </Field>
         </div>
 
-        <div className="sidebar-section">
-          <div className="card-head">
-            <h3>Inputs</h3>
-            <button
-              type="button"
-              className="button small"
-              onClick={() =>
-                setInputs([...draft.inputs, { path: '', required: true, description: '' }])
-              }
-            >
-              + Input
-            </button>
-          </div>
-          {draft.inputs.length === 0 && <p className="muted small">No declared inputs.</p>}
-          {draft.inputs.map((io, index) => (
-            <div className="io-entry" key={index}>
-              <div className="io-row">
-                <input
-                  value={io.path}
-                  placeholder="team-a/notes.md or team-a/"
-                  onChange={(event) =>
-                    setInputs(
-                      draft.inputs.map((item, i) =>
-                        i === index ? { ...item, path: event.target.value } : item,
-                      ),
-                    )
-                  }
-                />
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={io.required}
-                    onChange={(event) =>
-                      setInputs(
-                        draft.inputs.map((item, i) =>
-                          i === index ? { ...item, required: event.target.checked } : item,
-                        ),
-                      )
-                    }
-                  />
-                  Required
-                </label>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Remove input"
-                  onClick={() => setInputs(draft.inputs.filter((_item, i) => i !== index))}
-                >
-                  ×
-                </button>
-              </div>
-              <input
-                className="io-description"
-                value={io.description}
-                placeholder="Describe what this input provides"
-                onChange={(event) =>
-                  setInputs(
-                    draft.inputs.map((item, i) =>
-                      i === index ? { ...item, description: event.target.value } : item,
-                    ),
-                  )
-                }
-              />
-            </div>
-          ))}
-        </div>
+        <ReadOnlyIoSection
+          title="Inputs"
+          hint="Managed by the Agent · read-only"
+          items={draft.inputs}
+        />
+
+        <ReadOnlyIoSection
+          title="Outputs"
+          hint="Managed by the Agent · read-only"
+          items={draft.outputs}
+        />
 
         <div className="sidebar-section">
           <div className="card-head">

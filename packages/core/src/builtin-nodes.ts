@@ -14,15 +14,17 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     description: 'A human step: the owner prepares the workspace files and submits the node.',
     pass_method: 'owner_submit',
     inputs: [],
+    outputs: [],
   },
   {
     schema: 'node/v1',
     id: 'ai-draft',
     name: 'AI Draft',
-    revision: 3,
+    revision: 4,
     description: 'An AI worker prepares workspace files from the declared inputs.',
     pass_method: 'ai_ready',
     inputs: [],
+    outputs: [{ path: 'artifacts/draft.md', description: 'Draft deliverable' }],
     ai: {
       agent: 'fake',
       prompt: 'Draft the deliverable for this stage from the declared inputs and write it to artifacts/draft.md.',
@@ -38,6 +40,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     description: 'A human review gate. The owner approves or rejects the work.',
     pass_method: 'review',
     inputs: [],
+    outputs: [],
   },
   {
     schema: 'node/v1',
@@ -54,12 +57,13 @@ export const BUILTIN_NODES: NodeDefinition[] = [
       },
       { path: 'inputs/', required: false, description: 'Additional context files' },
     ],
+    outputs: [],
   },
   {
     schema: 'node/v1',
     id: 'prd-draft',
     name: 'PRD Draft',
-    revision: 2,
+    revision: 3,
     description: 'Draft the PRD from the requirement brief and declared context.',
     pass_method: 'ai_ready',
     inputs: [
@@ -70,6 +74,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
       },
       { path: 'inputs/', required: false, description: 'Additional context files' },
     ],
+    outputs: [{ path: 'artifacts/prd.md', description: 'PRD draft' }],
     ai: {
       agent: 'fake',
       model: 'fake-product-writer',
@@ -90,17 +95,19 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     inputs: [
       { path: 'artifacts/prd.md', required: true, description: 'PRD draft to review' },
     ],
+    outputs: [],
   },
   {
     schema: 'node/v1',
     id: 'technical-design',
     name: 'Technical Design',
-    revision: 2,
+    revision: 3,
     description: 'Draft the technical design from the PRD.',
     pass_method: 'ai_ready',
     inputs: [
       { path: 'artifacts/prd.md', required: true, description: 'Approved PRD' },
     ],
+    outputs: [{ path: 'artifacts/technical-design.md', description: 'Technical design' }],
     ai: {
       agent: 'fake',
       model: 'fake-engineering',
@@ -125,6 +132,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
         description: 'Technical design to review',
       },
     ],
+    outputs: [],
   },
   {
     schema: 'node/v1',
@@ -141,5 +149,6 @@ export const BUILTIN_NODES: NodeDefinition[] = [
         description: 'Final technical design',
       },
     ],
+    outputs: [],
   },
 ];

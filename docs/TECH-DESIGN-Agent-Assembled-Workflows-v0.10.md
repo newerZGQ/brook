@@ -5,7 +5,7 @@
 | 对应需求 | 会话 agent 按需组装节点并生成编排好的工作流；节点声明输出文件 |
 | 版本 | v0.10-design.1 |
 | 日期 | 2026-12-29 |
-| 状态 | 草案 |
+| 状态 | 已实现（待验收） |
 | 基线 | `README.md` v0.9、`docs/PRINCIPLES.md`、`docs/PRODUCT-VISION.md` |
 | 本版变更 | Node 增加 `outputs`；ai/script 自动化结束后校验输出文件；会话 agent 用现有工具组装节点并生成工作流；不新增编译层、plan、组件层或动态引擎 |
 
@@ -15,9 +15,11 @@
 
 1. Node 可以声明 `outputs`，每个输出只有路径和描述；`inputs` 规则保持不变。
 2. 节点仍然只有一个统一指令块：`ai.prompt`。不拆 per-port prompt section，不拆 goal/instructions。
-3. 会话 agent 可以按需创建或复用节点，再生成引用这些节点的 `Workflow`（以及既有 `Blueprint`），不需要预先存在的模板工作流。
+3. 会话 agent 可以直接用 `brook_create` 创建新节点（进入应用级节点库，不必先由 UI 预建），也可以复用现有节点，再生成引用这些节点的 `Workflow`（以及既有 `Blueprint`），不需要预先存在的模板工作流。
 4. ai/script 节点自动化成功后，引擎校验声明的 `outputs` 是否真实存在；缺失时节点失败，原因 `missing_outputs`。
 5. 保持现有边界：文件为真源、项目快照冻结、owner 门禁、workflow 状态机不变。
+6. `inputs` / `outputs` 只由会话 agent 通过工具维护；UI 对这两个字段只读展示，不提供人工编辑控件。
+7. Prompt 不单独建库，仍存于节点的 `ai.prompt`；跨节点复用的规则/指令片段放 Skill，整段 prompt 复用则复用或复制节点。
 
 **“动态”的边界：** 本方案中的动态是**作者阶段动态**——会话 agent 在用户提出需求时组装节点、生成工作流；项目创建后仍冻结为快照，执行期不改流程。不是运行期动态改图，也不是 agent 自组织团队。
 
@@ -30,12 +32,14 @@
 - NodeSpec / Component / Binding 双层，或组件库、tags、检索元数据；
 - 独立 Plan 对象、workflow 编译器、plan provenance、组件 revision/hash 绑定；
 - ExecutionProfile 资产，runtime/model/timeout 仍留在 node；
+- 独立的 Prompt 库、Prompt 模板或 Prompt 变量绑定；
 - 输入输出变量、端口 alias；
 - 新 agent 工具、plan 审批 UI；
 - 静态 I/O wiring 校验（仍由运行前 `missing_inputs` 和运行后 `missing_outputs` 兜底）；
 - push/pull、owner_submit、review 节点的 outputs 校验；
 - 旧 node 迁移逻辑；
 - 运行期动态工作流、动态 agent 团队、节点内部自编排。
+- 本次只调整 inputs/outputs 的 UI 展示；其他节点字段的编辑范围不在本方案内。
 
 ## 3. 最小模型
 
@@ -199,6 +203,8 @@ if (failure.code === 'missing_inputs') {
 4. `brook_create` / `brook_update` 创建或修改 workflow，引用节点 id、写 edges 和 coordinator；
 5. `brook_create_project` 从生成的 workflow（或 blueprint）创建项目，不自动 start。
 
+`brook_create` 的 `nodes` kind 已经支持直接创建完整节点：`value.id` 省略时由服务端生成 id，创建后返回 revision。因此不需要新工具，也不需要先通过 UI 创建节点；UI 对 inputs/outputs 只读展示不影响 agent 通过工具写入。
+
 要更新的只有内置操作指南：
 
 - `brook-author-node`：说明 `outputs` 字段、仅 ai/script、声明即要求、prompt 需引用输出路径。
@@ -207,9 +213,52 @@ if (failure.code === 'missing_inputs') {
 约束：
 
 - prompt 仍然是 `ai.prompt` 一个字符串；
+- prompt 不单独存储；Node 是复用单元。需要整段 prompt 复用时复制节点；跨节点共享的规则或指令片段放 Skill；
 - inputs/outputs 只做声明、描述、校验，不生成 prompt section；
+- inputs/outputs 由会话 agent 通过 `brook_create` / `brook_update` 写入；UI 只读展示，不提供添加、删除或编辑控件；
 - 不新增 plan/compiler，不记录额外 provenance；
 - 项目创建时继续冻结 workflow 和 skills 快照。
+
+### 6.1 复用已有节点，还是构造新节点
+
+**复用已有节点**不调用创建：在 workflow 的 `nodes` 中直接引用已有 node id 即可。原有节点可以同时被多个 workflow 引用，不需要复制。
+
+**`brook_create` 只用于构造新节点**，不是“创建已有节点”。新节点传入完整对象，`id` 省略时由服务端生成。例子：
+
+```json
+{
+  "kind": "nodes",
+  "value": {
+    "name": "PRD Draft",
+    "pass_method": "ai_ready",
+    "inputs": [
+      { "path": "inputs/requirements.md", "required": true, "description": "需求笔记" }
+    ],
+    "outputs": [
+      { "path": "artifacts/prd.md", "description": "PRD 草稿" }
+    ],
+    "ai": {
+      "agent": "dsh",
+      "prompt": "先分析 inputs/requirements.md，提取目标、用户、约束；按所选 Skill 写成 PRD，写到 artifacts/prd.md。",
+      "skills": ["prd-style"],
+      "ask_user_level": "medium"
+    }
+  }
+}
+```
+
+如果要以已有节点为起点构造新节点：
+
+- `brook_get` 读取原节点，复制并修改字段后 `brook_create`；
+- 或 `brook_duplicate` 复制成新节点，再 `brook_update`。
+
+如果要修改原节点本身，用 `brook_update`；它改的是库，未来项目生效，已有项目快照不变。
+
+### 6.2 节点库归属
+
+会话 agent 用 `brook_create` 创建的节点与 UI/API 创建的节点相同，写入应用级节点库 `<app-data>/nodes/<id>.yaml`，并出现在 Node Library；不是项目临时对象。Workflow 通过 node id 引用；项目创建时把引用节点编译进项目快照。
+
+这意味着复用和库沉淀，同时也意味着一次性的动态节点也会进库。当前版本不提供项目临时节点或 workflow inline node；被 workflow 引用的节点不能删除，删除引用后可 `brook_delete`；已有项目快照不受影响。若以后需要“只属于某项目、不进库”的节点，必须单独引入 project-scoped node/inline node 机制，这是另一个设计。
 
 ## 7. 改动文件
 
@@ -225,9 +274,9 @@ if (failure.code === 'missing_inputs') {
 | `packages/core/src/scheduler.ts` | 本地 attempt 成功后校验 outputs |
 | `apps/server/src/worker.ts` | 远程 worker attempt 成功后校验 outputs |
 | `apps/server/src/conversation-skills.ts` | 更新 `brook-author-node` / `brook-author-workflow` 指南 |
-| `apps/web/src/pages/NodeEditorPage.tsx` | 节点编辑器增加 outputs（path + description） |
+| `apps/web/src/pages/NodeEditorPage.tsx` | inputs/outputs 改为只读展示；移除或禁用人工添加、删除、编辑控件 |
 | `apps/web/src/pages/NodePage.tsx` | 展示 declared outputs；增加 `missing_outputs` 标签 |
-| `README.md` | 删除“没有 outputs”的说明，补充 outputs 与校验规则 |
+| `README.md` | 删除“没有 outputs”的说明；说明 inputs/outputs 由会话 agent 维护、UI 只读展示，并补充校验规则 |
 
 不需要改：状态机主流程、workflow/blueprint 编译结构、project 快照格式、agent adapter 协议（除 TaskPackage 字段）、conversation 工具定义。
 
@@ -243,11 +292,11 @@ if (failure.code === 'missing_inputs') {
    - 无 outputs 的节点行为不变；
    - 本地 scheduler 与远程 worker 两条路径都覆盖。
 6. **Conversation tools**：创建带 outputs 的节点、生成引用该节点的 workflow，validate/create 均通过。
-7. **UI / e2e**：节点编辑器可添加/删除 outputs；节点页显示 outputs 和失败原因。
+7. **UI / e2e**：节点编辑器和节点页对 inputs/outputs 只读展示，没有添加/删除/编辑控件；节点页显示 outputs 和失败原因。
 
 ## 9. 验收标准
 
-- Node 定义支持 `outputs`（path + description）；节点编辑器可编辑，项目快照保留。
+- Node 定义支持 `outputs`（path + description）；inputs/outputs 在 UI 只读展示，由会话 agent 写入；项目快照保留。
 - inputs 规则不变；prompt 仍为单个 `ai.prompt`，没有 per-port section 或新的 prompt 结构。
 - ai/script 节点在自动化成功后校验声明的 outputs；缺失时节点以 `missing_outputs` 失败。
 - push/pull、owner_submit、review 节点不参与 outputs 校验；无 outputs 的节点行为不变。
@@ -260,4 +309,5 @@ if (failure.code === 'missing_inputs') {
 - outputs 只允许 ai/script；push/pull 已有 source/target，人工门禁节点不产出自动化文件。
 - prompt 不自动注入 outputs；节点 prompt 必须自己写出输出路径，否则可能触发 `missing_outputs`。
 - 允许 input/output 使用同一路径；不新增原地修改标志。
+- 当前不提供 Prompt 库；若以后需要参数化 Prompt 资产，再单独设计。
 - 后续如确有需要，再单独评估：输出内容校验、新鲜度校验、transfer 输出、静态 wiring 校验、输入输出变量绑定。

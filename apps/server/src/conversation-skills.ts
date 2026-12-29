@@ -84,8 +84,13 @@ Load this before creating or editing a Node.
 - A Node has at most one automation: ai, script, push, or pull. Manual/review Nodes have none.
   \`ai_ready\` needs an automation. Push and pull must use \`ai_ready\`, and their source/target
   must both be files or both be directories (trailing slash means directory).
-- Inputs are normalized workspace-relative paths with descriptions. Directory paths end
-  with /. \`records/\` is system-managed.
+- Inputs and outputs are normalized workspace-relative paths with descriptions. Directory
+  paths end with /. \`records/\` is system-managed. Inputs may be required or optional;
+  declared outputs are always required.
+- Only ai or script Nodes may declare outputs. After automation succeeds, every declared
+  output must exist in the workspace; missing outputs fail the node with \`missing_outputs\`.
+- Inputs/outputs are managed through these tools and are read-only in the UI. The prompt
+  still references the input/output paths directly; keep all instructions in \`ai.prompt\`.
 - String parameters live in one workspace JSON file referenced by \`string_params.path\`;
   each entry has name, value, description, and a required flag. Prompts reference values
   as \`{{name}}\`.
@@ -121,6 +126,8 @@ Load this before creating or editing a Workflow.
   returned detail wrapper; keep its existing \`revision\` and stored id.
 - Edges must reference Nodes in the Workflow; the graph must be a DAG. Node input/output
   paths are declared on each referenced Node. Rely on brook_validate for the complete rules.
+- You may create new Nodes with brook_create (kind nodes) while assembling a Workflow, or
+  reuse existing Nodes when they fit; workflows reference Nodes by id.
 - If a Node definition must change, edit the Node first; workflows reference it by id.
 - Validate the complete draft with brook_validate (kind workflows), then brook_update with
   the current revision. Never edit a project's frozen workflow.yaml.

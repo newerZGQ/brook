@@ -20,6 +20,7 @@ function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
     passMethod: 'ai_ready',
     prompt: 'Do the work.',
     inputs: [],
+    outputs: [],
     openComments: [],
     askUserLevel: 'medium',
     questionLimit: 3,

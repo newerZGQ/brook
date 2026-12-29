@@ -8,6 +8,7 @@ import {
 } from '@brook/agent-runtime';
 import type { ProjectActor } from './project-actor.js';
 import { sleep } from './fs.js';
+import { missingOutputs } from './workspace-probe.js';
 import type { WorkerManager, WorkerReservation } from './worker-manager.js';
 
 export interface AttemptJob {
@@ -309,6 +310,25 @@ export class AttemptScheduler implements AttemptEnqueuer {
             message: `attempt timed out after ${job.request.timeoutMs}ms`,
           }
         : { status: 'failed', code: 'service_stopping', message: 'service stopping' };
+    }
+
+    if (
+      result.status === 'succeeded' &&
+      job.role === 'node' &&
+      !job.request.task.transfer &&
+      job.request.task.outputs.length > 0
+    ) {
+      const missing = missingOutputs(
+        job.request.materials.workspaceDir,
+        job.request.task.outputs,
+      );
+      if (missing.length > 0) {
+        result = {
+          status: 'failed',
+          code: 'missing_outputs',
+          message: `declared outputs are missing: ${missing.join(', ')}`,
+        };
+      }
     }
 
       await finishAttempt(job.attemptId, result);

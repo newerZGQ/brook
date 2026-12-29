@@ -2018,6 +2018,10 @@ export class ProjectActor {
         required: io.required,
         ...(io.description ? { description: io.description } : {}),
       })),
+      outputs: def.outputs.map((output) => ({
+        path: output.path,
+        ...(output.description ? { description: output.description } : {}),
+      })),
       openComments,
       askUserLevel,
       questionLimit,
@@ -2158,6 +2162,7 @@ export class ProjectActor {
           questions_used_before_attempt: task.questionsUsed,
           skills: task.skills.map(({ instructions: _instructions, ...skill }) => skill),
           inputs: def.inputs,
+          outputs: def.outputs,
           materials: {
             inputs: materials.inputsDir,
             current: materials.currentDir,
@@ -2540,6 +2545,7 @@ export class ProjectActor {
       passMethod: 'coordinator',
       prompt,
       inputs: [],
+      outputs: [],
       openComments: [],
       askUserLevel: 'off',
       questionLimit: 0,
@@ -3003,6 +3009,8 @@ export class ProjectActor {
             );
             if (failure.code === 'missing_inputs') {
               failNode(c.engine, node, 'missing_inputs');
+            } else if (failure.code === 'missing_outputs') {
+              failNode(c.engine, node, 'missing_outputs');
             } else {
               failNode(c.engine, node, 'agent_failed');
             }

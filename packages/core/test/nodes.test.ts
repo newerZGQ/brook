@@ -222,6 +222,74 @@ describe('reusable nodes', () => {
     expect(noOutputs.result.valid).toBe(true);
   });
 
+  it('validates declared outputs and automation constraints', () => {
+    const base = {
+      schema: 'node/v1',
+      id: 'output-node',
+      name: 'Output Node',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/out.md', description: 'Result file' }],
+      ai: { agent: 'default', prompt: 'Write the result to artifacts/out.md.' },
+    } as const;
+    const valid = validateNode(base, { profileIds: ['default'] });
+    expect(valid.result.valid).toBe(true);
+    expect(valid.node?.outputs).toEqual([
+      { path: 'artifacts/out.md', description: 'Result file' },
+    ]);
+
+    const reserved = validateNode(
+      {
+        ...base,
+        outputs: [{ path: 'records/out.md', description: 'Reserved' }],
+      },
+      { profileIds: ['default'] },
+    );
+    expect(reserved.result.valid).toBe(false);
+    expect(reserved.result.errors.map((issue) => issue.code)).toContain(
+      'invalid_output_path',
+    );
+
+    const escaping = validateNode(
+      {
+        ...base,
+        outputs: [{ path: '../outside.md', description: 'Escaping' }],
+      },
+      { profileIds: ['default'] },
+    );
+    expect(escaping.result.valid).toBe(false);
+    expect(escaping.result.errors.map((issue) => issue.code)).toContain(
+      'invalid_output_path',
+    );
+
+    const human = validateNode({
+      schema: 'node/v1',
+      id: 'human-output',
+      name: 'Human Output',
+      pass_method: 'owner_submit',
+      inputs: [],
+      outputs: [{ path: 'artifacts/out.md', description: 'Human result' }],
+    });
+    expect(human.result.valid).toBe(false);
+    expect(human.result.errors.map((issue) => issue.code)).toContain(
+      'outputs_without_automation',
+    );
+
+    const script = validateNode({
+      schema: 'node/v1',
+      id: 'script-output',
+      name: 'Script Output',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/scripted.md', description: 'Script result' }],
+      script: {
+        language: 'typescript',
+        source: "export default async function (ctx) { await ctx.writeArtifact('artifacts/scripted.md', 'ok'); }",
+      },
+    });
+    expect(script.result.valid).toBe(true);
+  });
+
   it('creates, updates with revision checks, and duplicates nodes', async () => {
     const library = await setupLibrary();
     const created = await library.create({

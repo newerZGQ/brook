@@ -22,6 +22,7 @@ function starterNode(name: string): Omit<NodeDefinition, 'id'> {
     description: '',
     pass_method: 'owner_submit',
     inputs: [],
+    outputs: [],
   };
 }
 

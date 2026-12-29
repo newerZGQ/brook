@@ -258,7 +258,7 @@ Review → Technical Design → Technical Review → Final Approval.
 ## Nodes and workflows
 
 The Node Library supports **reusable nodes** stored under
-`<app-data>/nodes/` that capture one node's pass method, declared inputs, string parameters, automation
+`<app-data>/nodes/` that capture one node's pass method, declared inputs, declared outputs, string parameters, automation
 (none, AI, TypeScript script, or transfer), AI prompt, agent runtime, model, timeout,
 `ask_user_level`, selected skills, and worker override. Workflows store node ids, edges, and
 one workflow coordinator plus an optional workflow-level loop count; they
@@ -326,11 +326,19 @@ remain available for future projects.
 
 Workflows contain only node references, edges, one coordinator, and an optional loop. They have no
 workflow-level inputs, outputs, string parameters, or default configuration. Each node
-owns its declared `inputs`, `string_params`, prompt, automation settings, and limits.
-Nodes may declare zero inputs and zero string parameters.
+owns its declared `inputs`, `outputs`, `string_params`, prompt, automation settings, and limits.
+Nodes may declare zero inputs, zero outputs, and zero string parameters.
 
 **File inputs** are workspace-relative file or directory paths with a required flag and a
-human-editable description. The Node Library editor shows and edits that description.
+description.
+
+**File outputs** are workspace-relative file or directory paths with a description. Every
+declared output is required. Only nodes with AI or TypeScript-script automation may declare
+outputs; after automation succeeds, Brook checks that every declared output exists in the
+workspace, and a missing output fails the node with `missing_outputs`.
+
+Inputs and outputs are maintained by the Agent drawer through Brook tools; the Node Library
+editor displays them read-only.
 
 **String parameters** are entries with a unique name, an initial value, a required flag,
 and an editable description. All string parameters for one node are stored in one workspace JSON file
@@ -341,9 +349,10 @@ owner can edit them on **Files**. Descriptions are edited in the Node Library an
 written into the JSON file. Script nodes can read the parameter file directly (for
 example with `ctx.readArtifact('inputs/params.json')`).
 
-There is no `outputs` field or output contract. Automation can create or modify any file
-in the workspace except system-managed `records/`; the stage prompt names the files to
-produce or change.
+Automation can still create or modify other files in the workspace except system-managed
+`records/`; the stage prompt names the files to produce or change. A declared output must
+be named by the prompt so the agent knows where to write it; the engine does not rewrite the
+prompt or inject output paths.
 
 Whichever node is placed first is the starting node; there is no special initial-node
 type. Its declared inputs are the project's initial inputs: create those files in the
@@ -792,8 +801,9 @@ Core rules implemented:
   coordinator retries until the owner retries manually.
 - There are no automatic node attempt retries and no max-rounds limit. Timeout, automation
   failure, and restart loss fail the node after its single attempt for that round.
-- Attempts read and write workspace files directly. There is no declared-output contract;
-  because writes are direct, a failed attempt can leave partial changes.
+- Attempts read and write workspace files directly; a failed attempt can leave partial
+  changes. After AI/script automation succeeds, Brook checks that every declared output
+  exists and fails the node with `missing_outputs` when one is absent.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
   node/project/workflow revisions for optimistic concurrency.

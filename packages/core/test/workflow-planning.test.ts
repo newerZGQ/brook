@@ -15,6 +15,7 @@ function workflow(): WorkflowDefinition {
         title: 'Draft',
         pass_method: 'ai_ready',
         inputs: [],
+        outputs: [],
         ai: { agent: 'fake', prompt: 'Draft.' },
       },
     ],
@@ -50,5 +51,38 @@ describe('workflow execution planning', () => {
 
     definition.loop = { count: MAX_LOOP_COUNT + 1 };
     expect(validateWorkflowDefinition(definition).result.valid).toBe(false);
+  });
+
+  it('keeps outputs and validates their paths and automation', () => {
+    const definition = workflow();
+    definition.nodes[0]!.outputs = [
+      { path: 'artifacts/out.md', description: 'Result' },
+    ];
+    const normalized = normalizeWorkflowDefinition(definition);
+    expect(normalized.nodes[0]?.outputs).toEqual([
+      { path: 'artifacts/out.md', description: 'Result' },
+    ]);
+
+    const reserved = workflow();
+    reserved.nodes[0]!.outputs = [
+      { path: 'records/out.md', description: 'Reserved' },
+    ];
+    const reservedResult = validateWorkflowDefinition(reserved);
+    expect(reservedResult.result.valid).toBe(false);
+    expect(reservedResult.result.errors.map((issue) => issue.code)).toContain(
+      'invalid_output_path',
+    );
+
+    const human = workflow();
+    human.nodes[0]!.pass_method = 'owner_submit';
+    delete human.nodes[0]!.ai;
+    human.nodes[0]!.outputs = [
+      { path: 'artifacts/out.md', description: 'Human output' },
+    ];
+    const humanResult = validateWorkflowDefinition(human);
+    expect(humanResult.result.valid).toBe(false);
+    expect(humanResult.result.errors.map((issue) => issue.code)).toContain(
+      'outputs_without_automation',
+    );
   });
 });

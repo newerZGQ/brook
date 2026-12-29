@@ -142,6 +142,7 @@ async function ensureTestNode(
     ...(node.description ? { description: node.description } : {}),
     pass_method: node.pass_method,
     inputs: node.inputs ?? [],
+    outputs: node.outputs ?? [],
     ...(node.string_params ? { string_params: node.string_params } : {}),
     ...(ai ? { ai } : {}),
     ...(node.script ? { script: node.script } : {}),
@@ -370,6 +371,90 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(runtimeExists).toContain('attempts');
   });
 
+  it('passes a node when its declared output exists', async () => {
+    const { app, service } = await setup();
+    const workflowId = 'declared-output-ok';
+    const assembled = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: workflowId,
+      name: 'Declared Output OK',
+      revision: 1,
+      nodes: [
+        {
+          id: 'output-ok',
+          title: 'Output OK',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/result.md', description: 'Result' }],
+          ai: { agent: 'fake', prompt: 'Write the result to artifacts/result.md.' },
+        },
+      ],
+      edges: [],
+    });
+    expect(assembled.statusCode).toBe(200);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Declared Output OK', workflowId },
+    });
+    expect(created.statusCode).toBe(200);
+    const project = created.json() as ProjectSnapshot;
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${project.project.id}/start`,
+      headers: header(project.project.revision),
+      payload: {},
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(service, project.project.id, (s) => s.nodes['output-ok']?.status === 'passed');
+  });
+
+  it('fails a node with missing_outputs when a declared output is absent', async () => {
+    const { app, service } = await setup();
+    const workflowId = 'declared-output-missing';
+    const assembled = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: workflowId,
+      name: 'Declared Output Missing',
+      revision: 1,
+      nodes: [
+        {
+          id: 'output-missing',
+          title: 'Output Missing',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/expected.md', description: 'Expected result' }],
+          ai: { agent: 'fake', prompt: 'Write the result to artifacts/actual.md.' },
+        },
+      ],
+      edges: [],
+    });
+    expect(assembled.statusCode).toBe(200);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Declared Output Missing', workflowId },
+    });
+    expect(created.statusCode).toBe(200);
+    const project = created.json() as ProjectSnapshot;
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${project.project.id}/start`,
+      headers: header(project.project.revision),
+      payload: {},
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(
+      service,
+      project.project.id,
+      (s) =>
+        s.nodes['output-missing']?.status === 'failed' &&
+        s.nodes['output-missing']?.failure_reason === 'missing_outputs',
+    );
+  });
+
   it('times out an AI attempt and fails the node after one attempt', async () => {
     const { app, service } = await setup((config) => {
       const profile = config.agentProfiles['product-writer'];
@@ -577,6 +662,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           revision: 1,
           pass_method: 'ai_ready',
           inputs: [],
+          outputs: [{ path: 'artifacts/analysis.md', description: 'Analysis result' }],
           ai: { agent: 'engineering', prompt: 'Write the analysis to artifacts/analysis.md.' },
         },
       },
@@ -588,6 +674,9 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const summary = nodes.json().nodes.find((node: { id: string }) => node.id === 'analysis-draft');
     expect(summary.defaultAgent).toBe('engineering');
     expect(summary.inputs).toEqual([]);
+    expect(summary.outputs).toEqual([
+      { path: 'artifacts/analysis.md', description: 'Analysis result' },
+    ]);
 
     const updated = await app.inject({
       method: 'PUT',

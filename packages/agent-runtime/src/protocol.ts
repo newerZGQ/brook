@@ -76,6 +76,7 @@ export interface TaskPackage {
   passMethod: string;
   prompt: string;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
+  outputs: Array<{ path: string; description?: string }>;
   openComments: Array<{ id: string; body: string }>;
   /** Node-level question policy; `off` means no interactive human. */
   askUserLevel: AskUserLevel;

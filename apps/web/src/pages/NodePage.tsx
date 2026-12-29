@@ -38,6 +38,7 @@ const failureLabels: Record<string, string> = {
   aborted_by_owner: 'Stopped by owner',
   dispatch_cancelled: 'Waiting cancelled by owner',
   missing_inputs: 'Required inputs or parameters are missing',
+  missing_outputs: 'Declared outputs are missing',
   agent_failed: 'Automation failed',
   loop_stopped: 'Workflow loop stopped by owner',
 };
@@ -177,6 +178,52 @@ function StringParamsTable({
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function DeclaredOutputsTable({
+  items,
+  projectId,
+}: {
+  items: NodeDetail['definition']['outputs'];
+  projectId: string;
+}) {
+  return (
+    <div className="io-block">
+      <div className="card-head">
+        <h2>Declared outputs</h2>
+        <span className="muted small">Workspace paths · checked after AI/script automation</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="muted small">None declared for this node.</p>
+      ) : (
+        <table className="io-table">
+          <thead>
+            <tr>
+              <th>Path</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => {
+              const href = item.path.endsWith('/')
+                ? `/projects/${projectId}/files?dir=${encodeURIComponent(item.path)}`
+                : `/projects/${projectId}/files?path=${encodeURIComponent(item.path)}`;
+              return (
+                <tr key={item.path}>
+                  <td>
+                    <Link to={href} className="mono-link">
+                      {item.path}
+                    </Link>
+                  </td>
+                  <td className="muted small">{item.description || '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
@@ -644,6 +691,11 @@ export function NodePage() {
               title="Declared inputs"
               hint="Workspace paths · read/write by automation"
               items={node.inputs}
+              projectId={projectId}
+            />
+            <div className="divider" />
+            <DeclaredOutputsTable
+              items={definition.outputs}
               projectId={projectId}
             />
             {definition.string_params && (

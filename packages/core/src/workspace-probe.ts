@@ -17,6 +17,19 @@ export function inputsSatisfied(
     });
 }
 
+export function missingOutputs(
+  workspaceDir: string,
+  outputs: Array<{ path: string }>,
+): string[] {
+  return outputs
+    .filter((output) => {
+      const abs = path.join(workspaceDir, output.path);
+      if (output.path.endsWith('/')) return !dirNonEmptySync(abs);
+      return !fileExistsSync(abs);
+    })
+    .map((output) => output.path);
+}
+
 export function parametersSatisfied(
   workspaceDir: string,
   parameters: StringParameters | undefined,

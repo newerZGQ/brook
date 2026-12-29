@@ -12,6 +12,16 @@ export const ioSpecSchema = z.object({
 });
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
+/**
+ * A declared output file or directory produced by an automated node.
+ * Declared outputs are required; there is no per-output required flag.
+ */
+export const outputSpecSchema = z.object({
+  path: z.string().min(1),
+  description: z.string().default(''),
+});
+export type OutputSpec = z.infer<typeof outputSpecSchema>;
+
 export const stringParameterSchema = z.object({
   name: z.string().min(1),
   value: z.string().default(''),
@@ -108,6 +118,7 @@ export const workflowNodeSchema = z.object({
   title: z.string().min(1),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(outputSpecSchema).default([]),
   string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
@@ -234,6 +245,7 @@ export const nodeSchema = z.object({
   description: z.string().optional(),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(outputSpecSchema).default([]),
   string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),
@@ -309,6 +321,7 @@ export const nodeSummarySchema = z.object({
   description: z.string().optional(),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
+  outputs: z.array(outputSpecSchema).default([]),
   string_params: stringParametersSchema.optional(),
   ai: aiSpecSchema.optional(),
   script: scriptSpecSchema.optional(),

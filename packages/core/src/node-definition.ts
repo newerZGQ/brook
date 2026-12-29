@@ -6,7 +6,12 @@ import {
   type ValidationResult,
   type WorkflowNode,
 } from '@brook/contracts';
-import { checkIoPath, isReservedWorkspacePath, validateStringParams } from './workflow.js';
+import {
+  checkIoPath,
+  isReservedWorkspacePath,
+  validateOutputSpecs,
+  validateStringParams,
+} from './workflow.js';
 
 export interface ValidateNodeOptions {
   runtimeIds?: string[];
@@ -57,6 +62,9 @@ export function validateNode(
       });
     }
   }
+  errors.push(
+    ...validateOutputSpecs(node.id, node.outputs, Boolean(node.ai || node.script)),
+  );
   if (node.string_params) {
     errors.push(...validateStringParams(node.id, node.string_params));
   }
@@ -203,6 +211,7 @@ export function nodeToSummary(
     ...(node.description ? { description: node.description } : {}),
     pass_method: node.pass_method,
     inputs: node.inputs,
+    outputs: node.outputs,
     ...(node.string_params ? { string_params: node.string_params } : {}),
     ...(node.ai ? { ai: node.ai } : {}),
     ...(node.script ? { script: node.script } : {}),
@@ -225,6 +234,7 @@ export function workflowNodeFromNode(node: NodeDefinition): WorkflowNode {
     title: node.name,
     pass_method: node.pass_method,
     inputs: node.inputs.map((io) => ({ ...io })),
+    outputs: node.outputs.map((output) => ({ ...output })),
     ...(node.string_params ? { string_params: structuredClone(node.string_params) } : {}),
     ...(node.ai ? { ai: structuredClone(node.ai) } : {}),
     ...(node.script ? { script: structuredClone(node.script) } : {}),
