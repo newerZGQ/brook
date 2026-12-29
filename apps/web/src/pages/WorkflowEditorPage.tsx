@@ -28,6 +28,7 @@ import { MAX_LOOP_COUNT } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import {
+  useMediaQuery,
   useNodes,
   useRuntimes,
   useWorkflow,
@@ -57,7 +58,10 @@ function WorkflowFlowNode({ data }: NodeProps<WorkflowFlowData>) {
 
 const nodeTypes = { workflow: WorkflowFlowNode };
 
-function autoLayout(workflow: WorkflowLibraryEntry): Record<string, { x: number; y: number }> {
+function autoLayout(
+  workflow: WorkflowLibraryEntry,
+  vertical: boolean,
+): Record<string, { x: number; y: number }> {
   const ids = workflow.nodes;
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
   for (let i = 0; i < workflow.nodes.length; i += 1) {
@@ -82,7 +86,9 @@ function autoLayout(workflow: WorkflowLibraryEntry): Record<string, { x: number;
   const positions: Record<string, { x: number; y: number }> = {};
   for (const [l, list] of byLayer) {
     list.forEach((id, index) => {
-      positions[id] = { x: l * 260, y: index * 130 };
+      positions[id] = vertical
+        ? { x: index * 220, y: l * 110 }
+        : { x: l * 260, y: index * 130 };
     });
   }
   return positions;
@@ -110,6 +116,7 @@ export function WorkflowEditorPage() {
   const workersQuery = useWorkers();
   const workerPresetsQuery = useWorkerPresets();
   const queryClient = useQueryClient();
+  const narrowLayout = useMediaQuery('(max-width: 760px)');
 
   const [draft, setDraft] = useState<WorkflowLibraryEntry | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -120,9 +127,10 @@ export function WorkflowEditorPage() {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [configCollapsed, setConfigCollapsed] = useState(false);
+  const [configCollapsed, setConfigCollapsed] = useState(narrowLayout);
   const [flowKey, setFlowKey] = useState(0);
   const loadedRevisionRef = useRef<number | null>(null);
+  const layoutModeRef = useRef(narrowLayout);
   const [nodePickerOpen, setNodePickerOpen] = useState(false);
   const [nodeFilter, setNodeFilter] = useState('');
 
@@ -133,13 +141,21 @@ export function WorkflowEditorPage() {
     loadedRevisionRef.current = data.workflow.revision;
     const clone = structuredClone(data.workflow);
     setDraft(clone);
-    setPositions(autoLayout(clone));
+    setPositions(autoLayout(clone, narrowLayout));
     setSelectedId(clone.nodes[0] ?? null);
     setIssues([]);
     setFeedback(null);
     setFormError(null);
     setDirty(false);
   }, [workflowQuery.data, draft]);
+
+  useEffect(() => {
+    if (layoutModeRef.current === narrowLayout) return;
+    layoutModeRef.current = narrowLayout;
+    if (!draft) return;
+    setPositions(autoLayout(draft, narrowLayout));
+    setFlowKey((key) => key + 1);
+  }, [draft, narrowLayout]);
 
   const runtimeList = runtimes.data ?? [];
   const nodeList = nodesQuery.data ?? [];
@@ -247,6 +263,20 @@ export function WorkflowEditorPage() {
 
   const nextNodePosition = (): { x: number; y: number } => {
     const existing = Object.values(positions);
+    if (narrowLayout) {
+      const maxY = Math.max(0, ...existing.map((position) => position.y));
+      let y = existing.length === 0 ? 0 : maxY + 120;
+      let x = 0;
+      while (
+        existing.some(
+          (position) =>
+            Math.abs(position.x - x) < 160 && Math.abs(position.y - y) < 100,
+        )
+      ) {
+        x += 220;
+      }
+      return { x, y };
+    }
     const maxX = Math.max(0, ...existing.map((p) => p.x));
     let x = existing.length === 0 ? 0 : maxX + 260;
     let y = 0;
@@ -426,6 +456,34 @@ export function WorkflowEditorPage() {
   if (workflowQuery.isLoading) return <Loading label="Loading workflow…" />;
   if (workflowQuery.error) return <ErrorBanner message={errorMessage(workflowQuery.error)} />;
   if (!draft) return null;
+
+  const flowActions = (
+    <>
+      <button
+        type="button"
+        className="button small"
+        title="Add a node from the Node Library"
+        onClick={() => {
+          setNodeFilter('');
+          setNodePickerOpen(true);
+        }}
+      >
+        Add node
+      </button>
+      <button
+        type="button"
+        className="button small"
+        title="Recompute node positions from the workflow edges"
+        onClick={() => {
+          setPositions(autoLayout(draft, narrowLayout));
+          setFlowKey((key) => key + 1);
+          markDirty();
+        }}
+      >
+        Auto layout
+      </button>
+    </>
+  );
 
   return (
     <div>
@@ -694,13 +752,16 @@ export function WorkflowEditorPage() {
 
       <div className="workflow-editor">
         <div className="card workflow-canvas-card">
+          {narrowLayout && <div className="flow-mobile-actions">{flowActions}</div>}
           <div className="flow-canvas workflow-flow-canvas">
             <ReactFlow
-              key={flowKey}
+              key={`${flowKey}-${narrowLayout ? 'vertical' : 'horizontal'}`}
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               fitView
+              fitViewOptions={{ padding: 0.1 }}
+              minZoom={0.15}
               onNodesChange={onNodesChange}
               onConnect={onConnect}
               onNodeClick={(_event, node) => {
@@ -718,31 +779,11 @@ export function WorkflowEditorPage() {
             >
               <Background gap={18} color="#e2e8f0" />
               <Controls showInteractive={false} />
-              <Panel position="top-right" className="flow-panel-actions">
-                <button
-                  type="button"
-                  className="button small"
-                  title="Add a node from the Node Library"
-                  onClick={() => {
-                    setNodeFilter('');
-                    setNodePickerOpen(true);
-                  }}
-                >
-                  Add node
-                </button>
-                <button
-                  type="button"
-                  className="button small"
-                  title="Recompute node positions from the workflow edges"
-                  onClick={() => {
-                    setPositions(autoLayout(draft));
-                    setFlowKey((key) => key + 1);
-                    markDirty();
-                  }}
-                >
-                  Auto layout
-                </button>
-              </Panel>
+              {!narrowLayout && (
+                <Panel position="top-right" className="flow-panel-actions">
+                  {flowActions}
+                </Panel>
+              )}
             </ReactFlow>
           </div>
         </div>

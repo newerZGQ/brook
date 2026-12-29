@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import ReactFlow, {
@@ -22,7 +22,7 @@ import type {
   WorkflowDetail,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useBlueprint, useWorkflows } from '../hooks';
+import { useBlueprint, useMediaQuery, useWorkflows } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
 import type { ResolvedBlueprintSegmentView } from '../types';
 
@@ -96,6 +96,7 @@ function parseWorkflowNodeFlowId(id: string): BlueprintEndpoint | null {
 
 function workflowNodePositions(
   view: ResolvedBlueprintSegmentView,
+  vertical: boolean,
 ): Record<string, { x: number; y: number }> {
   const ids = view.nodes.map((node) => node.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
@@ -121,17 +122,25 @@ function workflowNodePositions(
   const positions: Record<string, { x: number; y: number }> = {};
   for (const [index, list] of byLayer) {
     list.forEach((id, row) => {
-      positions[id] = {
-        x: index * (INNER_NODE_WIDTH + COLUMN_GAP),
-        y: row * (INNER_NODE_HEIGHT + ROW_GAP),
-      };
+      positions[id] = vertical
+        ? {
+            x: row * (INNER_NODE_WIDTH + COLUMN_GAP),
+            y: index * (INNER_NODE_HEIGHT + ROW_GAP),
+          }
+        : {
+            x: index * (INNER_NODE_WIDTH + COLUMN_GAP),
+            y: row * (INNER_NODE_HEIGHT + ROW_GAP),
+          };
     });
   }
   return positions;
 }
 
-function segmentLayout(view: ResolvedBlueprintSegmentView): SegmentLayout {
-  const positions = workflowNodePositions(view);
+function segmentLayout(
+  view: ResolvedBlueprintSegmentView,
+  vertical: boolean,
+): SegmentLayout {
+  const positions = workflowNodePositions(view, vertical);
   let width = INNER_NODE_WIDTH;
   let height = INNER_NODE_HEIGHT;
   for (const position of Object.values(positions)) {
@@ -208,6 +217,7 @@ export function BlueprintEditorPage() {
   const blueprintQuery = useBlueprint(blueprintId);
   const workflowsQuery = useWorkflows();
   const queryClient = useQueryClient();
+  const narrowLayout = useMediaQuery('(max-width: 760px)');
   const [draft, setDraft] = useState<Blueprint | null>(null);
   const [dirty, setDirty] = useState(false);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
@@ -219,6 +229,7 @@ export function BlueprintEditorPage() {
   const [selectedNode, setSelectedNode] = useState<BlueprintEndpoint | null>(null);
   const [groupPositions, setGroupPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [flowKey, setFlowKey] = useState(0);
+  const layoutModeRef = useRef(narrowLayout);
   const [localViews, setLocalViews] = useState<Record<string, ResolvedBlueprintSegmentView>>({});
 
   useEffect(() => {
@@ -258,10 +269,10 @@ export function BlueprintEditorPage() {
     const next = new Map<string, SegmentLayout>();
     for (const segment of draft?.segments ?? []) {
       const view = views.get(segment.key);
-      if (view) next.set(segment.key, segmentLayout(view));
+      if (view) next.set(segment.key, segmentLayout(view, narrowLayout));
     }
     return next;
-  }, [draft, views]);
+  }, [draft, narrowLayout, views]);
 
   useEffect(() => {
     if (!draft) return;
@@ -306,6 +317,14 @@ export function BlueprintEditorPage() {
       return changed ? next : previous;
     });
   }, [draft, segmentLayouts]);
+
+  useEffect(() => {
+    if (layoutModeRef.current === narrowLayout) return;
+    layoutModeRef.current = narrowLayout;
+    if (!draft) return;
+    setGroupPositions(autoSegmentPositions(draft.segments, segmentLayouts));
+    setFlowKey((key) => key + 1);
+  }, [draft, narrowLayout, segmentLayouts]);
 
   const updateDraft = (updater: (previous: Blueprint) => Blueprint) => {
     setDraft((previous) => (previous ? updater(previous) : previous));
@@ -648,6 +667,18 @@ export function BlueprintEditorPage() {
 
       <div className="workflow-editor">
         <div className="card workflow-canvas-card">
+          {narrowLayout && (
+            <div className="flow-mobile-actions">
+              <button
+                type="button"
+                className="button small"
+                title="Recompute workflow positions from the blueprint"
+                onClick={autoLayout}
+              >
+                Auto layout
+              </button>
+            </div>
+          )}
           <div className="flow-canvas blueprint-flow-canvas">
             <ReactFlow
               key={flowKey}
@@ -680,16 +711,18 @@ export function BlueprintEditorPage() {
                 <span><i className="legend-line internal" />Workflow</span>
                 <span><i className="legend-line handoff" />Handoff</span>
               </Panel>
-              <Panel position="top-right" className="flow-panel-actions">
-                <button
-                  type="button"
-                  className="button small"
-                  title="Recompute workflow positions from the blueprint"
-                  onClick={autoLayout}
-                >
-                  Auto layout
-                </button>
-              </Panel>
+              {!narrowLayout && (
+                <Panel position="top-right" className="flow-panel-actions">
+                  <button
+                    type="button"
+                    className="button small"
+                    title="Recompute workflow positions from the blueprint"
+                    onClick={autoLayout}
+                  >
+                    Auto layout
+                  </button>
+                </Panel>
+              )}
             </ReactFlow>
           </div>
         </div>

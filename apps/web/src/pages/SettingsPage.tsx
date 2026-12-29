@@ -582,7 +582,9 @@ export function SettingsPage() {
                   setLocationError(null);
                 }}
               />
-              Copy existing data when the target has no <code>config.yaml</code>
+              <span>
+                Copy existing data when the target has no <code>config.yaml</code>
+              </span>
             </label>
             <p className="muted small">
               If the target already contains a <code>config.yaml</code>, Brook switches to that

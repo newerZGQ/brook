@@ -105,7 +105,7 @@ function IoTable({
       {items.length === 0 ? (
         <p className="muted small">None declared for this node.</p>
       ) : (
-        <table className="io-table">
+        <table className="io-table responsive-table">
           <thead>
             <tr>
               <th>Path</th>
@@ -122,16 +122,18 @@ function IoTable({
                   : `/projects/${projectId}/files?path=${encodeURIComponent(item.path)}`;
               return (
                 <tr key={item.path}>
-                  <td>
+                  <td data-label="Path">
                     <Link to={href} className="mono-link">
                       {item.path}
                     </Link>
                   </td>
-                  <td>{item.required ? 'Required' : 'Optional'}</td>
-                  <td>
+                  <td data-label="Required">{item.required ? 'Required' : 'Optional'}</td>
+                  <td data-label="Status">
                     <span className={`io-status ${ioStatusClass(item)}`}>{ioStatusText(item)}</span>
                   </td>
-                  <td className="muted small">{item.description ?? '—'}</td>
+                  <td className="muted small" data-label="Description">
+                    {item.description ?? '—'}
+                  </td>
                 </tr>
               );
             })}
@@ -158,7 +160,7 @@ function StringParamsTable({
           JSON file · <Link to={href}>{params.path}</Link>
         </span>
       </div>
-      <table className="io-table">
+      <table className="io-table responsive-table">
         <thead>
           <tr>
             <th>Name</th>
@@ -169,11 +171,13 @@ function StringParamsTable({
         <tbody>
           {params.entries.map((entry) => (
             <tr key={entry.name}>
-              <td>
+              <td data-label="Name">
                 <code>{entry.name}</code>
               </td>
-              <td>{entry.required ? 'Required' : 'Optional'}</td>
-              <td className="muted small">{entry.description || '—'}</td>
+              <td data-label="Required">{entry.required ? 'Required' : 'Optional'}</td>
+              <td className="muted small" data-label="Description">
+                {entry.description || '—'}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -198,7 +202,7 @@ function DeclaredOutputsTable({
       {items.length === 0 ? (
         <p className="muted small">None declared for this node.</p>
       ) : (
-        <table className="io-table">
+        <table className="io-table responsive-table">
           <thead>
             <tr>
               <th>Path</th>
@@ -212,12 +216,14 @@ function DeclaredOutputsTable({
                 : `/projects/${projectId}/files?path=${encodeURIComponent(item.path)}`;
               return (
                 <tr key={item.path}>
-                  <td>
+                  <td data-label="Path">
                     <Link to={href} className="mono-link">
                       {item.path}
                     </Link>
                   </td>
-                  <td className="muted small">{item.description || '—'}</td>
+                  <td className="muted small" data-label="Description">
+                    {item.description || '—'}
+                  </td>
                 </tr>
               );
             })}
@@ -786,7 +792,7 @@ export function NodePage() {
               node.attempts.length === 0 ? (
                 <p className="muted small">No attempts recorded yet.</p>
               ) : (
-                <table className="io-table attempt-table">
+                <table className="io-table attempt-table responsive-table">
                   <thead>
                     <tr>
                       <th>Attempt</th>
@@ -800,14 +806,14 @@ export function NodePage() {
                   <tbody>
                     {node.attempts.map((attempt) => (
                       <tr key={attempt.attemptId}>
-                        <td>#{attempt.attempt ?? '—'}</td>
-                        <td>{attempt.round ?? '—'}</td>
-                        <td>
+                        <td data-label="Attempt">#{attempt.attempt ?? '—'}</td>
+                        <td data-label="Round">{attempt.round ?? '—'}</td>
+                        <td data-label="Status">
                           {attempt.status
                             ? attemptStatusLabels[attempt.status] ?? humanizeToken(attempt.status)
                             : '—'}
                         </td>
-                        <td className="small">
+                        <td className="small" data-label="Runtime / model">
                           {attempt.runtimeId === '__brook_script__'
                             ? 'Script'
                             : attempt.runtimeId === '__brook_transfer__'
@@ -819,8 +825,10 @@ export function NodePage() {
                             ? ` / ${String(attempt.modelRoute.model)}`
                             : ''}
                         </td>
-                        <td className="small">{formatDateTime(attempt.startedAt)}</td>
-                        <td className="small">
+                        <td className="small" data-label="Started">
+                          {formatDateTime(attempt.startedAt)}
+                        </td>
+                        <td className="small" data-label="Failure / summary">
                           {attempt.failureCode
                             ? `${humanizeToken(attempt.failureCode)}${
                                 attempt.failureMessage ? `: ${attempt.failureMessage}` : ''

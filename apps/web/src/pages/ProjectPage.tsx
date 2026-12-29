@@ -13,7 +13,7 @@ import ReactFlow, {
 } from 'reactflow';
 import { formatNodeStatus, type NodeState } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useEvents, useProject } from '../hooks';
+import { useEvents, useMediaQuery, useProject } from '../hooks';
 import {
   ErrorBanner,
   formatDateTime,
@@ -57,7 +57,10 @@ function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
 
 const nodeTypes = { workflow: WorkflowNode };
 
-function layoutWorkflow(project: ProjectResponse): Record<string, { x: number; y: number }> {
+function layoutWorkflow(
+  project: ProjectResponse,
+  vertical: boolean,
+): Record<string, { x: number; y: number }> {
   const ids = project.workflow.nodes.map((n) => n.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
   for (let i = 0; i < project.workflow.nodes.length; i += 1) {
@@ -81,7 +84,9 @@ function layoutWorkflow(project: ProjectResponse): Record<string, { x: number; y
   const positions: Record<string, { x: number; y: number }> = {};
   for (const [l, list] of byLayer) {
     list.forEach((id, index) => {
-      positions[id] = { x: l * 250, y: index * 130 };
+      positions[id] = vertical
+        ? { x: index * 200, y: l * 110 }
+        : { x: l * 250, y: index * 130 };
     });
   }
   return positions;
@@ -179,6 +184,7 @@ export function ProjectPage() {
   const queryClient = useQueryClient();
   const project = useProject(projectId);
   const events = useEvents(projectId);
+  const narrowLayout = useMediaQuery('(max-width: 760px)');
 
   const start = useMutation({
     mutationFn: () => {
@@ -223,7 +229,7 @@ export function ProjectPage() {
 
   const flow = useMemo(() => {
     if (!project.data) return { nodes: [] as Node<FlowNodeData>[], edges: [] as Edge[] };
-    const positions = layoutWorkflow(project.data);
+    const positions = layoutWorkflow(project.data, narrowLayout);
     const nodes: Node<FlowNodeData>[] = project.data.workflow.nodes.map((def) => {
       const state = project.data!.nodes[def.id];
       const questions = project.data!.questions?.[def.id] ?? [];
@@ -252,7 +258,7 @@ export function ProjectPage() {
       style: { stroke: '#64748b', strokeWidth: 1.5 },
     }));
     return { nodes, edges };
-  }, [project.data]);
+  }, [narrowLayout, project.data]);
 
   if (project.isLoading) return <Loading label="Loading project…" />;
   if (project.error) return <ErrorBanner message={errorMessage(project.error)} />;
@@ -401,10 +407,13 @@ export function ProjectPage() {
             </div>
             <div className="flow-canvas">
               <ReactFlow
+                key={narrowLayout ? 'narrow' : 'wide'}
                 nodes={flow.nodes}
                 edges={flow.edges}
                 nodeTypes={nodeTypes}
                 fitView
+                fitViewOptions={{ padding: 0.08 }}
+                minZoom={0.15}
                 nodesDraggable={false}
                 nodesConnectable={false}
                 elementsSelectable={false}

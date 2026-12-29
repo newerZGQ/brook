@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useGlobalStream } from './hooks';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectPage } from './pages/ProjectPage';
@@ -22,7 +22,25 @@ const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? 'nav-link 
 
 export default function App() {
   useGlobalStream();
+  const location = useLocation();
   const [agentOpen, setAgentOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navOpen]);
+
+  const closeNav = () => setNavOpen(false);
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -33,29 +51,29 @@ export default function App() {
             <div className="brand-sub">Long-run workflow workspace</div>
           </div>
         </div>
-        <nav className="main-nav">
-          <NavLink to="/projects" className={navClass}>
+        <nav id="main-nav" className={`main-nav${navOpen ? ' open' : ''}`} aria-label="Main navigation">
+          <NavLink to="/projects" className={navClass} onClick={closeNav}>
             Projects
           </NavLink>
-          <NavLink to="/inbox" className={navClass}>
+          <NavLink to="/inbox" className={navClass} onClick={closeNav}>
             Inbox
           </NavLink>
-          <NavLink to="/blueprints" className={navClass}>
+          <NavLink to="/blueprints" className={navClass} onClick={closeNav}>
             Blueprints
           </NavLink>
-          <NavLink to="/workflows" className={navClass}>
+          <NavLink to="/workflows" className={navClass} onClick={closeNav}>
             Workflows
           </NavLink>
-          <NavLink to="/nodes" className={navClass}>
+          <NavLink to="/nodes" className={navClass} onClick={closeNav}>
             Nodes
           </NavLink>
-          <NavLink to="/skills" className={navClass}>
+          <NavLink to="/skills" className={navClass} onClick={closeNav}>
             Skills
           </NavLink>
-          <NavLink to="/workers" className={navClass}>
+          <NavLink to="/workers" className={navClass} onClick={closeNav}>
             Workers
           </NavLink>
-          <NavLink to="/settings" className={navClass}>
+          <NavLink to="/settings" className={navClass} onClick={closeNav}>
             Settings
           </NavLink>
         </nav>
@@ -66,7 +84,10 @@ export default function App() {
           aria-controls="agent-drawer"
           aria-expanded={agentOpen}
           title="AI assistant"
-          onClick={() => setAgentOpen((current) => !current)}
+          onClick={() => {
+            closeNav();
+            setAgentOpen((current) => !current);
+          }}
         >
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" />
@@ -74,7 +95,48 @@ export default function App() {
           </svg>
           <span>AI</span>
         </button>
+        <button
+          type="button"
+          className={`nav-toggle${navOpen ? ' active' : ''}`}
+          aria-label={navOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-controls="main-nav"
+          aria-expanded={navOpen}
+          onClick={() => setNavOpen((current) => !current)}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="21"
+            height="21"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+          >
+            {navOpen ? (
+              <>
+                <path d="M6 6l12 12" />
+                <path d="M18 6L6 18" />
+              </>
+            ) : (
+              <>
+                <path d="M4 7h16" />
+                <path d="M4 12h16" />
+                <path d="M4 17h16" />
+              </>
+            )}
+          </svg>
+        </button>
       </header>
+      {navOpen && (
+        <button
+          type="button"
+          className="nav-scrim"
+          aria-label="Close navigation menu"
+          tabIndex={-1}
+          onClick={closeNav}
+        />
+      )}
       <main className="content">
         <Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
