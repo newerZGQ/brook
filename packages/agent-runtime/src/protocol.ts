@@ -1,4 +1,4 @@
-import type { AskUserLevel } from '@brook/contracts';
+import type { AskUserLevel, CoordinatorDecision } from '@brook/contracts';
 
 export const AGENT_PROTOCOL_VERSION = 1;
 
@@ -22,6 +22,8 @@ export interface WorkerToolset {
   readInput(path: string): Promise<string>;
   readArtifact(path: string): Promise<string>;
   writeArtifact(path: string, content: string): Promise<void>;
+  /** Present only for coordinator attempts. */
+  coordinatorDecide?(decision: CoordinatorDecision): Promise<void>;
 }
 
 /**
@@ -57,16 +59,23 @@ export class WorkerToolError extends Error {
 }
 
 export interface TaskPackage {
+  /**
+   * Coordinator tasks run the same agent-runtime protocol but are not workflow
+   * nodes. They may only call the coordinator decision tool and must not write
+   * workflow files.
+   */
+  role?: 'node' | 'coordinator';
   projectId: string;
   projectName: string;
   nodeId: string;
   nodeTitle: string;
   round: number;
   attempt: number;
+  /** Present when the node runs inside a workflow-level loop. */
+  loop?: { segment: string; iteration: number; count: number };
   passMethod: string;
   prompt: string;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
-  openChangeRequests: Array<{ id: string; sourceNode: string; comment: string }>;
   openComments: Array<{ id: string; body: string }>;
   /** Node-level question policy; `off` means no interactive human. */
   askUserLevel: AskUserLevel;
@@ -144,7 +153,14 @@ export interface AttemptEvent {
   data?: Record<string, unknown>;
 }
 
+export interface AttemptUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Provider-reported or derived total for the whole attempt. */
+  totalTokens?: number;
+}
+
 export type AttemptResult =
-  | { status: 'succeeded'; summary?: string; sessionRef?: string }
-  | { status: 'failed'; code: string; message: string; sessionRef?: string }
-  | { status: 'aborted'; message?: string; sessionRef?: string };
+  | { status: 'succeeded'; summary?: string; sessionRef?: string; usage?: AttemptUsage }
+  | { status: 'failed'; code: string; message: string; sessionRef?: string; usage?: AttemptUsage }
+  | { status: 'aborted'; message?: string; sessionRef?: string; usage?: AttemptUsage };

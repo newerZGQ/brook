@@ -22,7 +22,13 @@ function starterWorkflow(name: string): Omit<WorkflowLibraryEntry, 'id'> {
     description: '',
     nodes: ['owner-submit'],
     edges: [],
-    rework: {},
+    coordinator: {
+      agent: 'fake',
+      prompt:
+        'You are the workflow coordinator. Diagnose the failed node and choose one eligible node to retry or take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
+      timeout_seconds: 1800,
+      budget: { max_calls: 3 },
+    },
   };
 }
 
@@ -116,6 +122,7 @@ export function WorkflowsPage() {
                   </Link>
                   <div className="muted small">
                     {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'}
+                    {workflow.loopCount > 1 ? ` · loop ×${workflow.loopCount}` : ''}
                     {workflow.usedByBlueprints > 0
                       ? ` · used by ${workflow.usedByBlueprints} blueprint${workflow.usedByBlueprints === 1 ? '' : 's'}`
                       : ''}

@@ -1,5 +1,9 @@
 # 长任务协作工作流 — 产品需求文档（PRD）v0.4（单负责人核心版）
 
+> 历史文档：v0.9 已用 `PRD-Coordinator-Retry-v0.9.md` 取代本文的 Request changes、
+> Reopen、通用 rework、手动 Retry、max_rounds 和节点内自动 attempt 重试语义。本文保留
+> 作为 v0.4 的原始设计与验收记录。
+
 | 项目 | 内容 |
 |---|---|
 | 版本 | v0.4（决策已确认） |

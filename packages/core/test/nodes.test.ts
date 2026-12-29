@@ -112,7 +112,7 @@ describe('reusable nodes', () => {
     } as const;
     const valid = validateNode({
       ...base,
-      push: { source: 'artifacts/report/', target: 'shared/report/', retries: 0 },
+      push: { source: 'artifacts/report/', target: 'shared/report/' },
     });
     expect(valid.result.valid).toBe(true);
     expect(valid.node?.push?.source).toBe('artifacts/report/');

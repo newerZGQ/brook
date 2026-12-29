@@ -10,6 +10,27 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   const task = request.task;
   const lines: string[] = [];
   lines.push(...taskHeaderLines(task));
+  if (task.role === 'coordinator') {
+    lines.push('## Coordinator task');
+    lines.push('');
+    lines.push(task.prompt);
+    lines.push('');
+    lines.push('## Workspace');
+    lines.push('');
+    lines.push(`The project workspace is: ${request.materials.workspaceDir}`);
+    lines.push(
+      'You may read workspace files to understand the current outputs. Do not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
+    );
+    lines.push('');
+    lines.push('## Execution rules');
+    lines.push('');
+    for (const rule of task.rules) lines.push(`- ${rule}`);
+    lines.push('');
+    lines.push(
+      'Call workflow_coordinator_decide exactly once with your decision, then finish with a short plain-text summary.',
+    );
+    return lines.join('\n');
+  }
   lines.push('## Stage task');
   lines.push('');
   lines.push(task.prompt);
@@ -42,14 +63,6 @@ export function renderTaskPrompt(request: AttemptRequest): string {
     );
   }
   lines.push('');
-  if (task.openChangeRequests.length > 0) {
-    lines.push('## Open change requests for this node');
-    lines.push('');
-    for (const cr of task.openChangeRequests) {
-      lines.push(`- From ${cr.sourceNode} (${cr.id}): ${cr.comment}`);
-    }
-    lines.push('');
-  }
   if (task.openComments.length > 0) {
     lines.push('## Open comments for this node');
     lines.push('');

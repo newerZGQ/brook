@@ -57,14 +57,6 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
 
   await page.goto(`/projects/${projectId}/nodes/technical-review`);
   await expect(approve).toBeEnabled({ timeout: 30_000 });
-
-  // Request changes from the UI. The review node waits for Technical Design
-  // to rerun and then returns to Awaiting review in round 2.
-  await page.getByLabel('Review comment').fill('Make the metrics section measurable.');
-  await page.getByRole('button', { name: 'Request changes', exact: true }).click();
-  await expect(approve).toHaveCount(0, { timeout: 15_000 });
-  await expect(approve).toBeEnabled({ timeout: 30_000 });
-  await expect(page.getByText('Running · Round 2 · Awaiting review')).toBeVisible();
   await approve.click();
 
   await page.goto(`/projects/${projectId}/nodes/final-approval`);
@@ -89,13 +81,13 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText('Approved').first()).toBeVisible();
 
-  // Reopen impact is shown before confirming; cancel for this test.
+  // Manual retry is available from any passed node; cancel for this test.
   await page.goto(`/projects/${projectId}/nodes/prd-draft`);
-  await page.getByRole('button', { name: 'Reopen…' }).click();
-  await expect(page.getByRole('heading', { name: 'Confirm reopen' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reopen affected nodes' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry from this node…' }).click();
+  await expect(page.getByRole('heading', { name: 'Retry from this node' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('heading', { name: 'Confirm reopen' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Retry from this node' })).toHaveCount(0);
 
   await page.goto('/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();

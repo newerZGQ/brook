@@ -24,8 +24,7 @@ export interface NodeValidationOutcome {
 /**
  * Validate one reusable node. Node validation is intentionally local to
  * the node: workflow-level rules such as DAG reachability, shared string
- * parameter files, and review rework ancestors only apply once the node is
- * instantiated into a workflow.
+ * parameter files only apply once the node is instantiated into a workflow.
  */
 export function validateNode(
   input: unknown,
@@ -209,7 +208,6 @@ export function nodeToSummary(
     ...(node.script ? { script: node.script } : {}),
     ...(node.push ? { push: node.push } : {}),
     ...(node.pull ? { pull: node.pull } : {}),
-    ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
     ...(node.worker ? { worker: node.worker } : {}),
     hasAi: Boolean(node.ai),
     hasScript: Boolean(node.script),
@@ -232,7 +230,6 @@ export function workflowNodeFromNode(node: NodeDefinition): WorkflowNode {
     ...(node.script ? { script: structuredClone(node.script) } : {}),
     ...(node.push ? { push: structuredClone(node.push) } : {}),
     ...(node.pull ? { pull: structuredClone(node.pull) } : {}),
-    ...(node.max_rounds !== undefined ? { max_rounds: node.max_rounds } : {}),
     ...(node.worker ? { worker: node.worker } : {}),
     node_ref: { id: node.id, name: node.name, revision: node.revision },
   };

@@ -10,6 +10,8 @@ export * from './builtin-nodes.js';
 export * from './node-library.js';
 export * from './skill-library.js';
 export * from './state-machine.js';
+export * from './coordinator.js';
+export * from './loops.js';
 export * from './worker.js';
 export * from './script-runtime.js';
 export * from './transfer.js';

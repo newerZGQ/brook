@@ -1,7 +1,11 @@
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, errorMessage } from '../api';
 import { useInbox } from '../hooks';
-import { EmptyState, ErrorBanner, Loading, PageHeader } from '../components';
+import { EmptyState, ErrorBanner, Field, Loading, PageHeader } from '../components';
 import type { InboxItem } from '@brook/contracts';
+import type { NodeDetail, ProjectResponse } from '../types';
 
 const kindLabels: Record<InboxItem['kind'], string> = {
   review_due: 'Review due',
@@ -9,6 +13,106 @@ const kindLabels: Record<InboxItem['kind'], string> = {
   draft_ready: 'AI draft ready',
   node_failed: 'Node failed',
 };
+
+function InboxQuestionItem({
+  item,
+  questionId,
+}: {
+  item: InboxItem;
+  questionId: string;
+}) {
+  const queryClient = useQueryClient();
+  const [answer, setAnswer] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
+  const nodeUrl = `/api/projects/${encodeURIComponent(item.projectId)}/nodes/${encodeURIComponent(
+    item.nodeId,
+  )}`;
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    void queryClient.invalidateQueries({ queryKey: ['node', item.projectId, item.nodeId] });
+    void queryClient.invalidateQueries({ queryKey: ['project', item.projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    void queryClient.invalidateQueries({ queryKey: ['events', item.projectId] });
+  };
+
+  const submitAnswer = useMutation({
+    mutationFn: async (text: string) => {
+      // Use the node's current revision rather than a revision cached with the
+      // inbox item; the question may have been closed or answered elsewhere.
+      const detail = await api<NodeDetail>(nodeUrl);
+      return api<ProjectResponse>(
+        `${nodeUrl}/questions/${encodeURIComponent(questionId)}/answer`,
+        { method: 'POST', body: { answer: text }, ifMatch: detail.state.revision },
+      );
+    },
+    onSuccess: () => {
+      setAnswer('');
+      setLocalError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setLocalError(errorMessage(err));
+      invalidate();
+    },
+  });
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const text = answer.trim();
+    if (!text || submitAnswer.isPending) return;
+    submitAnswer.mutate(text);
+  };
+
+  return (
+    <li>
+      <div className="inbox-row inbox-row-question">
+        <div className="inbox-question-head">
+          <div>
+            <div className="inbox-kind">
+              <span className={`pill kind-${item.kind}`}>{kindLabels[item.kind]}</span>
+            </div>
+            <div className="inbox-title">{item.nodeTitle}</div>
+          </div>
+          <div className="muted small">Round {item.round}</div>
+        </div>
+        {item.questionPreview && (
+          <p className="question-text inbox-question-text">{item.questionPreview}</p>
+        )}
+        <form className="inbox-answer" onSubmit={submit}>
+          <Field
+            label="Your answer"
+            hint="Sent to the waiting agent attempt. Answering does not approve the node."
+          >
+            <textarea
+              rows={3}
+              value={answer}
+              onChange={(event) => setAnswer(event.target.value)}
+              placeholder="Type your answer…"
+              aria-label={`Answer question for ${item.nodeTitle}`}
+            />
+          </Field>
+          <div className="button-row">
+            <button
+              type="submit"
+              className="button primary small"
+              disabled={!answer.trim() || submitAnswer.isPending}
+            >
+              {submitAnswer.isPending ? 'Submitting…' : 'Submit answer'}
+            </button>
+            <Link
+              className="button ghost small"
+              to={`/projects/${item.projectId}/nodes/${item.nodeId}`}
+            >
+              Open node →
+            </Link>
+          </div>
+        </form>
+        <ErrorBanner message={localError} />
+      </div>
+    </li>
+  );
+}
 
 export function InboxPage() {
   const inbox = useInbox();
@@ -43,29 +147,42 @@ export function InboxPage() {
                 </Link>
               </div>
               <ul className="inbox-list">
-                {projectItems.map((item) => (
-                  <li key={item.id}>
-                    <Link to={`/projects/${projectId}/nodes/${item.nodeId}`} className="inbox-row">
-                      <div>
-                        <div className="inbox-kind">
-                          <span className={`pill kind-${item.kind}`}>{kindLabels[item.kind]}</span>
-                        </div>
-                        <div className="inbox-title">{item.nodeTitle}</div>
-                        {item.kind === 'review_due' && item.aiDraft && (
-                          <div className="muted small">AI draft available</div>
-                        )}
-                        {item.kind === 'agent_question' && item.questionPreview && (
-                          <div className="muted small">
-                            {item.questionPreview.length > 240
-                              ? `${item.questionPreview.slice(0, 240)}…`
-                            : item.questionPreview}
+                {projectItems.map((item) =>
+                  item.kind === 'agent_question' && item.questionId ? (
+                    <InboxQuestionItem
+                      key={item.id}
+                      item={item}
+                      questionId={item.questionId}
+                    />
+                  ) : (
+                    <li key={item.id}>
+                      <Link
+                        to={`/projects/${projectId}/nodes/${item.nodeId}`}
+                        className="inbox-row"
+                      >
+                        <div>
+                          <div className="inbox-kind">
+                            <span className={`pill kind-${item.kind}`}>
+                              {kindLabels[item.kind]}
+                            </span>
                           </div>
-                        )}
-                      </div>
-                      <div className="muted small">Round {item.round}</div>
-                    </Link>
-                  </li>
-                ))}
+                          <div className="inbox-title">{item.nodeTitle}</div>
+                          {item.kind === 'review_due' && item.aiDraft && (
+                            <div className="muted small">AI draft available</div>
+                          )}
+                          {item.kind === 'agent_question' && item.questionPreview && (
+                            <div className="muted small">
+                              {item.questionPreview.length > 240
+                                ? `${item.questionPreview.slice(0, 240)}…`
+                                : item.questionPreview}
+                            </div>
+                          )}
+                        </div>
+                        <div className="muted small">Round {item.round}</div>
+                      </Link>
+                    </li>
+                  ),
+                )}
               </ul>
             </div>
           ))}

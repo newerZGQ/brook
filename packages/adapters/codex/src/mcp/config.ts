@@ -1,11 +1,13 @@
 export const ASK_SERVER_NAME = 'brook_ask';
 export const ASK_TOOL_NAME = 'workflow_ask_user';
+export const COORDINATOR_TOOL_NAME = 'workflow_coordinator_decide';
 export const ASK_ENV_VARS = [
   'BROOK_TOOL_API_BASE',
   'BROOK_ATTEMPT_ID',
   'BROOK_ATTEMPT_TOKEN',
   'BROOK_PROTOCOL_VERSION',
   'BROOK_ASK_USER_LEVEL',
+  'BROOK_COORDINATOR',
 ] as const;
 
 /**
@@ -15,6 +17,7 @@ export const ASK_ENV_VARS = [
 export function withAskServer(
   baseConfig: Record<string, unknown> | undefined,
   askServerPath: string,
+  enabledTools: string[] = [ASK_TOOL_NAME],
 ): Record<string, unknown> {
   const existingMcp = baseConfig?.mcp_servers;
   const mcpServers =
@@ -29,7 +32,7 @@ export function withAskServer(
         command: process.execPath,
         args: [askServerPath],
         env_vars: [...ASK_ENV_VARS],
-        enabled_tools: [ASK_TOOL_NAME],
+        enabled_tools: enabledTools,
         default_tools_approval_mode: 'approve',
         tool_timeout_sec: 315360000,
         startup_timeout_sec: 15,

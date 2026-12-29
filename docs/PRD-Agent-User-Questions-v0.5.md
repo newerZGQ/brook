@@ -1,5 +1,8 @@
 # Agent 运行中提问与用户回答 — 产品需求文档（PRD）v0.5（增量）
 
+> 历史文档：v0.9 已移除 Request changes、Reopen、rework、max_rounds 和节点内自动
+> attempt 重试；问答保留，但相关动作以 `PRD-Coordinator-Retry-v0.9.md` 为准。
+
 | 项目 | 内容 |
 |---|---|
 | 版本 | v0.5（增量，基于 v0.4） |

@@ -20,7 +20,11 @@ import {
 import { bundledCodexBinary } from './binary.js';
 import type { CodexAgentRuntimeOptions } from './config.js';
 import { buildCodexEnv } from './env.js';
-import { withAskServer } from './mcp/config.js';
+import {
+  ASK_TOOL_NAME,
+  COORDINATOR_TOOL_NAME,
+  withAskServer,
+} from './mcp/config.js';
 import { renderPrompt } from './prompt.js';
 
 function withConversationToolServer(
@@ -140,11 +144,13 @@ export class CodexAgentRuntime implements AgentRuntime {
       return { status: 'aborted', message: 'attempt aborted before start' };
     }
     const askEnabled = request.task.askUserLevel !== 'off';
-    if (askEnabled && !host.toolBridge) {
+    const coordinator = request.task.role === 'coordinator';
+    const needsToolServer = askEnabled || coordinator;
+    if (needsToolServer && !host.toolBridge) {
       return {
         status: 'failed',
         code: 'adapter_error',
-        message: 'Codex owner questions require the Worker Tool bridge',
+        message: 'Codex workflow tools require the Worker Tool bridge',
       };
     }
     let codexBinary: string | undefined;
@@ -169,20 +175,29 @@ export class CodexAgentRuntime implements AgentRuntime {
         : undefined;
 
     const bridgeEnv: Record<string, string> = {};
-    if (askEnabled && host.toolBridge) {
+    if (needsToolServer && host.toolBridge) {
       bridgeEnv.BROOK_TOOL_API_BASE = host.toolBridge.baseUrl;
       bridgeEnv.BROOK_ATTEMPT_ID = host.toolBridge.attemptId;
       bridgeEnv.BROOK_ATTEMPT_TOKEN = host.toolBridge.token;
       bridgeEnv.BROOK_PROTOCOL_VERSION = String(host.toolBridge.protocolVersion);
       bridgeEnv.BROOK_ASK_USER_LEVEL = request.task.askUserLevel;
+      if (coordinator) bridgeEnv.BROOK_COORDINATOR = '1';
     }
     const askServerPath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       'mcp',
       'ask-brook.js',
     );
-    const config = askEnabled
-      ? withAskServer(this.options.config, askServerPath)
+    const config = needsToolServer
+      ? withAskServer(
+          this.options.config,
+          askServerPath,
+          coordinator && !askEnabled
+            ? [COORDINATOR_TOOL_NAME]
+            : askEnabled && !coordinator
+              ? [ASK_TOOL_NAME]
+              : [ASK_TOOL_NAME, COORDINATOR_TOOL_NAME],
+        )
       : this.options.config;
 
     const codex = new Codex({
@@ -196,7 +211,8 @@ export class CodexAgentRuntime implements AgentRuntime {
     const thread = codex.startThread({
       workingDirectory: request.materials.workspaceDir,
       skipGitRepoCheck: this.options.skipGitRepoCheck ?? true,
-      sandboxMode: this.options.sandboxMode ?? 'workspace-write',
+      sandboxMode:
+        coordinator ? 'read-only' : (this.options.sandboxMode ?? 'workspace-write'),
       approvalPolicy: this.options.approvalPolicy ?? 'never',
       networkAccessEnabled: this.options.networkAccessEnabled ?? false,
       webSearchMode: this.options.webSearchMode ?? 'disabled',
@@ -209,12 +225,20 @@ export class CodexAgentRuntime implements AgentRuntime {
       if (host.signal.aborted) {
         return { status: 'aborted', message: 'attempt aborted', sessionRef: thread.id ?? undefined };
       }
+      const usage = turn.usage
+        ? {
+            inputTokens: turn.usage.input_tokens,
+            outputTokens: turn.usage.output_tokens,
+            totalTokens: turn.usage.input_tokens + turn.usage.output_tokens,
+          }
+        : undefined;
       return {
         status: 'succeeded',
         summary:
           turn.finalResponse.trim().slice(0, 2000) ||
           `Codex SDK worker completed node ${request.nodeId} round ${request.round}`,
         sessionRef: thread.id ?? undefined,
+        ...(usage ? { usage } : {}),
       };
     } catch (error) {
       if (host.signal.aborted) {

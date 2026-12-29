@@ -47,7 +47,6 @@ export const aiSpecSchema = z.object({
   /** Optional token cap for runtimes that support it. */
   maxTokens: z.number().int().positive().optional(),
   prompt: z.string().min(1),
-  retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),
   /**
    * Workflow-node or reusable-node question policy. Missing means `off` for
@@ -67,7 +66,6 @@ export type AiSpec = z.infer<typeof aiSpecSchema>;
 export const scriptSpecSchema = z.object({
   language: z.literal('typescript').default('typescript'),
   source: z.string(),
-  retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),
 });
 export type ScriptSpec = z.infer<typeof scriptSpecSchema>;
@@ -82,7 +80,6 @@ export type ScriptSpec = z.infer<typeof scriptSpecSchema>;
 export const transferSpecSchema = z.object({
   source: z.string().min(1),
   target: z.string().min(1),
-  retries: z.number().int().nonnegative().optional(),
   timeout_seconds: z.number().int().positive().optional(),
 });
 export type TransferSpec = z.infer<typeof transferSpecSchema>;
@@ -116,7 +113,6 @@ export const workflowNodeSchema = z.object({
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
   pull: transferSpecSchema.optional(),
-  max_rounds: z.number().int().positive().optional(),
   /** Provenance when this workflow node was instantiated from a reusable node. */
   node_ref: nodeRefSchema.optional(),
   /** Origin inside a reusable workflow before blueprint compilation. */
@@ -133,9 +129,70 @@ export const edgeSchema = z.object({
 });
 export type EdgeDefinition = z.infer<typeof edgeSchema>;
 
-export const DEFAULT_MAX_ROUNDS = 3;
-export const DEFAULT_AI_RETRIES = 2;
 export const DEFAULT_AI_TIMEOUT_SECONDS = 1800;
+
+export const DEFAULT_COORDINATOR_MAX_CALLS = 3;
+
+/** Hard upper bound for a workflow-level loop count. */
+export const MAX_LOOP_COUNT = 1000;
+
+export const loopBudgetSchema = z.object({
+  /** Optional total coordinator calls allowed across every iteration. */
+  max_calls: z.number().int().positive().optional(),
+  /** Optional total coordinator tokens allowed across every iteration. */
+  max_tokens: z.number().int().positive().optional(),
+});
+export type LoopBudget = z.infer<typeof loopBudgetSchema>;
+
+/**
+ * Workflow-level repetition. The whole workflow segment runs `count` times;
+ * every node, including owner gates, runs again on each iteration.
+ */
+export const loopSpecSchema = z.object({
+  count: z.number().int().positive().max(MAX_LOOP_COUNT).default(1),
+  budget: loopBudgetSchema.optional(),
+});
+export type LoopSpec = z.infer<typeof loopSpecSchema>;
+
+export const coordinatorBudgetSchema = z.object({
+  /** Coordinator invocations allowed for one node failure episode. */
+  max_calls: z.number().int().positive().default(DEFAULT_COORDINATOR_MAX_CALLS),
+  /** Optional cumulative token budget for that same failure episode. */
+  max_tokens: z.number().int().positive().optional(),
+});
+export type CoordinatorBudget = z.infer<typeof coordinatorBudgetSchema>;
+
+/**
+ * The per-workflow coordinator. It is a workflow-level role, not a node in the
+ * DAG; it never passes or fails and owns no inputs or outputs.
+ */
+export const coordinatorSpecSchema = z.object({
+  /** Agent runtime id or a legacy logical agent-profile id. */
+  agent: z.string().min(1),
+  model: z.string().min(1).optional(),
+  provider: z.string().min(1).optional(),
+  reasoningEffort: z.string().min(1).optional(),
+  maxTokens: z.number().int().positive().optional(),
+  prompt: z.string().min(1),
+  timeout_seconds: z.number().int().positive().optional(),
+  /** Per-node failure episode budget; omitted uses the default. */
+  budget: coordinatorBudgetSchema.optional(),
+});
+export type CoordinatorSpec = z.infer<typeof coordinatorSpecSchema>;
+
+export const projectCoordinatorSchema = coordinatorSpecSchema.extend({
+  /** Segment key this coordinator belongs to (`main` for a single workflow). */
+  segment: z.string().min(1),
+  /** The source workflow description, used as coordinator context. */
+  goal: z.string().optional(),
+});
+export type ProjectCoordinator = z.infer<typeof projectCoordinatorSchema>;
+
+export const projectLoopSchema = loopSpecSchema.extend({
+  /** Segment key this loop belongs to (`main` for a single workflow). */
+  segment: z.string().min(1),
+});
+export type ProjectLoop = z.infer<typeof projectLoopSchema>;
 
 export const workflowDefinitionSchema = z.object({
   schema: z.literal('workflow-definition/v1'),
@@ -145,9 +202,14 @@ export const workflowDefinitionSchema = z.object({
   description: z.string().optional(),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
+  /** Workflow-level repetition; omitted means one execution. */
+  loop: loopSpecSchema.optional(),
   nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
-  rework: z.record(z.string(), z.string()).default({}),
+  // Workflows authored through the library always carry a coordinator; the
+  // resolved form keeps it optional so blueprint compilation can reuse the DAG
+  // validator for a combined graph without inventing a blueprint-level role.
+  coordinator: coordinatorSpecSchema.optional(),
 });
 export type WorkflowDefinition = z.infer<typeof workflowDefinitionSchema>;
 
@@ -177,7 +239,6 @@ export const nodeSchema = z.object({
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
   pull: transferSpecSchema.optional(),
-  max_rounds: z.number().int().positive().optional(),
   /** Execution worker override. Absent uses the workflow default. */
   worker: workerTargetSchema.optional(),
 });
@@ -196,10 +257,12 @@ export const workflowLibraryEntrySchema = z.object({
   description: z.string().optional(),
   /** Default execution worker for automated nodes. `local` when absent. */
   worker: workerTargetSchema.optional(),
+  /** Workflow-level repetition; omitted means one execution. */
+  loop: loopSpecSchema.optional(),
   /** Node-library ids in this workflow. Each node may appear at most once. */
   nodes: z.array(workflowNodeIdSchema).min(1),
   edges: z.array(edgeSchema).default([]),
-  rework: z.record(z.string(), z.string()).default({}),
+  coordinator: coordinatorSpecSchema,
 });
 export type WorkflowLibraryEntry = z.infer<typeof workflowLibraryEntrySchema>;
 
@@ -216,7 +279,10 @@ export const projectWorkflowSchema = z.object({
   description: z.string().optional(),
   nodes: z.array(workflowNodeSchema).min(1),
   edges: z.array(edgeSchema).default([]),
-  rework: z.record(z.string(), z.string()).default({}),
+  /** One bound coordinator for every compiled workflow segment. */
+  coordinators: z.array(projectCoordinatorSchema).min(1),
+  /** One bound loop policy for every compiled workflow segment. */
+  loops: z.array(projectLoopSchema).optional(),
 });
 export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
 
@@ -248,7 +314,6 @@ export const nodeSummarySchema = z.object({
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
   pull: transferSpecSchema.optional(),
-  max_rounds: z.number().int().positive().optional(),
   worker: workerTargetSchema.optional(),
   hasAi: z.boolean(),
   hasScript: z.boolean(),

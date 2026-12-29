@@ -99,36 +99,39 @@ export function registerTools(ctx: PluginContext): void {
     },
   });
 
-  register(ctx, {
-    name: 'workflow_write_artifact',
-    description:
-      'Write the full text content of a workspace file. Any workspace-relative file path is allowed except records/. Writes go directly to the workspace.',
-    parameters: {
-      type: 'object',
-      properties: {
-        path: {
-          type: 'string',
-          description: 'Workspace-relative file path, for example artifacts/prd.md or repo/src/app.ts.',
+  if (process.env.BROOK_COORDINATOR !== '1') {
+    register(ctx, {
+      name: 'workflow_write_artifact',
+      description:
+        'Write the full text content of a workspace file. Any workspace-relative file path is allowed except records/. Writes go directly to the workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description:
+              'Workspace-relative file path, for example artifacts/prd.md or repo/src/app.ts.',
+          },
+          content: {
+            type: 'string',
+            description: 'Complete Markdown or plain-text content for the file.',
+          },
         },
-        content: {
-          type: 'string',
-          description: 'Complete Markdown or plain-text content for the file.',
-        },
+        required: ['path', 'content'],
+        additionalProperties: false,
       },
-      required: ['path', 'content'],
-      additionalProperties: false,
-    },
-    output: output(),
-    async execute(args, exec) {
-      const path = stringArg(args, 'path');
-      const content = args.content;
-      if (typeof content !== 'string') {
-        throw new Error('"content" must be a string');
-      }
-      await callBridge('writeArtifact', { path, content }, exec?.signal);
-      return { written: path };
-    },
-  });
+      output: output(),
+      async execute(args, exec) {
+        const path = stringArg(args, 'path');
+        const content = args.content;
+        if (typeof content !== 'string') {
+          throw new Error('"content" must be a string');
+        }
+        await callBridge('writeArtifact', { path, content }, exec?.signal);
+        return { written: path };
+      },
+    });
+  }
 
   const askUserLevel = process.env.BROOK_ASK_USER_LEVEL?.trim() || 'off';
   if (askUserLevel !== 'off') {
@@ -153,6 +156,58 @@ export function registerTools(ctx: PluginContext): void {
         const question = stringArg(args, 'question');
         const answer = await callBridge('askUser', { question }, exec?.signal);
         return { text: typeof answer === 'string' ? answer : String(answer ?? '') };
+      },
+    });
+  }
+
+  if (process.env.BROOK_COORDINATOR === '1') {
+    register(ctx, {
+      name: 'workflow_coordinator_decide',
+      description:
+        'Submit the coordinator decision for the current failed workflow node. Call exactly once with action "retry" and a target_node_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['retry', 'noop'],
+            description: 'Whether to retry one workflow node or take no action.',
+          },
+          target_node_id: {
+            type: 'string',
+            description:
+              'Node id to retry when action is "retry". Omit or set null when action is "noop".',
+          },
+          reason: {
+            type: 'string',
+            description: 'Why this is the right recovery decision.',
+          },
+        },
+        required: ['action', 'reason'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args, exec) {
+        const action = stringArg(args, 'action');
+        if (action !== 'retry' && action !== 'noop') {
+          throw new Error('"action" must be "retry" or "noop"');
+        }
+        const reason = stringArg(args, 'reason');
+        const target =
+          typeof args.target_node_id === 'string' && args.target_node_id.length > 0
+            ? args.target_node_id
+            : action === 'retry'
+              ? ''
+              : null;
+        if (action === 'retry' && !target) {
+          throw new Error('"target_node_id" is required when action is "retry"');
+        }
+        const result = await callBridge(
+          'coordinatorDecide',
+          { action, target_node_id: target, reason },
+          exec?.signal,
+        );
+        return { text: JSON.stringify(result) };
       },
     });
   }

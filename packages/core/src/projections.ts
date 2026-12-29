@@ -99,7 +99,6 @@ export function buildInbox(
 
 const decisionLabels: Record<string, string> = {
   approve: 'Approved',
-  request_changes: 'Changes requested',
   reject: 'Rejected',
 };
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { askUserLevelLabels, type AgentQuestion, type ReopenImpact, type ReworkImpact } from '@brook/contracts';
+import { askUserLevelLabels, type AgentQuestion } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentRuntimeIdLabel } from '../agent-labels';
 import { useNodeDetail, useProject } from '../hooks';
@@ -21,11 +21,9 @@ import type { IoAvailability, NodeDetail, ProjectResponse } from '../types';
 type NodeAction =
   | 'submit'
   | 'approve'
-  | 'request-changes'
   | 'reject'
   | 'retry'
-  | 'reopen'
-  | 'rework'
+  | 'coordinator'
   | 'stop-agent'
   | 'cancel-waiting';
 
@@ -36,24 +34,18 @@ interface ActionVariables {
 }
 
 const failureLabels: Record<string, string> = {
-  max_rounds: 'Maximum rounds reached',
   rejected: 'Rejected by owner',
-  ai_retries_exhausted: 'AI retries exhausted',
   aborted_by_owner: 'Stopped by owner',
   dispatch_cancelled: 'Waiting cancelled by owner',
   missing_inputs: 'Required inputs or parameters are missing',
+  agent_failed: 'Automation failed',
+  loop_stopped: 'Workflow loop stopped by owner',
 };
 
 const attemptStatusLabels: Record<string, string> = {
   succeeded: 'Succeeded',
   failed: 'Failed',
   aborted: 'Stopped',
-};
-
-const changeRequestStatusLabels: Record<string, string> = {
-  open: 'Open',
-  resolved: 'Resolved',
-  superseded: 'Superseded',
 };
 
 function humanizeToken(value: string): string {
@@ -77,15 +69,7 @@ const questionCloseLabels: Record<string, string> = {
 };
 
 const waitingLabels: Record<string, string> = {
-  upstream_rework: 'Waiting for upstream rework',
-  review_rework: 'Waiting for reworked content',
   worker_unavailable: 'Waiting for its execution worker',
-};
-
-const reworkTriggerLabels: Record<string, string> = {
-  review_changes: 'Review changes',
-  manual: 'Manual rework',
-  content_failure: 'Content failure',
 };
 
 function ioStatusText(item: IoAvailability): string {
@@ -233,14 +217,6 @@ function statusBanner(detail: NodeDetail) {
       </InfoBanner>
     );
   }
-  if (state.status === 'running' && state.phase === 'changes_requested') {
-    return (
-      <InfoBanner>
-        {waitingLabels[state.waiting_reason ?? 'review_rework']}. This node waits until its predecessors pass
-        before it can start its next round.
-      </InfoBanner>
-    );
-  }
   if (state.status === 'running' && state.phase === 'awaiting_review') {
     return <InfoBanner>Ready for your review.</InfoBanner>;
   }
@@ -275,12 +251,8 @@ export function NodePage() {
   const [comment, setComment] = useState('');
   const [newComment, setNewComment] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const [reopenImpact, setReopenImpact] = useState<ReopenImpact | null>(null);
-  const [reopenLoading, setReopenLoading] = useState(false);
-  const [reworkImpact, setReworkImpact] = useState<ReworkImpact | null>(null);
-  const [reworkTargetId, setReworkTargetId] = useState('');
-  const [reworkComment, setReworkComment] = useState('');
-  const [reworkLoading, setReworkLoading] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [retryNote, setRetryNote] = useState('');
   const [answerDraft, setAnswerDraft] = useState<{ questionId: string; text: string } | null>(
     null,
   );
@@ -302,16 +274,12 @@ export function NodePage() {
     onSuccess: () => {
       setLocalError(null);
       setComment('');
-      setReopenImpact(null);
-      setReworkImpact(null);
-      setReworkComment('');
-      setReworkTargetId('');
+      setRetryOpen(false);
+      setRetryNote('');
       invalidate();
     },
     onError: (err) => {
       setLocalError(errorMessage(err));
-      setReopenImpact(null);
-      setReworkImpact(null);
       invalidate();
     },
   });
@@ -390,13 +358,6 @@ export function NodePage() {
   const submit = () => runAction('submit', {});
   const approve = () => runAction('approve', { ...(comment.trim() ? { comment: comment.trim() } : {}) });
   const reject = () => runAction('reject', { ...(comment.trim() ? { comment: comment.trim() } : {}) });
-  const requestChanges = () => {
-    if (!comment.trim()) {
-      setLocalError('A comment is required to request changes.');
-      return;
-    }
-    runAction('request-changes', { comment: comment.trim() });
-  };
   const submitAnswer = () => {
     if (!openQuestion || !answerText.trim()) return;
     setLocalError(null);
@@ -411,63 +372,11 @@ export function NodePage() {
     runAction('stop-agent', {});
   };
 
-  const openReopen = async () => {
-    setLocalError(null);
-    setReopenLoading(true);
-    try {
-      const impact = await api<ReopenImpact>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/reopen-impact`,
-      );
-      setReopenImpact(impact);
-    } catch (err) {
-      setLocalError(errorMessage(err));
-      invalidate();
-    } finally {
-      setReopenLoading(false);
-    }
-  };
-
-  const confirmReopen = () => {
-    if (!reopenImpact) return;
+  const confirmRetry = () => {
     setLocalError(null);
     action.mutate({
-      action: 'reopen',
-      body: { impactToken: reopenImpact.impactToken },
-      revision: state.revision,
-    });
-  };
-
-  const openRework = async () => {
-    setLocalError(null);
-    setReworkLoading(true);
-    try {
-      const impact = await api<ReworkImpact>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/rework-impact`,
-      );
-      setReworkImpact(impact);
-      setReworkTargetId(impact.defaultTargetNodeId ?? impact.candidates[0]?.targetNodeId ?? '');
-      setReworkComment('');
-    } catch (err) {
-      setLocalError(errorMessage(err));
-      invalidate();
-    } finally {
-      setReworkLoading(false);
-    }
-  };
-
-  const selectedReworkCandidate =
-    reworkImpact?.candidates.find((candidate) => candidate.targetNodeId === reworkTargetId) ?? null;
-
-  const confirmRework = () => {
-    if (!selectedReworkCandidate) return;
-    setLocalError(null);
-    action.mutate({
-      action: 'rework',
-      body: {
-        targetNodeId: selectedReworkCandidate.targetNodeId,
-        impactToken: selectedReworkCandidate.impactToken,
-        ...(reworkComment.trim() ? { comment: reworkComment.trim() } : {}),
-      },
+      action: 'retry',
+      body: { ...(retryNote.trim() ? { note: retryNote.trim() } : {}) },
       revision: state.revision,
     });
   };
@@ -572,7 +481,7 @@ export function NodePage() {
               <div className="action-panel">
                 <Field
                   label="Review comment"
-                  hint="Required for Request changes; optional for Approve and Reject. The comment is included in the generated record file."
+                  hint="Optional for Approve and Reject. The comment is included in the generated record file."
                 >
                   <textarea
                     rows={3}
@@ -593,14 +502,6 @@ export function NodePage() {
                   </button>
                   <button
                     type="button"
-                    className="button warning"
-                    disabled={!can('request-changes') || action.isPending}
-                    onClick={requestChanges}
-                  >
-                    Request changes
-                  </button>
-                  <button
-                    type="button"
                     className="button danger"
                     disabled={!can('reject') || action.isPending}
                     onClick={reject}
@@ -611,12 +512,6 @@ export function NodePage() {
                 {!can('approve') && (
                   <p className="muted small">
                     Approve becomes available after the required inputs exist.
-                  </p>
-                )}
-                {node.reworkTarget && (
-                  <p className="muted small">
-                    Request changes creates a change request and returns work to{' '}
-                    <strong>{nodeTitle(node.reworkTarget)}</strong>.
                   </p>
                 )}
               </div>
@@ -637,60 +532,25 @@ export function NodePage() {
                 </div>
               </div>
             )}
-            {state.status === 'failed' && (
+            {can('retry') && (
               <div className="action-panel">
                 <p className="muted small">
-                  Retry starts round {state.round + 1} and clears the failure reason. It overrides the max rounds
-                  limit.
+                  Retry resets this node and every reachable downstream node, including passed
+                  review gates, then re-executes them in dependency order.
                 </p>
                 <div className="button-row">
                   <button
                     type="button"
                     className="button primary"
-                    disabled={!can('retry') || action.isPending}
-                    onClick={() => runAction('retry', {})}
+                    disabled={action.isPending}
+                    onClick={() => setRetryOpen(true)}
                   >
-                    Retry
+                    Retry from this node…
                   </button>
                 </div>
               </div>
             )}
-            {state.status === 'passed' && (
-              <div className="action-panel">
-                <p className="muted small">
-                  Reopen starts a new round and cascades to passed downstream nodes.
-                </p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={!can('reopen') || action.isPending || reopenLoading}
-                    onClick={() => void openReopen()}
-                  >
-                    {reopenLoading ? 'Calculating impact…' : 'Reopen…'}
-                  </button>
-                </div>
-              </div>
-            )}
-            {can('rework') && (
-              <div className="action-panel">
-                <p className="muted small">
-                  Rework restarts an upstream node and its affected downstream nodes. A rework
-                  note is required and is included in the target prompt.
-                </p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={action.isPending || reworkLoading}
-                    onClick={() => void openRework()}
-                  >
-                    {reworkLoading ? 'Loading upstream nodes…' : 'Rework from upstream…'}
-                  </button>
-                </div>
-              </div>
-            )}
-            {!['submit', 'approve', 'request-changes', 'reject', 'retry', 'reopen', 'rework', 'stop-agent'].some(can) &&
+            {!['submit', 'approve', 'reject', 'retry', 'trigger-coordinator', 'stop-agent', 'cancel-waiting'].some(can) &&
               state.status !== 'failed' &&
               state.status !== 'passed' && (
                 <p className="muted small">
@@ -698,6 +558,86 @@ export function NodePage() {
                 </p>
               )}
           </div>
+
+          {node.coordinator && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Coordinator</h2>
+                <span className="muted small">
+                  {node.coordinator.active
+                    ? 'Evaluating failure…'
+                    : `${node.coordinator.calls} of ${node.coordinator.maxCalls} calls used`}
+                </span>
+              </div>
+              <p className="muted small">
+                Runs automatically when this node fails. It can retry one eligible node in this
+                workflow segment or take no action; it cannot edit the workflow.
+              </p>
+              <div className="attempt-grid">
+                <div>
+                  <span className="stat-label">Calls</span>
+                  <div>
+                    {node.coordinator.calls} / {node.coordinator.maxCalls}
+                  </div>
+                </div>
+                <div>
+                  <span className="stat-label">Human decision lock</span>
+                  <div>{node.coordinator.locked ? 'Locked' : 'None'}</div>
+                </div>
+                {node.coordinator.maxTokens !== null && (
+                  <div>
+                    <span className="stat-label">Tokens</span>
+                    <div>
+                      {node.coordinator.tokens} / {node.coordinator.maxTokens}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {node.coordinator.locked && (
+                <p className="muted small">
+                  A human Reject, Stop, or Cancel waiting protects this node. The coordinator cannot
+                  rerun it or an ancestor until you retry it manually.
+                </p>
+              )}
+              {node.coordinator.lastDecision && (
+                <div className="last-decision">
+                  <div className="muted small">Last coordinator decision</div>
+                  <div className="decision-line">
+                    <strong>
+                      {node.coordinator.lastDecision.action === 'retry'
+                        ? `Retry ${node.coordinator.lastDecision.target_node_id ? nodeTitle(node.coordinator.lastDecision.target_node_id) : ''}`
+                        : 'No action'}
+                    </strong>{' '}
+                    · {formatDateTime(node.coordinator.lastDecision.at)}
+                  </div>
+                  <p>{node.coordinator.lastDecision.reason}</p>
+                </div>
+              )}
+              {node.coordinator.lastError && (
+                <p className="muted small">
+                  Last coordinator error ({formatDateTime(node.coordinator.lastError.at)}):{' '}
+                  {node.coordinator.lastError.message}
+                </p>
+              )}
+              {node.retryNote && (
+                <p className="muted small">
+                  <strong>Retry instruction:</strong> {node.retryNote}
+                </p>
+              )}
+              {can('trigger-coordinator') && (
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={action.isPending}
+                    onClick={() => runAction('coordinator', {})}
+                  >
+                    Ask coordinator
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="card">
             <IoTable
@@ -743,10 +683,6 @@ export function NodePage() {
                   <div>{definition.ai.model ?? 'Default'}</div>
                 </div>
                 <div>
-                  <span className="stat-label">Retries</span>
-                  <div>{definition.ai.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
-                </div>
-                <div>
                   <span className="stat-label">Timeout</span>
                   <div>{definition.ai.timeout_seconds ?? '—'}s per attempt</div>
                 </div>
@@ -756,10 +692,6 @@ export function NodePage() {
                 <div>
                   <span className="stat-label">Worker</span>
                   <div>TypeScript script</div>
-                </div>
-                <div>
-                  <span className="stat-label">Retries</span>
-                  <div>{definition.script.retries ?? 0} (max {ai.maxAttempts} attempts)</div>
                 </div>
                 <div>
                   <span className="stat-label">Timeout</span>
@@ -781,11 +713,8 @@ export function NodePage() {
                   <div className="mono">{definition.push?.target ?? definition.pull?.target}</div>
                 </div>
                 <div>
-                  <span className="stat-label">Retries / timeout</span>
-                  <div>
-                    {(definition.push ?? definition.pull)?.retries ?? 0} (max {ai.maxAttempts} attempts) ·{' '}
-                    {(definition.push ?? definition.pull)?.timeout_seconds ?? '—'}s
-                  </div>
+                  <span className="stat-label">Timeout</span>
+                  <div>{(definition.push ?? definition.pull)?.timeout_seconds ?? '—'}s</div>
                 </div>
               </div>
             ) : null}
@@ -917,46 +846,6 @@ export function NodePage() {
 
           <div className="card">
             <div className="card-head">
-              <h2>Change requests</h2>
-              <span className="muted small">{node.openChangeRequestsForTarget.length} open for this node</span>
-            </div>
-            {node.changeRequests.length === 0 ? (
-              <p className="muted small">No change requests touch this node.</p>
-            ) : (
-              <ul className="simple-list">
-                {node.changeRequests.map((cr) => (
-                  <li key={cr.id}>
-                    <div className="list-row-head">
-                      <span>
-                        <strong>{nodeTitle(cr.sourceNode)}</strong> →{' '}
-                        <strong>{nodeTitle(cr.targetNode)}</strong>{' '}
-                        <span className="pill muted">
-                          {reworkTriggerLabels[cr.trigger] ?? cr.trigger}
-                        </span>
-                      </span>
-                      <span
-                        className={`pill ${
-                          cr.status === 'open' ? 'warn' : cr.status === 'resolved' ? 'good' : 'muted'
-                        }`}
-                      >
-                        {changeRequestStatusLabels[cr.status] ?? humanizeToken(cr.status)}
-                      </span>
-                    </div>
-                    {cr.comment && <p>{cr.comment}</p>}
-                    <div className="muted small">
-                      Created {formatDateTime(cr.createdAt)} · Round {cr.sourceRound}
-                      {cr.resolvedAt
-                        ? ` · ${cr.status === 'superseded' ? 'Superseded' : 'Resolved'} ${formatDateTime(cr.resolvedAt)}`
-                        : ''}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="card">
-            <div className="card-head">
               <h2>Comments</h2>
               {node.comments.length > 0 && (
                 <span className="muted small">
@@ -999,7 +888,7 @@ export function NodePage() {
               </ul>
             )}
             <div className="action-panel comment-form">
-              <Field label="Add comment" hint="Feedback only; open comments are included in AI rework input.">
+              <Field label="Add comment" hint="Feedback only; open comments are included in AI node attempts.">
                 <textarea
                   rows={2}
                   value={newComment}
@@ -1039,14 +928,14 @@ export function NodePage() {
                 <dd>{state.phase ?? '—'}</dd>
                 <dt>Waiting reason</dt>
                 <dd>{state.waiting_reason ? waitingLabels[state.waiting_reason] ?? state.waiting_reason : '—'}</dd>
-                <dt>Round pending</dt>
-                <dd>{state.round_pending ? 'Yes' : 'No'}</dd>
                 <dt>Failure reason</dt>
                 <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
-                <dt>Max rounds</dt>
-                <dd>{definition.max_rounds ?? node.state.round}</dd>
-                <dt>Rework target</dt>
-                <dd>{node.reworkTarget ? nodeTitle(node.reworkTarget) : '—'}</dd>
+                <dt>Coordinator calls</dt>
+                <dd>
+                  {node.coordinator
+                    ? `${node.coordinator.calls} of ${node.coordinator.maxCalls}`
+                    : 'No coordinator'}
+                </dd>
               </dl>
             </details>
           </div>
@@ -1085,173 +974,48 @@ export function NodePage() {
         </aside>
       </div>
 
-      {reworkImpact && (
+      {retryOpen && (
         <Modal
-          title="Rework from upstream"
-          onClose={() => setReworkImpact(null)}
+          title="Retry from this node"
+          onClose={() => setRetryOpen(false)}
           footer={
             <>
-              <button type="button" className="button" onClick={() => setReworkImpact(null)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="button primary"
-                disabled={
-                  action.isPending ||
-                  !selectedReworkCandidate ||
-                  !reworkComment.trim()
-                }
-                onClick={confirmRework}
-              >
-                {action.isPending ? 'Starting rework…' : 'Start rework'}
-              </button>
-            </>
-          }
-        >
-          <p>
-            Rework is requested by <strong>{reworkImpact.originNodeTitle}</strong> (round{' '}
-            {reworkImpact.originRound}, {reworkImpact.originStatus}). Choose any ancestor to restart; affected
-            downstream nodes wait for the new upstream result.
-          </p>
-
-          <Field
-            label="Restart from"
-            hint="Any ancestor of the requesting node can be the target."
-          >
-            <select
-              value={reworkTargetId}
-              onChange={(event) => setReworkTargetId(event.target.value)}
-              disabled={reworkImpact.candidates.length === 0}
-            >
-              {reworkImpact.candidates.map((candidate) => (
-                <option key={candidate.targetNodeId} value={candidate.targetNodeId}>
-                  {candidate.targetNodeTitle} — {candidate.targetStatus} · round{' '}
-                  {candidate.targetRound}
-                  {candidate.targetNodeId === reworkImpact.defaultTargetNodeId ? ' · default' : ''}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {reworkImpact.candidates.length === 0 && (
-            <p className="muted small">This node has no ancestors to restart.</p>
-          )}
-
-          {selectedReworkCandidate && (
-            <>
-              <h3>Affected nodes</h3>
-              <table className="io-table">
-                <thead>
-                  <tr>
-                    <th>Node</th>
-                    <th>State</th>
-                    <th>Round</th>
-                    <th>Warning</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedReworkCandidate.affected.map((plan) => (
-                    <tr key={plan.nodeId}>
-                      <td>
-                        {plan.nodeTitle}
-                        {plan.isTarget && <span className="pill muted"> target</span>}
-                        {plan.isOrigin && <span className="pill muted"> origin</span>}
-                      </td>
-                      <td>
-                        {plan.currentStatus}
-                        {plan.nodeId === reworkTargetId ? ' → restarts now' : ' → waits for upstream'}
-                      </td>
-                      <td>
-                        {plan.currentRound} → {plan.nextRound}
-                      </td>
-                      <td>
-                        {plan.willExceedMaxRounds ? (
-                          <span className="io-status warn">
-                            Exceeds max rounds — node will fail and need manual Retry
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-
-          <Field
-            label="Rework note"
-            hint="Required. The note is included in the target prompt."
-          >
-            <textarea
-              rows={3}
-              value={reworkComment}
-              onChange={(event) => setReworkComment(event.target.value)}
-              placeholder="Explain what must change upstream and what the downstream node will check…"
-            />
-          </Field>
-          <p className="muted small">
-            If anything changes before you confirm, you&apos;ll be asked to review the impact again.
-          </p>
-        </Modal>
-      )}
-
-      {reopenImpact && (
-        <Modal
-          title="Confirm reopen"
-          onClose={() => setReopenImpact(null)}
-          footer={
-            <>
-              <button type="button" className="button" onClick={() => setReopenImpact(null)}>
+              <button type="button" className="button" onClick={() => setRetryOpen(false)}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="button primary"
                 disabled={action.isPending}
-                onClick={confirmReopen}
+                onClick={confirmRetry}
               >
-                {action.isPending ? 'Reopening…' : 'Reopen affected nodes'}
+                {action.isPending ? 'Starting retry…' : 'Retry'}
               </button>
             </>
           }
         >
           <p>
-            Reopening <strong>{definition.title}</strong> starts a new round for the affected nodes below. Nodes
-            with an AI or script automation run again automatically, and passed downstream content is invalidated.
+            Retrying <strong>{definition.title}</strong> resets this node and every reachable
+            downstream node, including passed review gates, then re-executes them in dependency
+            order.
           </p>
-          <table className="io-table">
-            <thead>
-              <tr>
-                <th>Node</th>
-                <th>Round</th>
-                <th>Warning</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reopenImpact.affected.map((plan) => (
-                <tr key={plan.nodeId}>
-                  <td>
-                    {plan.nodeTitle}
-                  </td>
-                  <td>
-                    {plan.currentRound} → {plan.nextRound}
-                  </td>
-                  <td>
-                    {plan.willExceedMaxRounds ? (
-                      <span className="io-status warn">Exceeds max rounds — node will fail and need manual Retry</span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="muted small">
-            If anything changes before you confirm, you&apos;ll be asked to review the impact again.
-          </p>
+          {node.coordinator?.locked && (
+            <p className="muted small">
+              This node is protected by a human Reject, Stop, or Cancel decision. A manual retry
+              clears that lock for the affected nodes.
+            </p>
+          )}
+          <Field
+            label="Retry instruction"
+            hint="Optional. It is injected into this node's next attempt prompt; it does not edit the workflow."
+          >
+            <textarea
+              rows={3}
+              value={retryNote}
+              onChange={(event) => setRetryNote(event.target.value)}
+              placeholder="Tell this node what to fix or do differently…"
+            />
+          </Field>
         </Modal>
       )}
     </div>

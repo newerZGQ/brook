@@ -7,7 +7,6 @@ import type {
   ConversationSummary,
   NodeDefinition,
   ProjectEvent,
-  ReopenImpact,
   WorkflowDefinition,
 } from '@brook/contracts';
 import { api } from './api';
@@ -241,19 +240,6 @@ export function useFileContent(projectId: string, filePath: string) {
         )}`,
       ),
     enabled: !!projectId && !!filePath,
-  });
-}
-
-export function useReopenImpact(projectId: string, nodeId: string) {
-  return useQuery({
-    queryKey: ['reopen-impact', projectId, nodeId],
-    queryFn: () =>
-      api<ReopenImpact>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(
-          nodeId,
-        )}/reopen-impact`,
-      ),
-    enabled: false,
   });
 }
 

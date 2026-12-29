@@ -13,8 +13,9 @@ import {
   QUESTION_TEXT_MAX,
   agentQuestionSchema,
   askUserLevelLimit,
-  changeRequestSchema,
   commentSchema,
+  coordinatorDecisionSchema,
+  loopStateFileSchema,
   nodeStateSchema,
   projectSchema,
   projectWorkflowSchema,
@@ -22,9 +23,9 @@ import {
   type AgentQuestion,
   type AgentQuestionCloseReason,
   type AiSpec,
-  type ChangeRequest,
   type Comment,
   type ContentDigest,
+  type CoordinatorDecision,
   type EventActor,
   type EventType,
   type InboxFile,
@@ -33,10 +34,6 @@ import {
   type ProjectEvent,
   type ProjectMeta,
   type ProjectStatus,
-  type ReopenImpact,
-  type ReopenedNodePlan,
-  type ReworkImpact,
-  type ReworkNodePlan,
   type SseEvent,
   type ProjectWorkflow,
   type Skill,
@@ -72,14 +69,8 @@ import {
   type WorkflowGraphInfo,
 } from './workflow.js';
 import {
-  activateNode,
-  allPredsPassed,
-  applyReopen,
-  applyRequestChanges,
-  applyRework,
-  beginNewRound,
-  computeReopenImpact,
-  computeReworkImpact,
+  applyRetry,
+  advanceLoops,
   failNode,
   nodeDef,
   passNode,
@@ -87,6 +78,23 @@ import {
   startProjectNodes,
   type EngineContext,
 } from './state-machine.js';
+import {
+  coordinatorForNode,
+  coordinatorMaxCalls,
+  coordinatorRetryBlockedBy,
+  coordinatorTimeoutMs,
+  coordinatorTokenLimit,
+  segmentOfNode,
+} from './coordinator.js';
+import {
+  deriveLoopRuntime,
+  loopConfigForSegment,
+  loopRuntimeForSegment,
+  loopSegments,
+  loopStateFile,
+  normalizeProjectLoops,
+  type LoopSegmentRuntime,
+} from './loops.js';
 import { FsWorkspaceProbe } from './workspace-probe.js';
 import { buildInbox, buildRecord, deriveProjectStatus } from './projections.js';
 import {
@@ -104,7 +112,6 @@ import {
   automatedWorker,
   renderEnvironmentValues,
   renderParameterValues,
-  workerRetries,
   workerTimeoutSeconds,
 } from './worker.js';
 
@@ -127,8 +134,8 @@ export interface ProjectSnapshot {
   project: ProjectMeta;
   workflow: ProjectWorkflow;
   nodes: Record<string, NodeState>;
+  loops: LoopSegmentRuntime[];
   comments: Record<string, Comment[]>;
-  changeRequests: ChangeRequest[];
   questions: Record<string, AgentQuestion[]>;
   inbox: InboxFile;
   status: ProjectStatus;
@@ -140,8 +147,8 @@ interface LoadedProject {
   workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
   nodes: Map<string, NodeState>;
+  loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
-  changeRequests: Map<string, ChangeRequest>;
   questions: Map<string, AgentQuestion[]>;
   skills: Map<string, Skill>;
   lastSeq: number;
@@ -152,8 +159,8 @@ interface LoadedProject {
 interface DraftState {
   meta: ProjectMeta;
   nodes: Map<string, NodeState>;
+  loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
-  changeRequests: Map<string, ChangeRequest>;
   questions: Map<string, AgentQuestion[]>;
 }
 
@@ -190,9 +197,16 @@ function defaultNodeState(nodeId: string, now: string): NodeState {
     phase: null,
     revision: 0,
     waiting_reason: null,
-    round_pending: false,
     failure_reason: null,
     ai: { attempt: 0, completed_round: 0, active_attempt_id: null },
+    coordinator: {
+      calls: 0,
+      tokens: 0,
+      active_attempt_id: null,
+      last_decision: null,
+      last_error: null,
+    },
+    retry_note: null,
     last_decision: null,
     updated_at: now,
   };
@@ -205,6 +219,7 @@ export class ProjectActor {
   private state: LoadedProject | null = null;
   private serial: Promise<void> = Promise.resolve();
   private readonly questionBroker = new QuestionBroker();
+  private readonly coordinatorDecisions = new Map<string, CoordinatorDecision>();
 
   constructor(private readonly options: ProjectActorOptions) {
     this.dir = options.dir;
@@ -260,38 +275,59 @@ export class ProjectActor {
     const state = this.state!;
     if (!state.corrupt) {
       const activeNodes = [...state.nodes.values()].filter((n) => n.ai.active_attempt_id);
-      if (activeNodes.length > 0) {
+      const activeCoordinators = [...state.nodes.values()].filter(
+        (n) => n.coordinator.active_attempt_id,
+      );
+      if (activeNodes.length > 0 || activeCoordinators.length > 0) {
         await this.runCommand(
           (c) => {
             for (const def of state.workflow.nodes) {
               const node = c.draft.nodes.get(def.id);
-              if (!node || !node.ai.active_attempt_id) continue;
+              if (!node) continue;
               const attemptId = node.ai.active_attempt_id;
-              const attemptNumber = node.ai.attempt;
-              const maxAttempts = workerRetries(def) + 1;
-              this.closeOpenQuestions(
-                c,
-                node.node_id,
-                'service_restart',
-                (question) => question.attempt_id === attemptId,
-              );
-              if (node.phase === 'awaiting_answer') {
-                setNodePhase(c.engine, node, 'ai_drafting', null);
+              if (attemptId) {
+                this.closeOpenQuestions(
+                  c,
+                  node.node_id,
+                  'service_restart',
+                  (question) => question.attempt_id === attemptId,
+                );
+                if (node.phase === 'awaiting_answer') {
+                  setNodePhase(c.engine, node, 'ai_drafting', null);
+                }
+                node.ai.active_attempt_id = null;
+                c.emit(
+                  'node.ai.attempt_finished',
+                  node.node_id,
+                  {
+                    attempt: node.ai.attempt,
+                    status: 'failed',
+                    code: 'agent_lost_on_restart',
+                    attempt_id: attemptId,
+                  },
+                  node.round,
+                );
+                failNode(c.engine, node, 'agent_failed');
               }
-              node.ai.active_attempt_id = null;
-              c.emit(
-                'node.ai.attempt_finished',
-                node.node_id,
-                {
-                  attempt: attemptNumber,
-                  status: 'failed',
-                  code: 'agent_lost_on_restart',
-                  attempt_id: attemptId,
-                },
-                node.round,
-              );
-              if (attemptNumber >= maxAttempts) {
-                failNode(c.engine, node, 'ai_retries_exhausted');
+              const coordinatorAttemptId = node.coordinator.active_attempt_id;
+              if (coordinatorAttemptId) {
+                node.coordinator.active_attempt_id = null;
+                node.coordinator.last_error = {
+                  code: 'coordinator_lost_on_restart',
+                  message: 'coordinator attempt was lost on service restart',
+                  at: c.now,
+                  attempt_id: coordinatorAttemptId,
+                };
+                c.emit(
+                  'coordinator.failed',
+                  node.node_id,
+                  {
+                    attempt_id: coordinatorAttemptId,
+                    code: 'coordinator_lost_on_restart',
+                    message: 'coordinator attempt was lost on service restart',
+                  },
+                  node.round,
+                );
               }
             }
           },
@@ -420,6 +456,103 @@ export class ProjectActor {
     );
   }
 
+  /**
+   * Stop a running workflow-level loop immediately. Active attempts are
+   * aborted, running nodes fail with `loop_stopped`, and the loop will not
+   * advance or release its handoffs. An owner retry in the same segment
+   * resumes the current iteration and clears the stop.
+   */
+  async stopLoop(segment: string, expectedRevision: number): Promise<void> {
+    const outcome = await this.runCommand((c) => {
+      if (c.draft.meta.revision !== expectedRevision) {
+        throw revisionConflict('project revision mismatch', {
+          expected: expectedRevision,
+          actual: c.draft.meta.revision,
+        });
+      }
+      const loop = c.draft.loops.get(segment);
+      if (!loop) throw notFound(`workflow segment not found: ${segment}`);
+      if (loop.count <= 1) {
+        throw stateConflict('this workflow segment is not configured to loop');
+      }
+      if (loop.status !== 'running') {
+        throw stateConflict('only a running workflow loop can be stopped', {
+          status: loop.status,
+        });
+      }
+      const nodeAttemptIds: string[] = [];
+      const coordinatorAttemptIds: string[] = [];
+      const closedQuestions: Array<{ id: string; reason: string | null }> = [];
+      const defs = c.engine.workflow.nodes.filter(
+        (def) => segmentOfNode(def) === segment,
+      );
+      const stoppedIteration = loop.iteration;
+
+      for (const def of defs) {
+        const node = c.draft.nodes.get(def.id);
+        if (!node) continue;
+        const attemptId = node.ai.active_attempt_id;
+        if (attemptId) {
+          const closed = this.closeOpenQuestions(
+            c,
+            node.node_id,
+            'stopped_by_owner',
+            (question) => question.attempt_id === attemptId,
+          );
+          for (const question of closed) {
+            closedQuestions.push({ id: question.id, reason: question.close_reason });
+          }
+          node.ai.active_attempt_id = null;
+          nodeAttemptIds.push(attemptId);
+          c.emit(
+            'node.ai.attempt_finished',
+            node.node_id,
+            {
+              attempt: node.ai.attempt,
+              status: 'failed',
+              code: 'loop_stopped',
+              attempt_id: attemptId,
+            },
+            node.round,
+          );
+        }
+        const coordinatorAttemptId = node.coordinator.active_attempt_id;
+        if (coordinatorAttemptId) {
+          node.coordinator.active_attempt_id = null;
+          coordinatorAttemptIds.push(coordinatorAttemptId);
+          c.emit(
+            'coordinator.failed',
+            node.node_id,
+            {
+              attempt_id: coordinatorAttemptId,
+              code: 'loop_stopped',
+              message: 'coordinator attempt was stopped by the owner',
+            },
+            node.round,
+          );
+        }
+        if (node.status === 'running') {
+          failNode(c.engine, node, 'loop_stopped');
+        }
+        const remaining = this.closeOpenQuestions(c, node.node_id, 'stopped_by_owner');
+        for (const question of remaining) {
+          closedQuestions.push({ id: question.id, reason: question.close_reason });
+        }
+      }
+
+      loop.status = 'failed';
+      loop.failure_reason = 'loop_stopped';
+      loop.updated_at = c.now;
+      c.emit('loop.stopped', undefined, {
+        segment,
+        iteration: stoppedIteration,
+        count: loop.count,
+      });
+      return { nodeAttemptIds, coordinatorAttemptIds, closedQuestions };
+    });
+    this.completeRetryAbort(outcome);
+  }
+
   private async readLastSeq(): Promise<number> {
     let raw: string;
     try {
@@ -506,6 +639,7 @@ export class ProjectActor {
         500,
       );
     }
+    workflow = normalizeProjectLoops(workflow);
     const corrupt = sha256(workflowRaw) !== meta.workflow_sha256;
     const graph = analyzeGraph(
       workflow.nodes.map((n) => n.id),
@@ -538,6 +672,35 @@ export class ProjectActor {
         throw new AppError('internal_error', `node state file id mismatch for ${def.id}`, undefined, 500);
       }
       nodes.set(def.id, node);
+    }
+
+    let loopState: ReturnType<typeof loopStateFileSchema.parse> | null = null;
+    try {
+      const raw = await fs.readFile(path.join(this.progressDir, 'loops.yaml'), 'utf8');
+      loopState = loopStateFileSchema.parse(YAML.parse(raw));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new AppError(
+          'internal_error',
+          `loop state is invalid: ${(err as Error).message}`,
+          undefined,
+          500,
+        );
+      }
+    }
+    const loops = new Map<string, LoopSegmentRuntime>();
+    for (const segment of loopSegments(workflow)) {
+      const config = loopConfigForSegment(workflow, segment);
+      const existing = loopState?.segments.find((item) => item.segment === segment);
+      if (existing) {
+        loops.set(segment, {
+          ...existing,
+          count: config?.count ?? 1,
+          ...(config?.budget ? { budget: config.budget } : {}),
+        });
+      } else {
+        loops.set(segment, deriveLoopRuntime(workflow, nodes, segment, config, now));
+      }
     }
 
     const comments = new Map<string, Comment[]>();
@@ -592,29 +755,6 @@ export class ProjectActor {
       questions.set(def.id, list);
     }
 
-    const changeRequests = new Map<string, ChangeRequest>();
-    const crDir = path.join(this.progressDir, 'change-requests');
-    let crFiles: string[] = [];
-    try {
-      crFiles = (await fs.readdir(crDir)).filter((f) => f.endsWith('.json'));
-    } catch {
-      crFiles = [];
-    }
-    for (const file of crFiles) {
-      try {
-        const raw = await fs.readFile(path.join(crDir, file), 'utf8');
-        const cr = changeRequestSchema.parse(JSON.parse(raw));
-        changeRequests.set(cr.id, cr);
-      } catch (err) {
-        throw new AppError(
-          'internal_error',
-          `change request file is invalid: ${file}: ${(err as Error).message}`,
-          undefined,
-          500,
-        );
-      }
-    }
-
     const skills = new Map<string, Skill>();
     const skillsDir = path.join(this.progressDir, 'skills');
     let skillFiles: string[] = [];
@@ -657,8 +797,8 @@ export class ProjectActor {
       workflow,
       graph,
       nodes,
+      loops,
       comments,
-      changeRequests,
       questions,
       skills,
       lastSeq,
@@ -717,10 +857,10 @@ export class ProjectActor {
     return {
       meta: structuredClone(state.meta),
       nodes: new Map([...state.nodes].map(([id, node]) => [id, structuredClone(node)])),
-      comments: new Map([...state.comments].map(([id, list]) => [id, structuredClone(list)])),
-      changeRequests: new Map(
-        [...state.changeRequests].map(([id, cr]) => [id, structuredClone(cr)]),
+      loops: new Map(
+        [...state.loops].map(([id, loop]) => [id, structuredClone(loop)]),
       ),
+      comments: new Map([...state.comments].map(([id, list]) => [id, structuredClone(list)])),
       questions: new Map(
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
       ),
@@ -740,6 +880,7 @@ export class ProjectActor {
       workflow: state.workflow,
       graph: state.graph,
       nodes: draftNodes,
+      loops: this.requireLoaded().loops,
       probe,
       now: () => now,
       workerAvailable: this.options.workerAvailable,
@@ -770,8 +911,10 @@ export class ProjectActor {
       };
       const records = new Map<string, string>();
       const engine = this.makeEngine(draft.nodes, emit, now);
+      engine.loops = draft.loops;
       const ctx: CommandContext = { commandId, actor, now, draft, engine, records, emit };
       const result = await fn(ctx);
+      advanceLoops(engine);
       await this.commit(draft, events, records, { at: now, commandId });
       return result;
     });
@@ -807,19 +950,18 @@ export class ProjectActor {
       }
     }
 
+    const previousLoopState = loopStateFile(state.workflow, state.loops, info.at);
+    const nextLoopState = loopStateFile(state.workflow, draft.loops, info.at);
+    if (JSON.stringify(previousLoopState) !== JSON.stringify(nextLoopState)) {
+      changed = true;
+      files.push({ path: 'progress/loops.yaml', content: toYaml(nextLoopState) });
+    }
+
     for (const [id, list] of draft.comments) {
       const old = state.comments.get(id) ?? [];
       if (JSON.stringify(old) !== JSON.stringify(list)) {
         changed = true;
         files.push({ path: `progress/comments/${id}.json`, content: toJson(list) });
-      }
-    }
-
-    for (const [id, cr] of draft.changeRequests) {
-      const old = state.changeRequests.get(id);
-      if (!old || JSON.stringify(old) !== JSON.stringify(cr)) {
-        changed = true;
-        files.push({ path: `progress/change-requests/${id}.json`, content: toJson(cr) });
       }
     }
 
@@ -897,8 +1039,8 @@ export class ProjectActor {
 
     state.meta = draft.meta;
     state.nodes = draft.nodes;
+    state.loops = draft.loops;
     state.comments = draft.comments;
-    state.changeRequests = draft.changeRequests;
     state.questions = draft.questions;
     if (events.length > 0) state.lastSeq = events[events.length - 1]!.seq;
     state.inbox = inbox;
@@ -935,10 +1077,15 @@ export class ProjectActor {
       sse({ type: 'workspace.changed', projectId });
     }
     sse({ type: 'inbox.changed', projectId });
-    if (info.events.some((e) => e.type.startsWith('node.ai.'))) {
+    if (
+      info.events.some(
+        (e) => e.type.startsWith('node.ai.') || e.type.startsWith('coordinator.'),
+      )
+    ) {
       sse({ type: 'attempt.changed', projectId });
     }
     this.enqueuePendingAi();
+    this.enqueueCoordinatorsForEvents(info.events);
   }
 
   private enqueuePendingAi(): void {
@@ -955,6 +1102,42 @@ export class ProjectActor {
     }
   }
 
+  private enqueueCoordinatorsForEvents(events: ProjectEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'node.failed' || !event.nodeId) continue;
+      this.enqueueCoordinatorIfEligible(event.nodeId);
+    }
+  }
+
+  private enqueueCoordinatorIfEligible(nodeId: string): void {
+    const state = this.state;
+    if (!state || state.corrupt) return;
+    const node = state.nodes.get(nodeId);
+    const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node || !def || node.status !== 'failed') return;
+    const loop = state.loops.get(segmentOfNode(def));
+    if (loop?.status === 'failed') return;
+    if (
+      loop?.budget?.max_calls !== undefined &&
+      loop.coordinator_calls >= loop.budget.max_calls
+    ) {
+      return;
+    }
+    if (
+      loop?.budget?.max_tokens !== undefined &&
+      loop.coordinator_tokens >= loop.budget.max_tokens
+    ) {
+      return;
+    }
+    if (node.coordinator.active_attempt_id) return;
+    const coordinator = coordinatorForNode(state.workflow, def);
+    if (!coordinator) return;
+    if (node.coordinator.calls >= coordinatorMaxCalls(coordinator)) return;
+    const tokenLimit = coordinatorTokenLimit(coordinator);
+    if (tokenLimit !== undefined && node.coordinator.tokens >= tokenLimit) return;
+    this.options.scheduler.enqueueCoordinator(state.meta.id, nodeId);
+  }
+
   // ---------------------------------------------------------------------------
   // Snapshots
   // ---------------------------------------------------------------------------
@@ -967,10 +1150,15 @@ export class ProjectActor {
       nodes: Object.fromEntries(
         [...state.nodes].map(([id, node]) => [id, structuredClone(node)]),
       ),
+      loops: loopSegments(state.workflow).map((segment) => {
+        const loop = state.loops.get(segment);
+        return structuredClone(
+          loop ?? loopRuntimeForSegment(segment, loopConfigForSegment(state.workflow, segment), this.now()),
+        );
+      }),
       comments: Object.fromEntries(
         [...state.comments].map(([id, list]) => [id, structuredClone(list)]),
       ),
-      changeRequests: structuredClone([...state.changeRequests.values()]),
       questions: Object.fromEntries(
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
       ),
@@ -1083,7 +1271,6 @@ export class ProjectActor {
         }
       }
       passNode(c.engine, node, 'owner_submit');
-      this.resolveOpenRequestsForSource(c, node.node_id);
     });
   }
 
@@ -1111,69 +1298,6 @@ export class ProjectActor {
       this.applyDecision(c, node, def, 'approve', comment);
       c.emit('review.approved', node.node_id, { comment: comment?.trim() || null }, node.round);
       passNode(c.engine, node, 'owner', { decision: 'approve' });
-      this.resolveOpenRequestsForSource(c, node.node_id);
-    });
-  }
-
-  async requestChanges(
-    nodeId: string,
-    expectedRevision: number,
-    comment: string,
-  ): Promise<void> {
-    await this.runCommand(async (c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      const def = nodeDef(c.engine, nodeId);
-      if (def.pass_method !== 'review') {
-        throw preconditionFailed('Request changes is only valid for review nodes', {
-          pass_method: def.pass_method,
-        });
-      }
-      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
-        throw stateConflict('Request changes requires a review node awaiting review', {
-          status: node.status,
-          phase: node.phase,
-        });
-      }
-      const text = comment.trim();
-      if (!text) throw preconditionFailed('a comment is required to request changes');
-      const targetId = c.engine.workflow.rework[nodeId];
-      if (!targetId) {
-        throw preconditionFailed('review node has no rework target', { nodeId });
-      }
-      this.supersedeOpenRequestsForSource(c, nodeId);
-      const cr: ChangeRequest = {
-        id: randomId('cr'),
-        sourceNode: nodeId,
-        targetNode: targetId,
-        sourceRound: node.round,
-        comment: text,
-        createdAt: c.now,
-        trigger: 'review_changes',
-        sourceFailureReason: node.failure_reason,
-        status: 'open',
-        resolvedAt: null,
-      };
-      c.draft.changeRequests.set(cr.id, cr);
-      c.emit(
-        'change_request.created',
-        node.node_id,
-        {
-          changeRequestId: cr.id,
-          targetNode: targetId,
-          comment: text,
-          trigger: cr.trigger,
-        },
-        node.round,
-      );
-      this.applyDecision(c, node, def, 'request_changes', text, cr.id);
-      c.emit(
-        'review.changes_requested',
-        node.node_id,
-        { comment: text, changeRequestId: cr.id },
-        node.round,
-      );
-      applyRequestChanges(c.engine, nodeId, targetId);
     });
   }
 
@@ -1199,176 +1323,54 @@ export class ProjectActor {
     });
   }
 
-  async retry(nodeId: string, expectedRevision: number): Promise<void> {
-    await this.runCommand((c) => {
+  async retry(nodeId: string, expectedRevision: number, note?: string): Promise<void> {
+    const outcome = await this.runCommand((c) => {
       const node = this.requireNode(c, nodeId);
       this.assertNodeRevision(node, expectedRevision);
-      if (node.status !== 'failed') {
-        throw stateConflict('Retry requires a failed node', { status: node.status });
-      }
-      const fromRound = node.round;
-      c.emit('node.retried', node.node_id, { fromRound, failure_reason: node.failure_reason }, node.round);
-      if (beginNewRound(c.engine, node, { reason: 'retry', explicit: true })) {
-        activateNode(c.engine, node);
-      }
-    });
-  }
-
-  async reopenImpact(nodeId: string): Promise<ReopenImpact> {
-    return this.enqueueSerial(async () => {
-      const state = this.requireLoaded();
-      if (state.corrupt) {
-        throw stateConflict(
-          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
-        );
-      }
-      const node = state.nodes.get(nodeId);
-      if (!node) throw notFound(`node not found: ${nodeId}`);
-      if (node.status !== 'passed') {
-        throw stateConflict('only passed nodes can be reopened', { status: node.status });
-      }
-      const engine = this.makeEngine(state.nodes, () => undefined, this.now());
-      const affected = computeReopenImpact(engine, nodeId);
-      return {
-        nodeId,
-        impactToken: this.reopenToken(state.meta.id, state.meta.revision, nodeId, affected),
-        affected,
-      };
-    });
-  }
-
-  private reopenToken(
-    projectId: string,
-    projectRevision: number,
-    nodeId: string,
-    affected: ReopenedNodePlan[],
-  ): string {
-    return sha256(JSON.stringify({ projectId, projectRevision, nodeId, affected }));
-  }
-
-  async reopen(nodeId: string, expectedRevision: number, impactToken: string): Promise<void> {
-    await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      if (node.status !== 'passed') {
-        throw stateConflict('only passed nodes can be reopened', { status: node.status });
-      }
-      const affected = computeReopenImpact(c.engine, nodeId);
-      const token = this.reopenToken(c.draft.meta.id, c.draft.meta.revision, nodeId, affected);
-      if (token !== impactToken) {
-        throw revisionConflict('reopen impact changed; recompute the impact and confirm again', {
-          affected,
+      if (node.status === 'not_run') {
+        throw stateConflict('Retry requires a node that has already run', {
+          status: node.status,
         });
       }
-      applyReopen(c.engine, nodeId);
+      if (node.status === 'running') {
+        throw stateConflict('Stop the running node before retrying it', {
+          status: node.status,
+          phase: node.phase,
+        });
+      }
+      const affected = c.engine.graph.downstream.get(nodeId) ?? [nodeId];
+      const abort = this.detachRetryAttempts(c, affected);
+      applyRetry(c.engine, nodeId, {
+        by: 'owner',
+        note,
+        resetCoordinatorBudget: true,
+      });
+      return abort;
     });
+    this.completeRetryAbort(outcome);
   }
 
-  async reworkImpact(nodeId: string): Promise<ReworkImpact> {
-    return this.enqueueSerial(async () => {
-      const state = this.requireLoaded();
-      if (state.corrupt) {
-        throw stateConflict(
-          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
-        );
-      }
-      const node = state.nodes.get(nodeId);
-      if (!node) throw notFound(`node not found: ${nodeId}`);
-      const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
-      if (!def) throw notFound(`node definition not found: ${nodeId}`);
-      const engine = this.makeEngine(state.nodes, () => undefined, this.now());
-      const ancestorIds = (state.graph.ancestors.get(nodeId) ?? [])
-        .filter((id) => id !== nodeId)
-        .reverse();
-      const configuredDefault = state.workflow.rework[nodeId];
-      const defaultTargetNodeId =
-        configuredDefault && ancestorIds.includes(configuredDefault)
-          ? configuredDefault
-          : null;
-      const candidates = ancestorIds.map((targetNodeId) => {
-        const targetNode = state.nodes.get(targetNodeId);
-        const targetDef = state.workflow.nodes.find((candidate) => candidate.id === targetNodeId);
-        if (!targetNode || !targetDef) return null;
-        const affected = computeReworkImpact(engine, nodeId, targetNodeId);
-        return {
-          targetNodeId,
-          targetNodeTitle: targetDef.title,
-          targetStatus: targetNode.status,
-          targetRound: targetNode.round,
-          affected,
-          impactToken: this.reworkToken(
-            state.meta.id,
-            state.meta.revision,
-            nodeId,
-            targetNodeId,
-            affected,
-          ),
-        };
-      }).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null);
-      return {
-        originNodeId: nodeId,
-        originNodeTitle: def.title,
-        originStatus: node.status,
-        originRound: node.round,
-        defaultTargetNodeId,
-        candidates,
-      };
-    });
-  }
-
-  async rework(
-    originNodeId: string,
-    targetNodeId: string,
-    expectedRevision: number,
-    impactToken: string,
-    comment?: string,
-  ): Promise<void> {
-    const outcome = await this.runCommand(async (c) => {
-      const origin = this.requireNode(c, originNodeId);
-      this.assertNodeRevision(origin, expectedRevision);
-      if (origin.status === 'not_run') {
-        throw stateConflict('Rework requires a node that has run', { status: origin.status });
-      }
-      if (originNodeId === targetNodeId) {
-        throw preconditionFailed('rework target must be an ancestor of the origin node', {
-          targetNodeId,
-        });
-      }
-      const target = this.requireNode(c, targetNodeId);
-      const ancestors = c.engine.graph.ancestors.get(originNodeId) ?? [];
-      if (!ancestors.includes(targetNodeId)) {
-        throw preconditionFailed('rework target must be an ancestor of the origin node', {
-          targetNodeId,
-        });
-      }
-      if (target.status === 'not_run') {
-        throw stateConflict('Rework target has not run', { status: target.status });
-      }
-      const affected = computeReworkImpact(c.engine, originNodeId, targetNodeId);
-      const token = this.reworkToken(
-        c.draft.meta.id,
-        c.draft.meta.revision,
-        originNodeId,
-        targetNodeId,
-        affected,
-      );
-      if (token !== impactToken) {
-        throw revisionConflict('rework impact changed; recompute the impact and confirm again', {
-          affected,
-        });
-      }
-      const text = (comment ?? '').trim();
-      if (!text) {
-        throw preconditionFailed('a rework comment is required');
-      }
-
-      const attemptIds: string[] = [];
-      const closedQuestions: Array<{ id: string; reason: string | null }> = [];
-      for (const plan of affected) {
-        const node = c.draft.nodes.get(plan.nodeId);
-        if (!node?.ai.active_attempt_id) continue;
-        const attemptId = node.ai.active_attempt_id;
-        attemptIds.push(attemptId);
+  /**
+   * Capture running attempts and open questions under nodes that a retry will
+   * reset. The caller aborts them after the state command commits.
+   */
+  private detachRetryAttempts(
+    c: CommandContext,
+    affectedIds: string[],
+  ): {
+    nodeAttemptIds: string[];
+    coordinatorAttemptIds: string[];
+    closedQuestions: Array<{ id: string; reason: string | null }>;
+  } {
+    const nodeAttemptIds: string[] = [];
+    const coordinatorAttemptIds: string[] = [];
+    const closedQuestions: Array<{ id: string; reason: string | null }> = [];
+    for (const id of affectedIds) {
+      const node = c.draft.nodes.get(id);
+      if (!node) continue;
+      const attemptId = node.ai.active_attempt_id;
+      if (attemptId) {
+        nodeAttemptIds.push(attemptId);
         const closed = this.closeOpenQuestions(
           c,
           node.node_id,
@@ -1384,44 +1386,43 @@ export class ProjectActor {
           {
             attempt: node.ai.attempt,
             status: 'failed',
-            code: 'aborted_by_rework',
+            code: 'aborted_by_retry',
             attempt_id: attemptId,
           },
           node.round,
         );
       }
+      const coordinatorAttemptId = node.coordinator.active_attempt_id;
+      if (coordinatorAttemptId) {
+        coordinatorAttemptIds.push(coordinatorAttemptId);
+        c.emit(
+          'coordinator.failed',
+          node.node_id,
+          {
+            attempt_id: coordinatorAttemptId,
+            code: 'aborted_by_retry',
+            message: 'coordinator attempt was superseded by a retry',
+          },
+          node.round,
+        );
+      }
+    }
+    return { nodeAttemptIds, coordinatorAttemptIds, closedQuestions };
+  }
 
-      this.supersedeOpenRequestsForSource(c, originNodeId);
-      const cr: ChangeRequest = {
-        id: randomId('cr'),
-        sourceNode: originNodeId,
-        targetNode: targetNodeId,
-        sourceRound: origin.round,
-        comment: text,
-        createdAt: c.now,
-        trigger: 'manual',
-        sourceFailureReason: origin.failure_reason,
-        status: 'open',
-        resolvedAt: null,
-      };
-      c.draft.changeRequests.set(cr.id, cr);
-      c.emit(
-        'change_request.created',
-        originNodeId,
-        {
-          changeRequestId: cr.id,
-          targetNode: targetNodeId,
-          comment: text,
-          trigger: cr.trigger,
-        },
-        origin.round,
-      );
-      applyRework(c.engine, originNodeId, targetNodeId);
-      return { attemptIds, closedQuestions };
-    });
-    for (const attemptId of outcome.attemptIds) {
+  private completeRetryAbort(outcome: {
+    nodeAttemptIds: string[];
+    coordinatorAttemptIds: string[];
+    closedQuestions: Array<{ id: string; reason: string | null }>;
+  }): void {
+    for (const attemptId of outcome.nodeAttemptIds) {
       this.options.attempts.revoke(attemptId);
       this.options.scheduler.abortAttempt?.(attemptId);
+    }
+    for (const attemptId of outcome.coordinatorAttemptIds) {
+      this.options.attempts.revoke(attemptId);
+      this.options.scheduler.abortAttempt?.(attemptId);
+      this.coordinatorDecisions.delete(attemptId);
     }
     for (const question of outcome.closedQuestions) {
       this.questionBroker.resolve(question.id, {
@@ -1429,6 +1430,76 @@ export class ProjectActor {
         reason: question.reason,
       });
     }
+  }
+
+  async triggerCoordinator(nodeId: string, expectedRevision: number): Promise<void> {
+    await this.enqueueSerial(async () => {
+      const state = this.requireLoaded();
+      if (state.corrupt) {
+        throw stateConflict(
+          'project configuration is corrupt (workflow digest mismatch); the project is read-only',
+        );
+      }
+      const node = state.nodes.get(nodeId);
+      if (!node) throw notFound(`node not found: ${nodeId}`);
+      if (node.revision !== expectedRevision) {
+        throw revisionConflict('node revision mismatch', {
+          expected: expectedRevision,
+          actual: node.revision,
+        });
+      }
+      if (node.status !== 'failed') {
+        throw stateConflict('Coordinator can only be asked about a failed node', {
+          status: node.status,
+        });
+      }
+      if (node.coordinator.active_attempt_id) {
+        throw stateConflict('A coordinator attempt is already running for this node');
+      }
+      const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
+      if (!def) throw notFound(`node definition not found: ${nodeId}`);
+      const coordinator = coordinatorForNode(state.workflow, def);
+      if (!coordinator) throw stateConflict('this workflow has no coordinator');
+      const loop = state.loops.get(segmentOfNode(def));
+      if (loop?.status === 'failed') {
+        throw stateConflict('this workflow loop was stopped', {
+          segment: loop.segment,
+          failure_reason: loop.failure_reason,
+        });
+      }
+      if (
+        loop?.budget?.max_calls !== undefined &&
+        loop.coordinator_calls >= loop.budget.max_calls
+      ) {
+        throw stateConflict('the workflow loop coordinator call budget is exhausted', {
+          calls: loop.coordinator_calls,
+          max_calls: loop.budget.max_calls,
+        });
+      }
+      if (
+        loop?.budget?.max_tokens !== undefined &&
+        loop.coordinator_tokens >= loop.budget.max_tokens
+      ) {
+        throw stateConflict('the workflow loop coordinator token budget is exhausted', {
+          tokens: loop.coordinator_tokens,
+          max_tokens: loop.budget.max_tokens,
+        });
+      }
+      const maxCalls = coordinatorMaxCalls(coordinator);
+      const maxTokens = coordinatorTokenLimit(coordinator);
+      if (
+        node.coordinator.calls >= maxCalls ||
+        (maxTokens !== undefined && node.coordinator.tokens >= maxTokens)
+      ) {
+        throw stateConflict('the coordinator budget for this node is exhausted', {
+          calls: node.coordinator.calls,
+          max_calls: maxCalls,
+          tokens: node.coordinator.tokens,
+          max_tokens: maxTokens ?? null,
+        });
+      }
+      this.options.scheduler.enqueueCoordinator(state.meta.id, nodeId);
+    });
   }
 
   async addComment(nodeId: string, body: string): Promise<Comment> {
@@ -1474,59 +1545,12 @@ export class ProjectActor {
     });
   }
 
-  private resolveOpenRequestsForSource(c: CommandContext, nodeId: string): void {
-    for (const cr of c.draft.changeRequests.values()) {
-      if (cr.sourceNode !== nodeId || cr.status !== 'open') continue;
-      cr.status = 'resolved';
-      cr.resolvedAt = c.now;
-      c.emit(
-        'change_request.resolved',
-        nodeId,
-        { changeRequestId: cr.id, reason: 'origin_passed' },
-        c.draft.nodes.get(nodeId)?.round,
-      );
-    }
-  }
-
-  private supersedeOpenRequestsForSource(c: CommandContext, nodeId: string): void {
-    for (const cr of c.draft.changeRequests.values()) {
-      if (cr.sourceNode !== nodeId || cr.status !== 'open') continue;
-      cr.status = 'superseded';
-      cr.resolvedAt = c.now;
-      c.emit(
-        'change_request.resolved',
-        nodeId,
-        { changeRequestId: cr.id, reason: 'superseded' },
-        c.draft.nodes.get(nodeId)?.round,
-      );
-    }
-  }
-
-  private reworkToken(
-    projectId: string,
-    projectRevision: number,
-    originNodeId: string,
-    targetNodeId: string,
-    affected: ReworkNodePlan[],
-  ): string {
-    return sha256(
-      JSON.stringify({
-        projectId,
-        projectRevision,
-        originNodeId,
-        targetNodeId,
-        affected,
-      }),
-    );
-  }
-
   private applyDecision(
     c: CommandContext,
     node: NodeState,
     def: WorkflowNode,
-    decision: 'approve' | 'request_changes' | 'reject',
+    decision: 'approve' | 'reject',
     comment?: string,
-    changeRequestId?: string,
   ): void {
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
@@ -1537,7 +1561,6 @@ export class ProjectActor {
       at: c.now,
       by: c.draft.meta.owner.id,
       ...(comment?.trim() ? { comment: comment.trim() } : {}),
-      ...(changeRequestId ? { change_request_id: changeRequestId } : {}),
       references: this.collectReferences(def),
       open_comments: openComments,
     };
@@ -1936,14 +1959,6 @@ export class ProjectActor {
     const ai = def.ai;
     const worker = automatedWorker(def);
     if (!worker) throw new Error(`node ${def.id} has no worker`);
-    const openCRRecords = [...c.draft.changeRequests.values()]
-      .filter((cr) => cr.status === 'open' && cr.targetNode === node.node_id)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    const openCRs = openCRRecords.map((cr) => ({
-      id: cr.id,
-      sourceNode: cr.sourceNode,
-      comment: cr.comment,
-    }));
     const openComments = (c.draft.comments.get(node.node_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
@@ -1974,26 +1989,35 @@ export class ProjectActor {
         instructions: skill.instructions,
       };
     });
+    const loop = c.draft.loops.get(segmentOfNode(def));
+    const loopInfo =
+      loop && loop.count > 1
+        ? { segment: loop.segment, iteration: loop.iteration, count: loop.count }
+        : undefined;
     return {
+      role: 'node' as const,
       projectId: c.draft.meta.id,
       projectName: c.draft.meta.name,
       nodeId: node.node_id,
       nodeTitle: def.title,
       round: node.round,
       attempt: attemptNumber,
+      ...(loopInfo ? { loop: loopInfo } : {}),
       passMethod: def.pass_method,
-      prompt: ai
-        ? renderParameterValues(
-            renderEnvironmentValues(ai.prompt, this.environment()),
-            parameterValues,
-          )
-        : '',
+      prompt: (() => {
+        if (!ai) return '';
+        const base = renderParameterValues(
+          renderEnvironmentValues(ai.prompt, this.environment()),
+          parameterValues,
+        );
+        const note = node.retry_note?.trim();
+        return note ? `${base}\n\n## Recovery instruction\n${note}` : base;
+      })(),
       inputs: def.inputs.map((io) => ({
         path: io.path,
         required: io.required,
         ...(io.description ? { description: io.description } : {}),
       })),
-      openChangeRequests: openCRs,
       openComments,
       askUserLevel,
       questionLimit,
@@ -2039,12 +2063,7 @@ export class ProjectActor {
         const def = nodeDef(c.engine, nodeId);
         const worker = automatedWorker(def);
         if (!worker) return null;
-        const maxAttempts = workerRetries(def) + 1;
-        if (node.ai.attempt >= maxAttempts) {
-          failNode(c.engine, node, 'ai_retries_exhausted');
-          return null;
-        }
-      const attemptNumber = node.ai.attempt + 1;
+        const attemptNumber = node.ai.attempt + 1;
         const targetWorker = def.worker ?? 'local';
 
         let profile: ResolvedAgentProfile;
@@ -2075,7 +2094,6 @@ export class ProjectActor {
               node.node_id,
               {
                 attempt: attemptNumber,
-                max_attempts: maxAttempts,
                 agent_id: def.ai!.agent,
                 ...(def.ai!.model ? { model: def.ai!.model } : {}),
               },
@@ -2092,9 +2110,7 @@ export class ProjectActor {
               },
               node.round,
             );
-            if (attemptNumber >= maxAttempts) {
-              failNode(c.engine, node, 'ai_retries_exhausted');
-            }
+            failNode(c.engine, node, 'agent_failed');
             return null;
           }
         }
@@ -2106,6 +2122,7 @@ export class ProjectActor {
           workspaceDir: this.workspaceDir,
         });
         const task = await this.buildTask(c, node, def, attemptNumber);
+        const retryNote = node.retry_note;
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
         const request: AttemptRequest = {
           attemptId,
@@ -2124,11 +2141,13 @@ export class ProjectActor {
         }
         const manifest = {
           schema: 'attempt-manifest/v1',
+          role: 'node',
           attempt_id: attemptId,
           project_id: c.draft.meta.id,
           node_id: node.node_id,
           round: node.round,
           attempt: attemptNumber,
+          ...(task.loop ? { loop: task.loop } : {}),
           runtime_id: profile.runtimeId,
           profile_id: profile.id,
           worker_kind: worker.kind,
@@ -2146,6 +2165,7 @@ export class ProjectActor {
           },
           status: 'running',
           started_at: c.now,
+          ...(retryNote ? { retry_note: retryNote } : {}),
         };
         await writeManifest(attemptDir, manifest);
 
@@ -2156,6 +2176,7 @@ export class ProjectActor {
         const token = randomToken();
         node.ai.attempt = attemptNumber;
         node.ai.active_attempt_id = attemptId;
+        if (def.ai && node.retry_note) node.retry_note = null;
         const transferContext =
           worker.kind === 'push' || worker.kind === 'pull'
             ? {
@@ -2167,6 +2188,7 @@ export class ProjectActor {
             : undefined;
         this.options.attempts.register({
           attemptId,
+          role: 'node',
           projectId: c.draft.meta.id,
           nodeId,
           round,
@@ -2181,7 +2203,6 @@ export class ProjectActor {
           node.node_id,
           {
             attempt: attemptNumber,
-            max_attempts: maxAttempts,
             runtime_id: profile.runtimeId,
             profile_id: profile.id,
             attempt_id: attemptId,
@@ -2190,6 +2211,7 @@ export class ProjectActor {
         );
         const runtimeDir = path.join(this.progressDir, 'runtime', profile.runtimeId);
         const job: AttemptJob = {
+          role: 'node',
           attemptId,
           projectId: c.draft.meta.id,
           nodeId,
@@ -2206,6 +2228,683 @@ export class ProjectActor {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Workflow coordinator
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Record the decision submitted by the active coordinator attempt. The
+   * decision is applied only after the attempt finishes so a later tool call
+   * can never race a partially applied state change.
+   */
+  async recordCoordinatorDecision(
+    attemptId: string,
+    input: CoordinatorDecision,
+  ): Promise<void> {
+    const decision = coordinatorDecisionSchema.parse(input);
+    await this.enqueueSerial(async () => {
+      const state = this.requireLoaded();
+      const node = [...state.nodes.values()].find(
+        (candidate) => candidate.coordinator.active_attempt_id === attemptId,
+      );
+      if (!node) {
+        throw stateConflict('coordinator attempt is not active');
+      }
+      if (this.coordinatorDecisions.has(attemptId)) {
+        throw stateConflict('this coordinator attempt has already submitted a decision');
+      }
+      this.coordinatorDecisions.set(attemptId, decision);
+    });
+  }
+
+  private async readNodeAttemptManifests(
+    nodeId: string,
+  ): Promise<Array<Record<string, unknown>>> {
+    const attemptsDir = path.join(this.progressDir, 'runtime', 'attempts');
+    let names: string[];
+    try {
+      names = await fs.readdir(attemptsDir);
+    } catch {
+      return [];
+    }
+    const manifests: Array<Record<string, unknown>> = [];
+    for (const name of names) {
+      try {
+        const raw = await fs.readFile(path.join(attemptsDir, name, 'manifest.json'), 'utf8');
+        const manifest = JSON.parse(raw) as Record<string, unknown>;
+        if (manifest.node_id !== nodeId) continue;
+        if (manifest.role === 'coordinator') continue;
+        manifests.push(manifest);
+      } catch {
+        // Ignore incomplete attempt directories.
+      }
+    }
+    manifests.sort((a, b) =>
+      String(b.started_at ?? '').localeCompare(String(a.started_at ?? '')),
+    );
+    return manifests.slice(0, 5);
+  }
+
+  private async buildCoordinatorTask(
+    c: CommandContext,
+    triggerNodeId: string,
+    node: NodeState,
+    def: WorkflowNode,
+    coordinator: NonNullable<
+      ReturnType<typeof coordinatorForNode>
+    >,
+    call: number,
+  ): Promise<TaskPackage> {
+    const segment = segmentOfNode(def);
+    const segmentNodes = c.engine.workflow.nodes.filter(
+      (candidate) => segmentOfNode(candidate) === segment,
+    );
+    const goals = [coordinator.goal, c.engine.workflow.description]
+      .map((value) => value?.trim())
+      .filter((value): value is string => Boolean(value));
+    const lines: string[] = [];
+    lines.push(`Workflow: ${c.engine.workflow.name}`);
+    lines.push(`Workflow goal: ${goals[0] ?? '(not specified)'}`);
+    if (goals.length > 1) {
+      lines.push(`Project goal: ${goals[1]}`);
+    }
+    lines.push(`Workflow segment: ${segment}`);
+    const loop = c.draft.loops.get(segment);
+    if (loop && loop.count > 1) {
+      lines.push(
+        `Workflow loop: iteration ${loop.iteration} of ${loop.count}${loop.status === 'failed' ? ' (stopped)' : ''}`,
+      );
+      if (loop.budget?.max_calls !== undefined) {
+        lines.push(
+          `Loop coordinator calls used: ${loop.coordinator_calls} of ${loop.budget.max_calls}`,
+        );
+      }
+      if (loop.budget?.max_tokens !== undefined) {
+        lines.push(
+          `Loop coordinator tokens used: ${loop.coordinator_tokens} of ${loop.budget.max_tokens}`,
+        );
+      }
+    }
+    lines.push(`Coordinator call: ${call} of ${coordinatorMaxCalls(coordinator)} for trigger node "${triggerNodeId}"`);
+    lines.push('');
+    lines.push('## Coordinator instructions');
+    lines.push('');
+    lines.push(coordinator.prompt.trim());
+    lines.push('');
+    lines.push('## Triggering failure');
+    lines.push('');
+    lines.push(`- Node: ${node.node_id} — ${def.title}`);
+    lines.push(`- Round: ${node.round}`);
+    lines.push(`- Failure reason: ${node.failure_reason ?? '(unknown)'}`);
+    lines.push(`- Coordinator calls used for this failure: ${node.coordinator.calls}`);
+    if (coordinatorTokenLimit(coordinator) !== undefined) {
+      lines.push(
+        `- Coordinator tokens used for this failure: ${node.coordinator.tokens} of ${coordinatorTokenLimit(coordinator)}`,
+      );
+    }
+    const manifests = await this.readNodeAttemptManifests(triggerNodeId);
+    if (manifests.length > 0) {
+      lines.push('');
+      lines.push('### Recent attempts for the triggering node');
+      lines.push('');
+      for (const manifest of manifests) {
+        const pieces = [
+          `round ${String(manifest.round ?? '?')}`,
+          `attempt ${String(manifest.attempt ?? '?')}`,
+          `status ${String(manifest.status ?? '?')}`,
+          ...(manifest.failure_code ? [`failure ${String(manifest.failure_code)}`] : []),
+          ...(manifest.failure_message ? [`message: ${String(manifest.failure_message)}`] : []),
+          ...(manifest.summary ? [`summary: ${String(manifest.summary)}`] : []),
+        ];
+        lines.push(`- ${pieces.join(' · ')}`);
+      }
+    }
+    lines.push('');
+    lines.push(`## Workflow segment "${segment}"`);
+    lines.push('');
+    lines.push('Raw node definitions and initial prompts (placeholders are not expanded):');
+    lines.push('');
+    for (const candidate of segmentNodes) {
+      const state = c.draft.nodes.get(candidate.id);
+      lines.push(`### ${candidate.id} — ${candidate.title}`);
+      lines.push('');
+      lines.push(`- Pass method: ${candidate.pass_method}`);
+      if (candidate.inputs.length > 0) {
+        lines.push(
+          `- Inputs: ${candidate.inputs
+            .map(
+              (input) =>
+                `\`${input.path}\`${input.required ? ' (required)' : ' (optional)'}${
+                  input.description ? ` — ${input.description}` : ''
+                }`,
+            )
+            .join('; ')}`,
+        );
+      }
+      if (candidate.string_params) {
+        lines.push(
+          `- String parameters: ${candidate.string_params.entries
+            .map((entry) => `${entry.name}${entry.required ? ' (required)' : ''}`)
+            .join(', ')}`,
+        );
+      }
+      if (candidate.ai) {
+        lines.push(
+          `- Agent runtime: ${candidate.ai.agent}${
+            candidate.ai.model ? ` · model ${candidate.ai.model}` : ''
+          }`,
+        );
+        lines.push('- Initial AI prompt:');
+        lines.push('');
+        lines.push(candidate.ai.prompt.trim());
+        lines.push('');
+      }
+      if (candidate.script) {
+        lines.push('- Script source:');
+        lines.push('');
+        lines.push('```ts');
+        lines.push(candidate.script.source);
+        lines.push('```');
+        lines.push('');
+      }
+      if (candidate.push || candidate.pull) {
+        const transfer = candidate.push ?? candidate.pull!;
+        lines.push(
+          `- Transfer: ${candidate.push ? 'push' : 'pull'} ${transfer.source} -> ${transfer.target}`,
+        );
+      }
+      if (candidate.worker) lines.push(`- Worker: ${candidate.worker}`);
+      if (state) {
+        lines.push(
+          `- Current state: ${state.status} · round ${state.round}${
+            state.phase ? ` · phase ${state.phase}` : ''
+          }${state.failure_reason ? ` · failure ${state.failure_reason}` : ''}`,
+        );
+      }
+      const openComments = (c.draft.comments.get(candidate.id) ?? []).filter(
+        (comment) => comment.status === 'open',
+      );
+      if (openComments.length > 0) {
+        lines.push(`- Open comments: ${openComments.map((comment) => `"${comment.body}"`).join('; ')}`);
+      }
+      const openQuestions = (c.draft.questions.get(candidate.id) ?? []).filter(
+        (question) => question.status === 'open',
+      );
+      if (openQuestions.length > 0) {
+        lines.push(
+          `- Open questions: ${openQuestions
+            .map((question) => `"${question.question}"`)
+            .join('; ')}`,
+        );
+      }
+    }
+    const answeredQuestions = (c.draft.questions.get(triggerNodeId) ?? [])
+      .filter((question) => question.status === 'answered' && question.answer !== null)
+      .slice(-5);
+    if (answeredQuestions.length > 0) {
+      lines.push('');
+      lines.push('### Recent answered questions for the triggering node');
+      lines.push('');
+      for (const question of answeredQuestions) {
+        lines.push(`- Q: ${question.question}`);
+        lines.push(`  A: ${question.answer}`);
+      }
+    }
+    lines.push('');
+    lines.push('### Segment edges');
+    lines.push('');
+    const segmentNodeIds = new Set(segmentNodes.map((candidate) => candidate.id));
+    const edges = c.engine.workflow.edges.filter(
+      (edge) => segmentNodeIds.has(edge.from) && segmentNodeIds.has(edge.to),
+    );
+    if (edges.length === 0) {
+      lines.push('(none recorded in the workflow definition)');
+    } else {
+      for (const edge of edges) lines.push(`- ${edge.from} -> ${edge.to}`);
+    }
+    lines.push('');
+    lines.push('### Current states');
+    lines.push('');
+    for (const candidate of segmentNodes) {
+      const state = c.draft.nodes.get(candidate.id);
+      if (!state) continue;
+      lines.push(
+        `- ${candidate.id} — ${state.status}, round ${state.round}${
+          state.phase ? `, phase ${state.phase}` : ''
+        }${state.failure_reason ? `, failure ${state.failure_reason}` : ''}`,
+      );
+    }
+    if (node.coordinator.last_decision) {
+      lines.push('');
+      lines.push('### Previous coordinator decision for this trigger');
+      lines.push('');
+      lines.push(
+        `- ${node.coordinator.last_decision.action}${
+          node.coordinator.last_decision.target_node_id
+            ? ` ${node.coordinator.last_decision.target_node_id}`
+            : ''
+        } — ${node.coordinator.last_decision.reason}`,
+      );
+    }
+    const eligible = segmentNodes
+      .filter((candidate) => {
+        const state = c.draft.nodes.get(candidate.id);
+        if (!state || (state.status !== 'passed' && state.status !== 'failed')) return false;
+        return (
+          coordinatorRetryBlockedBy(c.engine.graph, c.draft.nodes, candidate.id) === null
+        );
+      })
+      .map((candidate) => candidate.id);
+    lines.push('');
+    lines.push('## Eligible retry targets');
+    lines.push('');
+    lines.push(
+      eligible.length > 0
+        ? eligible.join(', ')
+        : '(none — take no action or ask the owner to resolve the failure)',
+    );
+    lines.push('');
+    lines.push('## Decision rules');
+    lines.push('');
+    lines.push(
+      '- Retrying a target resets that target and every reachable downstream node (including passed review gates) and re-executes them in dependency order.',
+    );
+    lines.push(
+      '- A target must be a node in this workflow segment that has already run and is not running.',
+    );
+    lines.push(
+      '- A target is ineligible when it, or any descendant that would be rerun with it, has a human Reject/Stop/Cancel lock. Those locks must be cleared by an owner retry.',
+    );
+    lines.push(
+      '- The retry reason is injected into the target node prompt for its next attempt. It does not modify the workflow definition.',
+    );
+    lines.push(
+      '- You may read workspace files, but you must not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
+    );
+    lines.push(
+      '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"retry","target_node_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
+    );
+    lines.push('');
+    lines.push(
+      'Choose "noop" when the failure cannot be addressed by rerunning a node in this segment.',
+    );
+    const prompt = lines.join('\n');
+    return {
+      role: 'coordinator',
+      projectId: c.draft.meta.id,
+      projectName: c.draft.meta.name,
+      nodeId: triggerNodeId,
+      nodeTitle: def.title,
+      round: node.round,
+      attempt: call,
+      passMethod: 'coordinator',
+      prompt,
+      inputs: [],
+      openComments: [],
+      askUserLevel: 'off',
+      questionLimit: 0,
+      questionsUsed: 0,
+      answeredQuestions: [],
+      skills: [],
+      rules: [
+        'Read only: do not create, modify, or delete any workspace file.',
+        'Do not change workflow definitions, node prompts, parameters, or libraries.',
+        'Use only workflow_coordinator_decide to submit a decision, exactly once.',
+        'A retry may target only a node in this workflow segment that has run and is not running.',
+        'Do not retry a human Reject/Stop/Cancel locked node, or an ancestor that would rerun it.',
+      ],
+    };
+  }
+
+  async prepareCoordinatorAttempt(triggerNodeId: string): Promise<AttemptJob | null> {
+    return this.runCommand(
+      async (c) => {
+        const node = c.draft.nodes.get(triggerNodeId);
+        if (!node || node.status !== 'failed') return null;
+        if (node.coordinator.active_attempt_id) return null;
+        const def = nodeDef(c.engine, triggerNodeId);
+        const coordinator = coordinatorForNode(c.engine.workflow, def);
+        if (!coordinator) return null;
+        const loop = c.draft.loops.get(segmentOfNode(def));
+        if (loop?.status === 'failed') return null;
+        if (
+          loop?.budget?.max_calls !== undefined &&
+          loop.coordinator_calls >= loop.budget.max_calls
+        ) {
+          return null;
+        }
+        if (
+          loop?.budget?.max_tokens !== undefined &&
+          loop.coordinator_tokens >= loop.budget.max_tokens
+        ) {
+          return null;
+        }
+        const maxCalls = coordinatorMaxCalls(coordinator);
+        if (node.coordinator.calls >= maxCalls) return null;
+        const maxTokens = coordinatorTokenLimit(coordinator);
+        if (maxTokens !== undefined && node.coordinator.tokens >= maxTokens) return null;
+        const call = node.coordinator.calls + 1;
+        const attemptId = randomId('att');
+        const coordinatorAi: AiSpec = {
+          agent: coordinator.agent,
+          prompt: coordinator.prompt,
+          skills: [],
+          ...(coordinator.model ? { model: coordinator.model } : {}),
+          ...(coordinator.provider ? { provider: coordinator.provider } : {}),
+          ...(coordinator.reasoningEffort
+            ? { reasoningEffort: coordinator.reasoningEffort }
+            : {}),
+          ...(coordinator.maxTokens ? { maxTokens: coordinator.maxTokens } : {}),
+        };
+        let profile: ResolvedAgentProfile;
+        try {
+          profile = this.options.resolveAgent(coordinatorAi);
+        } catch (err) {
+          node.coordinator.calls = call;
+          if (loop) {
+            loop.coordinator_calls += 1;
+            loop.updated_at = c.now;
+          }
+          const message = String((err as Error).message ?? err);
+          node.coordinator.last_error = {
+            code: 'agent_unavailable',
+            message,
+            at: c.now,
+            attempt_id: attemptId,
+          };
+          c.emit(
+            'coordinator.failed',
+            node.node_id,
+            {
+              trigger_node_id: node.node_id,
+              attempt_id: attemptId,
+              call,
+              code: 'agent_unavailable',
+              message,
+            },
+            node.round,
+          );
+          return null;
+        }
+        const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+        const materials = await createAttemptMaterials({
+          attemptDir,
+          workspaceDir: this.workspaceDir,
+        });
+        node.coordinator.calls = call;
+        if (loop) {
+          loop.coordinator_calls += 1;
+          loop.updated_at = c.now;
+        }
+        const task = await this.buildCoordinatorTask(
+          c,
+          triggerNodeId,
+          node,
+          def,
+          coordinator,
+          call,
+        );
+        node.coordinator.active_attempt_id = attemptId;
+        const modelRoute: Record<string, unknown> = {};
+        for (const key of ['provider', 'model', 'reasoningEffort', 'maxTokens']) {
+          if (profile.options[key] !== undefined) modelRoute[key] = profile.options[key];
+        }
+        const manifest = {
+          schema: 'attempt-manifest/v1',
+          role: 'coordinator',
+          attempt_id: attemptId,
+          project_id: c.draft.meta.id,
+          node_id: node.node_id,
+          trigger_node_id: node.node_id,
+          coordinator_segment: segmentOfNode(def),
+          round: node.round,
+          attempt: call,
+          runtime_id: profile.runtimeId,
+          profile_id: profile.id,
+          adapter_version: profile.adapterVersion ?? null,
+          model_route: modelRoute,
+          call,
+          max_calls: maxCalls,
+          status: 'running',
+          started_at: c.now,
+        };
+        await writeManifest(attemptDir, manifest);
+        const { tools } = createAttemptTools({
+          workspaceDir: this.workspaceDir,
+          inputs: [],
+        });
+        tools.coordinatorDecide = async (decision) => {
+          await this.recordCoordinatorDecision(attemptId, decision);
+        };
+        const token = randomToken();
+        this.options.attempts.register({
+          attemptId,
+          role: 'coordinator',
+          projectId: c.draft.meta.id,
+          nodeId: triggerNodeId,
+          round: node.round,
+          token,
+          tools,
+          active: true,
+          createdAt: c.now,
+        });
+        c.emit(
+          'coordinator.started',
+          node.node_id,
+          {
+            trigger_node_id: node.node_id,
+            attempt_id: attemptId,
+            coordinator_segment: segmentOfNode(def),
+            call,
+            max_calls: maxCalls,
+            runtime_id: profile.runtimeId,
+            profile_id: profile.id,
+          },
+          node.round,
+        );
+        const runtimeDir = path.join(this.progressDir, 'runtime', profile.runtimeId);
+        return {
+          role: 'coordinator',
+          attemptId,
+          projectId: c.draft.meta.id,
+          nodeId: triggerNodeId,
+          round: node.round,
+          token,
+          request: {
+            attemptId,
+            projectId: c.draft.meta.id,
+            nodeId: triggerNodeId,
+            round: node.round,
+            attempt: call,
+            profile,
+            task,
+            materials,
+            timeoutMs: coordinatorTimeoutMs(coordinator),
+          },
+          tools,
+          runtimeDir,
+          worker: 'local',
+        };
+      },
+      { actor: { kind: 'system', id: 'scheduler' } },
+    );
+  }
+
+  async finishCoordinatorAttempt(
+    attemptId: string,
+    result: AttemptResult,
+  ): Promise<void> {
+    this.options.attempts.revoke(attemptId);
+    const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
+    let outcome: {
+      nodeAttemptIds: string[];
+      coordinatorAttemptIds: string[];
+      closedQuestions: Array<{ id: string; reason: string | null }>;
+    } | null = null;
+    try {
+      outcome = await this.runCommand(
+        async (c) => {
+          const node = [...c.draft.nodes.values()].find(
+            (candidate) => candidate.coordinator.active_attempt_id === attemptId,
+          );
+          if (!node) return null;
+          node.coordinator.active_attempt_id = null;
+          const def = nodeDef(c.engine, node.node_id);
+          const loop = c.draft.loops.get(segmentOfNode(def));
+          const usage = result.usage;
+          if (usage) {
+            const total =
+              usage.totalTokens ??
+              (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+            if (total > 0) {
+              node.coordinator.tokens += total;
+              if (loop) {
+                loop.coordinator_tokens += total;
+                loop.updated_at = c.now;
+              }
+            }
+          }
+          const decision = this.coordinatorDecisions.get(attemptId);
+          const recordFailure = (code: string, message: string) => {
+            node.coordinator.last_error = {
+              code,
+              message,
+              at: c.now,
+              attempt_id: attemptId,
+            };
+            c.emit(
+              'coordinator.failed',
+              node.node_id,
+              {
+                trigger_node_id: node.node_id,
+                attempt_id: attemptId,
+                call: node.coordinator.calls,
+                code,
+                message,
+                ...(result.status === 'failed' && result.code
+                  ? { attempt_code: result.code }
+                  : {}),
+              },
+              node.round,
+            );
+            return null;
+          };
+          if (!decision) {
+            if (result.status === 'succeeded') {
+              return recordFailure(
+                'no_decision',
+                'coordinator attempt finished without a decision',
+              );
+            }
+            const message =
+              result.status === 'failed'
+                ? result.message
+                : result.message ?? 'coordinator attempt was aborted';
+            return recordFailure(
+              result.status === 'failed' ? result.code : 'aborted',
+              message,
+            );
+          }
+          if (decision.action === 'noop') {
+            node.coordinator.last_decision = {
+              action: 'noop',
+              target_node_id: null,
+              reason: decision.reason,
+              at: c.now,
+              attempt_id: attemptId,
+            };
+            node.coordinator.last_error = null;
+            c.emit(
+              'coordinator.decided',
+              node.node_id,
+              {
+                trigger_node_id: node.node_id,
+                attempt_id: attemptId,
+                call: node.coordinator.calls,
+                action: 'noop',
+                reason: decision.reason,
+              },
+              node.round,
+            );
+            return null;
+          }
+          const targetId = decision.target_node_id;
+          const target = c.draft.nodes.get(targetId);
+          const targetDef = c.engine.workflow.nodes.find(
+            (candidate) => candidate.id === targetId,
+          );
+          if (!target || !targetDef) {
+            return recordFailure('target_missing', `retry target not found: ${targetId}`);
+          }
+          if (segmentOfNode(targetDef) !== segmentOfNode(def)) {
+            return recordFailure(
+              'target_outside_segment',
+              `retry target ${targetId} is outside this coordinator's workflow segment`,
+            );
+          }
+          if (target.status === 'not_run' || target.status === 'running') {
+            return recordFailure(
+              'target_not_retryable',
+              `retry target ${targetId} is ${target.status}; only passed or failed nodes can be retried`,
+            );
+          }
+          const blockedBy = coordinatorRetryBlockedBy(
+            c.engine.graph,
+            c.draft.nodes,
+            targetId,
+          );
+          if (blockedBy) {
+            return recordFailure(
+              'target_blocked_by_human_decision',
+              `retry target ${targetId} would rerun human-locked node ${blockedBy}`,
+            );
+          }
+          const maxCalls = (() => {
+            const coordinator = coordinatorForNode(c.engine.workflow, def);
+            return coordinator ? coordinatorMaxCalls(coordinator) : 0;
+          })();
+          node.coordinator.last_decision = {
+            action: 'retry',
+            target_node_id: targetId,
+            reason: decision.reason,
+            at: c.now,
+            attempt_id: attemptId,
+          };
+          node.coordinator.last_error = null;
+          c.emit(
+            'coordinator.decided',
+            node.node_id,
+            {
+              trigger_node_id: node.node_id,
+              attempt_id: attemptId,
+              call: node.coordinator.calls,
+              max_calls: maxCalls,
+              action: 'retry',
+              target_node_id: targetId,
+              reason: decision.reason,
+            },
+            node.round,
+          );
+          const affected = c.engine.graph.downstream.get(targetId) ?? [targetId];
+          const abort = this.detachRetryAttempts(c, affected);
+          applyRetry(c.engine, targetId, {
+            by: 'coordinator',
+            note: decision.reason,
+            resetCoordinatorBudget: false,
+          });
+          return abort;
+        },
+        { actor: { kind: 'ai', id: 'coordinator' } },
+      );
+    } finally {
+      this.coordinatorDecisions.delete(attemptId);
+      await this.updateManifestAfterFinish(attemptId, result).catch(() => undefined);
+      await cleanupAttemptMaterials(attemptDir).catch(() => undefined);
+      this.options.attempts.remove(attemptId);
+    }
+    if (outcome) this.completeRetryAbort(outcome);
+  }
+
   async finishAttempt(attemptId: string, result: AttemptResult): Promise<void> {
     this.options.attempts.revoke(attemptId);
     const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
@@ -2219,7 +2918,6 @@ export class ProjectActor {
           if (!node) return [];
           const def = nodeDef(c.engine, node.node_id);
           const attemptNumber = node.ai.attempt;
-          const maxAttempts = workerRetries(def) + 1;
           node.ai.active_attempt_id = null;
           if (
             node.status !== 'running' ||
@@ -2274,7 +2972,6 @@ export class ProjectActor {
             );
             if (def.pass_method === 'ai_ready') {
               passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
-              this.resolveOpenRequestsForSource(c, node.node_id);
             } else if (def.pass_method === 'review') {
               setNodePhase(c.engine, node, 'awaiting_review', null);
             } else {
@@ -2306,8 +3003,8 @@ export class ProjectActor {
             );
             if (failure.code === 'missing_inputs') {
               failNode(c.engine, node, 'missing_inputs');
-            } else if (attemptNumber >= maxAttempts) {
-              failNode(c.engine, node, 'ai_retries_exhausted');
+            } else {
+              failNode(c.engine, node, 'agent_failed');
             }
           }
           return closed.map((question) => ({

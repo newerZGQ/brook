@@ -17,7 +17,7 @@ export const blueprintRefSchema = z.object({
 export type BlueprintRef = z.infer<typeof blueprintRefSchema>;
 
 export const blueprintSegmentSchema = z.object({
-  /** Internal reference used by handoff/rework endpoints; not shown in the blueprint UI. */
+  /** Internal reference used by handoff endpoints; not shown in the blueprint UI. */
   key: z
     .string()
     .min(1)
@@ -49,8 +49,6 @@ export const blueprintSchema = z.object({
   segments: z.array(blueprintSegmentSchema).min(1),
   /** Additional edges across segments. Workflow-internal edges stay in workflows. */
   handoffs: z.array(blueprintEdgeSchema).default([]),
-  /** Cross-segment default rework targets for review nodes. */
-  rework: z.array(blueprintEdgeSchema).default([]),
 });
 export type Blueprint = z.infer<typeof blueprintSchema>;
 

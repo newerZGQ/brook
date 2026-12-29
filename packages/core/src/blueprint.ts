@@ -4,6 +4,8 @@ import {
   type BlueprintEndpoint,
   type ProjectSource,
   type ProjectWorkflow,
+  type ProjectCoordinator,
+  type ProjectLoop,
   type ValidationIssue,
   type ValidationResult,
   type WorkflowDefinition,
@@ -103,7 +105,8 @@ export function compileBlueprint(
   const warnings: ValidationIssue[] = [];
   const compiledNodes = [];
   const compiledEdges = [];
-  const compiledRework: Record<string, string> = {};
+  const compiledCoordinators: ProjectCoordinator[] = [];
+  const compiledLoops: ProjectLoop[] = [];
   const segmentIndexes = new Map<string, number>();
   const resolvedByKey = new Map(segments.map((segment) => [segment.key, segment]));
   const workflowLabel = (key: string): string =>
@@ -182,19 +185,25 @@ export function compileBlueprint(
       }
       compiledEdges.push({ from, to });
     }
-    for (const [fromId, toId] of Object.entries(normalized.rework)) {
-      const from = nodeIds.get(`${segment.key}\0${fromId}`);
-      const to = nodeIds.get(`${segment.key}\0${toId}`);
-      if (!from || !to) {
-        error(
-          errors,
-          'rework_target_missing',
-          `workflow "${resolved.workflow.name}" rework ${fromId} -> ${toId} references a missing node`,
-        );
-        continue;
-      }
-      compiledRework[from] = to;
+    if (normalized.coordinators.length === 0) {
+      error(
+        errors,
+        'coordinator_missing',
+        `workflow "${resolved.workflow.name}" has no coordinator`,
+      );
+    } else {
+      const coordinator = normalized.coordinators[0]!;
+      compiledCoordinators.push({
+        ...coordinator,
+        segment: segment.key,
+      });
     }
+    const loop = normalized.loops?.[0];
+    compiledLoops.push({
+      segment: segment.key,
+      count: loop?.count ?? 1,
+      ...(loop?.budget ? { budget: loop.budget } : {}),
+    });
 
     const sourceSegment = source.segments.find((item) => item.key === segment.key);
     if (sourceSegment) {
@@ -259,23 +268,6 @@ export function compileBlueprint(
     }
   }
 
-  for (const rework of blueprint.rework) {
-    const from = nodeIds.get(refKey(rework.from));
-    const to = nodeIds.get(refKey(rework.to));
-    if (!from || !to) {
-      error(
-        errors,
-        'rework_target_missing',
-        `rework ${workflowLabel(rework.from.segment)}/${rework.from.node} -> ${workflowLabel(rework.to.segment)}/${rework.to.node} references a missing node`,
-      );
-      continue;
-    }
-    // A blueprint may explicitly choose a cross-segment default target for a
-    // review node; the combined validation below still requires it to be an
-    // ancestor of that review node.
-    compiledRework[from] = to;
-  }
-
   const combined: WorkflowDefinition = {
     schema: 'workflow-definition/v1',
     id: blueprint.id,
@@ -284,7 +276,6 @@ export function compileBlueprint(
     ...(blueprint.description ? { description: blueprint.description } : {}),
     nodes: compiledNodes,
     edges: compiledEdges,
-    rework: compiledRework,
   };
   const validation = validateWorkflowDefinition(combined, options);
   const allErrors = [...errors, ...validation.result.errors.filter((item) => !item.code.startsWith('unknown_'))];
@@ -304,7 +295,8 @@ export function compileBlueprint(
       ...(blueprint.description ? { description: blueprint.description } : {}),
       nodes: validation.workflow.nodes,
       edges: validation.workflow.edges,
-      rework: validation.workflow.rework,
+      coordinators: compiledCoordinators,
+      loops: compiledLoops,
     },
     source,
   };

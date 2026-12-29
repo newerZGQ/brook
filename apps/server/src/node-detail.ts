@@ -3,19 +3,22 @@ import path from 'node:path';
 import type {
   AgentQuestion,
   AskUserLevel,
-  ChangeRequest,
   Comment,
+  CoordinatorDecisionRecord,
   WorkflowNode,
   NodeState,
 } from '@brook/contracts';
 import { askUserLevelLimit } from '@brook/contracts';
 import {
   AppError,
-  analyzeGraph,
   automatedWorker,
+  coordinatorForNode,
+  coordinatorMaxCalls,
+  coordinatorTokenLimit,
   FsWorkspaceProbe,
   hasAutomatedWorker,
-  workerRetries,
+  isHumanLocked,
+  segmentOfNode,
   type ProjectSnapshot,
 } from '@brook/core';
 
@@ -51,10 +54,7 @@ export interface NodeDetail {
   state: NodeState;
   inputs: IoAvailability[];
   comments: Comment[];
-  changeRequests: ChangeRequest[];
   questions: AgentQuestion[];
-  openChangeRequestsForTarget: ChangeRequest[];
-  reworkTarget: string | null;
   availableActions: string[];
   recordFile: { path: string; exists: boolean };
   ai: {
@@ -63,7 +63,6 @@ export interface NodeDetail {
     profileId: string | null;
     agentId: string | null;
     model: string | null;
-    maxAttempts: number;
     askUserLevel: AskUserLevel;
     questionLimit: number;
     questionsUsedThisRound: number;
@@ -72,6 +71,19 @@ export interface NodeDetail {
     activeAttemptId: string | null;
   };
   attempts: AttemptSummary[];
+  coordinatorAttempts: AttemptSummary[];
+  coordinator: {
+    available: boolean;
+    calls: number;
+    maxCalls: number;
+    tokens: number;
+    maxTokens: number | null;
+    active: boolean;
+    locked: boolean;
+    lastDecision: CoordinatorDecisionRecord | null;
+    lastError: NodeState['coordinator']['last_error'];
+  } | null;
+  retryNote: string | null;
 }
 
 function ioKind(p: string): 'file' | 'directory' {
@@ -112,17 +124,14 @@ function availableActions(
   def: WorkflowNode,
   node: NodeState,
   probe: FsWorkspaceProbe,
-  hasAncestors: boolean,
+  coordinatorCanRun: boolean,
 ): string[] {
   const actions: string[] = [];
-  if (node.status === 'failed') {
+  if (node.status === 'passed' || node.status === 'failed') {
     actions.push('retry');
   }
-  if (node.status !== 'not_run' && hasAncestors) {
-    actions.push('rework');
-  }
-  if (node.status === 'passed') {
-    actions.push('reopen');
+  if (node.status === 'failed' && coordinatorCanRun) {
+    actions.push('trigger-coordinator');
   }
   if (node.status === 'running' && node.phase === 'awaiting_answer') {
     actions.push('stop-agent');
@@ -142,7 +151,6 @@ function availableActions(
   }
   if (node.status === 'running' && def.pass_method === 'review' && node.phase === 'awaiting_review') {
     actions.push('reject');
-    actions.push('request-changes');
     if (probe.inputsSatisfied(def)) {
       actions.push('approve');
     }
@@ -150,7 +158,11 @@ function availableActions(
   return actions;
 }
 
-async function readAttempts(projectDir: string, nodeId: string): Promise<AttemptSummary[]> {
+async function readAttempts(
+  projectDir: string,
+  nodeId: string,
+  role: 'node' | 'coordinator',
+): Promise<AttemptSummary[]> {
   const attemptsDir = path.join(projectDir, 'progress', 'runtime', 'attempts');
   let names: string[];
   try {
@@ -164,6 +176,8 @@ async function readAttempts(projectDir: string, nodeId: string): Promise<Attempt
       const raw = await fs.readFile(path.join(attemptsDir, name, 'manifest.json'), 'utf8');
       const manifest = JSON.parse(raw) as Record<string, unknown>;
       if (manifest.node_id !== nodeId) continue;
+      const manifestRole = manifest.role === 'coordinator' ? 'coordinator' : 'node';
+      if (manifestRole !== role) continue;
       out.push({
         attemptId: String(manifest.attempt_id ?? name),
         ...(typeof manifest.round === 'number' ? { round: manifest.round } : {}),
@@ -200,23 +214,33 @@ export async function buildNodeDetail(
   const state = snapshot.nodes[nodeId];
   if (!state) throw new AppError('not_found', `node state not found: ${nodeId}`, undefined, 404);
   const probe = new FsWorkspaceProbe(workspaceDir);
-  const graph = analyzeGraph(
-    snapshot.workflow.nodes.map((node) => node.id),
-    snapshot.workflow.edges,
-  );
-  const hasAncestors = (graph?.ancestors.get(nodeId) ?? []).some((id) => id !== nodeId);
   const recordRel = `records/${nodeId}.md`;
   const recordExists = statSync(path.join(workspaceDir, recordRel), { throwIfNoEntry: false })?.isFile() ?? false;
   const comments = snapshot.comments[nodeId] ?? [];
-  const changeRequests = snapshot.changeRequests
-    .filter((cr) => cr.sourceNode === nodeId || cr.targetNode === nodeId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const worker = automatedWorker(def);
-  const maxAttempts = hasAutomatedWorker(def) ? workerRetries(def) + 1 : 0;
   const questions = [...(snapshot.questions[nodeId] ?? [])].sort((a, b) => a.seq - b.seq);
   const askUserLevel = def.ai?.ask_user_level ?? 'off';
   const questionLimit = askUserLevelLimit(askUserLevel);
   const questionsUsedThisRound = questions.filter((q) => q.round === state.round).length;
+  const coordinator = coordinatorForNode(snapshot.workflow, def);
+  const coordinatorMax = coordinator ? coordinatorMaxCalls(coordinator) : 0;
+  const coordinatorMaxTokens = coordinator ? coordinatorTokenLimit(coordinator) ?? null : null;
+  const segment = segmentOfNode(def);
+  const loop = snapshot.loops.find((item) => item.segment === segment);
+  const loopAllowsCoordinator =
+    !loop ||
+    (loop.status !== 'failed' &&
+      (loop.budget?.max_calls === undefined ||
+        loop.coordinator_calls < loop.budget.max_calls) &&
+      (loop.budget?.max_tokens === undefined ||
+        loop.coordinator_tokens < loop.budget.max_tokens));
+  const coordinatorCanRun =
+    Boolean(coordinator) &&
+    state.status === 'failed' &&
+    loopAllowsCoordinator &&
+    !state.coordinator.active_attempt_id &&
+    state.coordinator.calls < coordinatorMax &&
+    (coordinatorMaxTokens === null || state.coordinator.tokens < coordinatorMaxTokens);
   return {
     projectId: snapshot.project.id,
     nodeId,
@@ -224,13 +248,8 @@ export async function buildNodeDetail(
     state,
     inputs: def.inputs.map((io) => ioStatus(workspaceDir, io)),
     comments,
-    changeRequests,
     questions,
-    openChangeRequestsForTarget: changeRequests.filter(
-      (cr) => cr.targetNode === nodeId && cr.status === 'open',
-    ),
-    reworkTarget: snapshot.workflow.rework[nodeId] ?? null,
-    availableActions: availableActions(def, state, probe, hasAncestors),
+    availableActions: availableActions(def, state, probe, coordinatorCanRun),
     recordFile: { path: recordRel, exists: recordExists },
     ai: {
       configured: hasAutomatedWorker(def),
@@ -242,7 +261,6 @@ export async function buildNodeDetail(
         def.ai?.agent ??
         (def.script ? 'script' : def.push ? 'push' : def.pull ? 'pull' : null),
       model: def.ai?.model ?? null,
-      maxAttempts,
       askUserLevel,
       questionLimit,
       questionsUsedThisRound,
@@ -250,6 +268,21 @@ export async function buildNodeDetail(
       completedRound: state.ai.completed_round,
       activeAttemptId: state.ai.active_attempt_id,
     },
-    attempts: await readAttempts(projectDir, nodeId),
+    attempts: await readAttempts(projectDir, nodeId, 'node'),
+    coordinatorAttempts: await readAttempts(projectDir, nodeId, 'coordinator'),
+    coordinator: coordinator
+      ? {
+          available: true,
+          calls: state.coordinator.calls,
+          maxCalls: coordinatorMax,
+          tokens: state.coordinator.tokens,
+          maxTokens: coordinatorMaxTokens,
+          active: Boolean(state.coordinator.active_attempt_id),
+          locked: isHumanLocked(state),
+          lastDecision: state.coordinator.last_decision ?? null,
+          lastError: state.coordinator.last_error ?? null,
+        }
+      : null,
+    retryNote: state.retry_note ?? null,
   };
 }

@@ -781,6 +781,23 @@ textarea:focus {
   margin-bottom: 2px;
 }
 
+.loop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.loop-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: var(--surface);
+}
+
 .graph-card {
   padding-bottom: 8px;
 }
@@ -1196,6 +1213,40 @@ textarea:focus {
   border-color: var(--primary);
   background: var(--surface-2);
   text-decoration: none;
+}
+
+.inbox-row-question {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.inbox-question-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 12px;
+}
+
+.inbox-question-text {
+  margin: 0;
+  font-size: 13px;
+}
+
+.inbox-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inbox-answer .field {
+  margin-bottom: 0;
+}
+
+.inbox-answer textarea {
+  min-height: 64px;
 }
 
 .inbox-title {

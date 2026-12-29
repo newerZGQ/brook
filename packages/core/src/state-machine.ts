@@ -4,14 +4,13 @@ import type {
   WorkflowNode,
   NodePhase,
   NodeState,
-  ReopenedNodePlan,
-  ReworkNodePlan,
   WaitingReason,
   ProjectWorkflow,
 } from '@brook/contracts';
-import { DEFAULT_MAX_ROUNDS } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
+import { segmentOfNode } from './workflow.js';
 import { hasAutomatedWorker } from './worker.js';
+import type { LoopSegmentRuntime } from './loops.js';
 
 export interface WorkspaceProbe {
   inputsSatisfied(node: WorkflowNode): boolean;
@@ -22,6 +21,7 @@ export interface EngineContext {
   workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
   nodes: Map<string, NodeState>;
+  loops: Map<string, LoopSegmentRuntime>;
   probe: WorkspaceProbe;
   now: () => string;
   /** Whether a worker can accept an attempt for the named target. */
@@ -34,20 +34,10 @@ export interface EngineContext {
   ) => void;
 }
 
-export type RoundReason =
-  | 'start'
-  | 'upstream'
-  | 'review_rework'
-  | 'reopen'
-  | 'rework'
-  | 'invalidation'
-  | 'retry';
+export type RoundReason = 'start' | 'upstream' | 'retry' | 'coordinator' | 'loop';
 
 export interface NewRoundOptions {
   reason: RoundReason;
-  /** Retry is an explicit owner override of max_rounds. */
-  explicit?: boolean;
-  emitInvalidated?: boolean;
 }
 
 export function nodeDef(ctx: EngineContext, nodeId: string): WorkflowNode {
@@ -56,13 +46,54 @@ export function nodeDef(ctx: EngineContext, nodeId: string): WorkflowNode {
   return def;
 }
 
-export function maxRoundsOf(def: WorkflowNode): number {
-  return def.max_rounds ?? DEFAULT_MAX_ROUNDS;
+function loopForNode(ctx: EngineContext, nodeId: string): LoopSegmentRuntime | undefined {
+  return ctx.loops.get(segmentOfNode(nodeDef(ctx, nodeId)));
+}
+
+/**
+ * Start the workflow loop the first time one of its nodes runs. Iteration 1
+ * begins lazily so a downstream segment does not look started before its
+ * handoff is released.
+ */
+function ensureLoopStarted(ctx: EngineContext, nodeId: string): void {
+  const loop = loopForNode(ctx, nodeId);
+  if (!loop) return;
+  if (loop.status !== 'not_run' && loop.iteration > 0) return;
+  loop.status = 'running';
+  loop.iteration = 1;
+  loop.failure_reason = null;
+  loop.updated_at = ctx.now();
+  if (loop.count > 1) {
+    ctx.emit('loop.iteration.started', undefined, {
+      segment: loop.segment,
+      iteration: loop.iteration,
+      count: loop.count,
+    });
+  }
 }
 
 export function allPredsPassed(ctx: EngineContext, nodeId: string): boolean {
   const preds = ctx.graph.preds.get(nodeId) ?? [];
-  return preds.every((pred) => ctx.nodes.get(pred)?.status === 'passed');
+  const targetSegment = segmentOfNode(nodeDef(ctx, nodeId));
+  return preds.every((pred) => {
+    const predSegment = segmentOfNode(nodeDef(ctx, pred));
+    if (predSegment !== targetSegment) {
+      // Cross-workflow handoffs are released only after the source workflow's
+      // final iteration has passed.
+      return ctx.loops.get(predSegment)?.status === 'passed';
+    }
+    return ctx.nodes.get(pred)?.status === 'passed';
+  });
+}
+
+export function isHumanLocked(node: NodeState): boolean {
+  return (
+    node.status === 'failed' &&
+    (node.failure_reason === 'rejected' ||
+      node.failure_reason === 'aborted_by_owner' ||
+      node.failure_reason === 'dispatch_cancelled' ||
+      node.failure_reason === 'loop_stopped')
+  );
 }
 
 export function setNodePhase(
@@ -94,32 +125,25 @@ export function failNode(ctx: EngineContext, node: NodeState, reason: FailureRea
   node.phase = null;
   node.waiting_reason = null;
   node.failure_reason = reason;
-  node.round_pending = false;
   node.updated_at = ctx.now();
   ctx.emit('node.failed', node.node_id, { reason }, node.round);
 }
 
 /**
- * Start a new round for a node. Returns false when the node failed the
- * max_rounds check (unless this is an explicit owner retry).
+ * Start a new round for a node. Rounds are an execution counter only; there is
+ * no round limit and no automatic attempt retry.
  */
 export function beginNewRound(
   ctx: EngineContext,
   node: NodeState,
   options: NewRoundOptions,
 ): boolean {
-  const def = nodeDef(ctx, node.node_id);
-  const nextRound = node.round + 1;
-  if (!options.explicit && nextRound > maxRoundsOf(def)) {
-    failNode(ctx, node, 'max_rounds');
-    return false;
-  }
+  ensureLoopStarted(ctx, node.node_id);
   const fromStatus = node.status;
   node.status = 'running';
-  node.round = nextRound;
+  node.round = node.round + 1;
   node.phase = null;
   node.waiting_reason = null;
-  node.round_pending = false;
   node.failure_reason = null;
   node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
   node.updated_at = ctx.now();
@@ -180,46 +204,37 @@ export function passNode(
   node.status = 'passed';
   node.phase = null;
   node.waiting_reason = null;
-  node.round_pending = false;
   node.failure_reason = null;
+  node.retry_note = null;
+  node.coordinator.calls = 0;
+  node.coordinator.tokens = 0;
+  node.coordinator.last_error = null;
   node.updated_at = ctx.now();
   ctx.emit('node.passed', node.node_id, { by, ...extra }, node.round);
   onNodePassed(ctx, node.node_id);
 }
 
-function resumeGatedNode(ctx: EngineContext, node: NodeState): void {
-  if (node.status !== 'running') return;
-  if (!allPredsPassed(ctx, node.node_id)) return;
-  if (node.round_pending) {
-    if (beginNewRound(ctx, node, { reason: 'review_rework' })) {
-      activateNode(ctx, node);
-    }
-    return;
-  }
-  if (node.phase === 'changes_requested' || node.phase == null) {
-    node.phase = null;
-    node.waiting_reason = null;
-    activateNode(ctx, node);
-    return;
-  }
-}
-
 /** Propagate after a node becomes passed: activate newly eligible nodes. */
 export function onNodePassed(ctx: EngineContext, _passedNodeId: string): void {
+  propagateReadyNodes(ctx);
+}
+
+function loopAllowsActivation(ctx: EngineContext, nodeId: string): boolean {
+  const loop = loopForNode(ctx, nodeId);
+  return !loop || (loop.status !== 'failed' && loop.status !== 'passed');
+}
+
+/** Activate every not_run node whose predecessors are satisfied. */
+export function propagateReadyNodes(ctx: EngineContext): void {
   for (const id of ctx.graph.topo) {
     const node = ctx.nodes.get(id);
     if (!node) continue;
     const preds = ctx.graph.preds.get(id) ?? [];
-    if (preds.length === 0) continue; // entry nodes only start via Start
-    if (!preds.every((p) => ctx.nodes.get(p)?.status === 'passed')) continue;
-    if (node.status === 'not_run') {
-      if (beginNewRound(ctx, node, { reason: 'upstream' })) {
-        activateNode(ctx, node);
-      }
-      continue;
-    }
-    if (node.status === 'running') {
-      resumeGatedNode(ctx, node);
+    if (preds.length === 0) continue; // entry nodes only start via Start or Retry
+    if (!allPredsPassed(ctx, id)) continue;
+    if (node.status === 'not_run' && loopAllowsActivation(ctx, id)) {
+      beginNewRound(ctx, node, { reason: 'upstream' });
+      activateNode(ctx, node);
     }
   }
 }
@@ -228,184 +243,192 @@ export function startProjectNodes(ctx: EngineContext): void {
   for (const id of ctx.graph.entryIds) {
     const node = ctx.nodes.get(id);
     if (!node || node.status !== 'not_run') continue;
-    if (beginNewRound(ctx, node, { reason: 'start' })) {
-      activateNode(ctx, node);
-    }
+    if (!loopAllowsActivation(ctx, id)) continue;
+    beginNewRound(ctx, node, { reason: 'start' });
+    activateNode(ctx, node);
   }
 }
 
+export interface RetryOptions {
+  by: 'owner' | 'coordinator';
+  /** Optional note passed only to the target node's next attempt. */
+  note?: string;
+  /** Owner retries reset the per-node coordinator budgets of affected nodes. */
+  resetCoordinatorBudget: boolean;
+}
+
 /**
- * Invalidate passed descendants of `targetId` (including the target), except
- * `excludedNodeId` (the requesting review node). Every invalidated node gets a
- * fresh round and is gated until its predecessors pass again.
+ * The single retry operation: reset the target and every already-run reachable
+ * descendant to not_run and let normal dependency gating re-execute them.
  */
-export function invalidateFrom(
+export function applyRetry(
   ctx: EngineContext,
   targetId: string,
-  excludedNodeId: string | undefined,
-  reason: 'review_rework' | 'reopen',
+  options: RetryOptions,
 ): string[] {
+  const target = ctx.nodes.get(targetId);
+  if (!target) throw new Error(`node not found: ${targetId}`);
   const reachable = ctx.graph.downstream.get(targetId) ?? [targetId];
   const affected: string[] = [];
   for (const id of reachable) {
-    if (id === excludedNodeId) continue;
     const node = ctx.nodes.get(id);
-    if (!node || node.status !== 'passed') continue;
-    if (!beginNewRound(ctx, node, { reason: 'invalidation' })) continue;
-    node.phase = 'changes_requested';
-    node.waiting_reason = 'upstream_rework';
-    ctx.emit(
-      reason === 'reopen' ? 'node.reopened' : 'node.invalidated',
-      node.node_id,
-      { reason, target: targetId, selected: id === targetId },
-      node.round,
-    );
-    ctx.emit(
-      'node.phase_changed',
-      node.node_id,
-      { from: null, to: 'changes_requested', waiting_reason: 'upstream_rework' },
-      node.round,
-    );
-    affected.push(id);
-  }
-  // Activate affected nodes whose predecessors are already passed. The
-  // target normally becomes active immediately; the rest stay gated.
-  for (const id of reachable) {
-    if (!affected.includes(id)) continue;
-    const node = ctx.nodes.get(id)!;
-    if (
-      node.status === 'running' &&
-      node.phase === 'changes_requested' &&
-      node.waiting_reason === 'upstream_rework' &&
-      allPredsPassed(ctx, id)
-    ) {
-      node.phase = null;
-      node.waiting_reason = null;
-      activateNode(ctx, node);
-    }
-  }
-  return affected;
-}
-
-export function applyRequestChanges(
-  ctx: EngineContext,
-  reviewNodeId: string,
-  targetNodeId: string,
-): string[] {
-  const review = ctx.nodes.get(reviewNodeId);
-  if (!review) throw new Error(`node not found: ${reviewNodeId}`);
-  review.phase = 'changes_requested';
-  review.waiting_reason = 'review_rework';
-  review.round_pending = true;
-  ctx.emit(
-    'node.phase_changed',
-    review.node_id,
-    {
-      from: 'awaiting_review',
-      to: 'changes_requested',
-      waiting_reason: 'review_rework',
-      round_pending: true,
-    },
-    review.round,
-  );
-  return invalidateFrom(ctx, targetNodeId, reviewNodeId, 'review_rework');
-}
-
-
-/**
- * Plan the nodes that a rework from `originId` back to `targetId` would reset.
- * Only nodes that already have run state are included; not_run descendants
- * start normally when their predecessors pass again.
- */
-export function computeReworkImpact(
-  ctx: EngineContext,
-  originId: string,
-  targetId: string,
-): ReworkNodePlan[] {
-  if (!ctx.nodes.has(originId)) throw new Error(`origin node not found: ${originId}`);
-  if (!ctx.nodes.has(targetId)) throw new Error(`target node not found: ${targetId}`);
-  const reachable = ctx.graph.downstream.get(targetId) ?? [targetId];
-  const plans: ReworkNodePlan[] = [];
-  for (const id of reachable) {
-    const node = ctx.nodes.get(id);
-    if (!node || node.status === 'not_run') continue;
-    const def = nodeDef(ctx, id);
-    const nextRound = node.round + 1;
-    plans.push({
-      nodeId: id,
-      nodeTitle: def.title,
-      currentStatus: node.status,
-      currentRound: node.round,
-      nextRound,
-      willExceedMaxRounds: nextRound > maxRoundsOf(def),
-      isOrigin: id === originId,
-      isTarget: id === targetId,
-    });
-  }
-  return plans;
-}
-
-/**
- * Apply a generic rework: target starts a new round immediately, while every
- * already-run descendant is reset and gated until its predecessors pass again.
- * Node-type restrictions intentionally do not apply here; any node may be the
- * origin or the target as long as the target is an ancestor of the origin.
- */
-export function applyRework(
-  ctx: EngineContext,
-  originId: string,
-  targetId: string,
-): string[] {
-  const plans = computeReworkImpact(ctx, originId, targetId);
-  const affected: string[] = [];
-  for (const plan of plans) {
-    const node = ctx.nodes.get(plan.nodeId);
-    if (!node || node.status === 'not_run') continue;
-    if (!beginNewRound(ctx, node, { reason: 'rework' })) {
+    if (!node) continue;
+    if (node.status === 'not_run') {
+      node.retry_note = null;
+      node.coordinator.active_attempt_id = null;
+      if (options.resetCoordinatorBudget) {
+        node.coordinator.calls = 0;
+        node.coordinator.tokens = 0;
+        node.coordinator.last_error = null;
+      }
       continue;
     }
-    affected.push(plan.nodeId);
-    if (plan.nodeId === targetId) {
-      activateNode(ctx, node);
-    } else {
-      setNodePhase(ctx, node, 'changes_requested', 'upstream_rework');
+    const fromStatus = node.status;
+    const fromRound = node.round;
+    node.status = 'not_run';
+    node.phase = null;
+    node.waiting_reason = null;
+    node.failure_reason = null;
+    node.retry_note = null;
+    node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+    node.coordinator.active_attempt_id = null;
+    if (options.resetCoordinatorBudget) {
+      node.coordinator.calls = 0;
+      node.coordinator.tokens = 0;
+      node.coordinator.last_error = null;
     }
+    node.updated_at = ctx.now();
     ctx.emit(
-      'node.reworked',
+      'node.retried',
       node.node_id,
       {
-        originNodeId: originId,
+        by: options.by,
         targetNodeId: targetId,
-        role: plan.nodeId === targetId ? 'target' : 'downstream',
+        role: node.node_id === targetId ? 'target' : 'downstream',
+        fromStatus,
+        fromRound,
       },
       node.round,
     );
+    affected.push(node.node_id);
+  }
+  if (options.by === 'owner' && options.resetCoordinatorBudget) {
+    const segments = new Set([segmentOfNode(nodeDef(ctx, targetId))]);
+    for (const id of affected) segments.add(segmentOfNode(nodeDef(ctx, id)));
+    for (const segment of segments) {
+      const loop = ctx.loops.get(segment);
+      if (!loop) continue;
+      if (loop.status === 'passed' || loop.status === 'failed') {
+        loop.status = 'running';
+        loop.failure_reason = null;
+        loop.updated_at = ctx.now();
+      }
+      loop.coordinator_calls = 0;
+      loop.coordinator_tokens = 0;
+    }
+  }
+  if (options.note && options.note.trim()) {
+    target.retry_note = options.note.trim();
+  }
+  if (allPredsPassed(ctx, targetId)) {
+    beginNewRound(ctx, target, {
+      reason: options.by === 'owner' ? 'retry' : 'coordinator',
+    });
+    activateNode(ctx, target);
   }
   return affected;
 }
 
-export function computeReopenImpact(
-  ctx: EngineContext,
-  nodeId: string,
-): ReopenedNodePlan[] {
-  const reachable = ctx.graph.downstream.get(nodeId) ?? [nodeId];
-  const plans: ReopenedNodePlan[] = [];
-  for (const id of reachable) {
-    const node = ctx.nodes.get(id);
-    if (!node || node.status !== 'passed') continue;
-    const def = nodeDef(ctx, id);
-    const nextRound = node.round + 1;
-    plans.push({
-      nodeId: id,
-      nodeTitle: def.title,
-      currentRound: node.round,
-      nextRound,
-      willExceedMaxRounds: nextRound > maxRoundsOf(def),
-    });
-  }
-  return plans;
+function resetNodeForLoopIteration(ctx: EngineContext, node: NodeState): void {
+  node.status = 'not_run';
+  node.phase = null;
+  node.waiting_reason = null;
+  node.failure_reason = null;
+  node.retry_note = null;
+  node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+  node.coordinator.calls = 0;
+  node.coordinator.tokens = 0;
+  node.coordinator.active_attempt_id = null;
+  node.coordinator.last_error = null;
+  node.updated_at = ctx.now();
 }
 
-export function applyReopen(ctx: EngineContext, nodeId: string): string[] {
-  return invalidateFrom(ctx, nodeId, undefined, 'reopen');
+function startSegmentEntries(ctx: EngineContext, segment: string): void {
+  const loop = ctx.loops.get(segment);
+  if (!loop || loop.status !== 'running') return;
+  for (const id of ctx.graph.topo) {
+    const def = nodeDef(ctx, id);
+    if (segmentOfNode(def) !== segment) continue;
+    const node = ctx.nodes.get(id);
+    if (!node || node.status !== 'not_run') continue;
+    if (!allPredsPassed(ctx, id)) continue;
+    beginNewRound(ctx, node, { reason: 'loop' });
+    activateNode(ctx, node);
+  }
+}
+
+/**
+ * Advance completed workflow loops. This runs after a command's state changes
+ * have been applied, so a loop iteration that completes synchronously (for
+ * example an owner_submit or ai_ready-only workflow) can settle without
+ * re-entering passNode.
+ */
+export function advanceLoops(ctx: EngineContext): void {
+  let guard = 0;
+  for (;;) {
+    let progressed = false;
+    guard += 1;
+    if (guard > 1_000_000) {
+      throw new Error('workflow loop advancement exceeded its safety limit');
+    }
+    for (const loop of ctx.loops.values()) {
+      if (loop.status !== 'running') continue;
+      const defs = ctx.workflow.nodes.filter(
+        (def) => segmentOfNode(def) === loop.segment,
+      );
+      if (defs.length === 0) continue;
+      if (!defs.every((def) => ctx.nodes.get(def.id)?.status === 'passed')) continue;
+
+      const emitLoopEvents = loop.count > 1;
+      if (emitLoopEvents) {
+        ctx.emit('loop.iteration.completed', undefined, {
+          segment: loop.segment,
+          iteration: loop.iteration,
+          count: loop.count,
+        });
+      }
+
+      if (loop.iteration < loop.count) {
+        for (const def of defs) {
+          const node = ctx.nodes.get(def.id);
+          if (node) resetNodeForLoopIteration(ctx, node);
+        }
+        loop.iteration += 1;
+        loop.updated_at = ctx.now();
+        if (emitLoopEvents) {
+          ctx.emit('loop.iteration.started', undefined, {
+            segment: loop.segment,
+            iteration: loop.iteration,
+            count: loop.count,
+          });
+        }
+        startSegmentEntries(ctx, loop.segment);
+      } else {
+        loop.status = 'passed';
+        loop.failure_reason = null;
+        loop.updated_at = ctx.now();
+        if (emitLoopEvents) {
+          ctx.emit('loop.passed', undefined, {
+            segment: loop.segment,
+            iteration: loop.iteration,
+            count: loop.count,
+          });
+        }
+        // Release this segment's cross-workflow handoffs.
+        propagateReadyNodes(ctx);
+      }
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
 }

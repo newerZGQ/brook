@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkflowDefinition } from '@brook/contracts';
+import { MAX_LOOP_COUNT, type WorkflowDefinition } from '@brook/contracts';
 import { normalizeWorkflowDefinition, validateWorkflowDefinition } from '../src/workflow.js';
 
 function workflow(): WorkflowDefinition {
@@ -19,7 +19,6 @@ function workflow(): WorkflowDefinition {
       },
     ],
     edges: [],
-    rework: {},
   };
 }
 
@@ -39,5 +38,17 @@ describe('workflow execution planning', () => {
     definition.nodes[0]!.inputs = [{ path: 'repo/', required: true }];
     const outcome = validateWorkflowDefinition(definition);
     expect(outcome.result.valid).toBe(true);
+  });
+
+  it('normalizes a workflow loop and rejects counts above the hard limit', () => {
+    const definition = workflow();
+    definition.loop = { count: 3, budget: { max_calls: 5 } };
+    const normalized = normalizeWorkflowDefinition(definition);
+    expect(normalized.loops).toEqual([
+      { segment: 'main', count: 3, budget: { max_calls: 5 } },
+    ]);
+
+    definition.loop = { count: MAX_LOOP_COUNT + 1 };
+    expect(validateWorkflowDefinition(definition).result.valid).toBe(false);
   });
 });

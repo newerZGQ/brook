@@ -115,7 +115,6 @@ async function setup(extraEnv: Record<string, string> = {}) {
       passMethod: 'ai_ready',
       prompt: 'Draft the PRD from the notes and write artifacts/draft.md.',
       inputs: [{ path: 'inputs/notes.md', required: true }],
-      openChangeRequests: [],
       openComments: [],
       askUserLevel: 'off',
       questionLimit: 0,
@@ -168,6 +167,11 @@ describe('CodexAgentRuntime', () => {
     if (result.status === 'succeeded') {
       expect(result.sessionRef).toBe('thread_fake_1');
       expect(result.summary).toContain('Codex finished the draft.');
+      expect(result.usage).toEqual({
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+      });
     }
     expect(written).toEqual([]);
     await expect(
@@ -320,6 +324,7 @@ describe('CodexAgentRuntime', () => {
         BROOK_ATTEMPT_ID: 'att_mcp',
         BROOK_ATTEMPT_TOKEN: 'tok_mcp',
         BROOK_PROTOCOL_VERSION: '1',
+        BROOK_ASK_USER_LEVEL: 'medium',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -374,6 +379,104 @@ describe('CodexAgentRuntime', () => {
     expect(requests[0]?.body).toEqual({
       tool: 'askUser',
       args: { question: 'Are we ready?' },
+    });
+  });
+
+  it('serves the coordinator decision tool over the stdio MCP protocol', async () => {
+    const requests: Array<{
+      url?: string;
+      authorization?: string;
+      body: { tool?: string; args?: Record<string, unknown> };
+    }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += String(chunk);
+      });
+      req.on('end', () => {
+        requests.push({
+          url: req.url,
+          authorization: req.headers.authorization,
+          body: JSON.parse(raw) as { tool?: string; args?: Record<string, unknown> },
+        });
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, result: { recorded: true } }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no server address');
+    const base = `http://127.0.0.1:${address.port}`;
+    const script = fileURLToPath(new URL('../src/mcp/ask-brook.ts', import.meta.url));
+    const child = spawn(process.execPath, [script], {
+      env: {
+        ...process.env,
+        BROOK_TOOL_API_BASE: base,
+        BROOK_ATTEMPT_ID: 'att_coord_mcp',
+        BROOK_ATTEMPT_TOKEN: 'tok_coord',
+        BROOK_PROTOCOL_VERSION: '1',
+        BROOK_ASK_USER_LEVEL: 'off',
+        BROOK_COORDINATOR: '1',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    cleanups.push(async () => {
+      child.kill();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const lines = createInterface({ input: child.stdout });
+    const pending = new Map<number, (message: { result?: Record<string, unknown> }) => void>();
+    lines.on('line', (line) => {
+      if (!line.trim()) return;
+      const message = JSON.parse(line) as { id?: unknown; result?: Record<string, unknown> };
+      if (typeof message.id === 'number') {
+        const resolve = pending.get(message.id);
+        pending.delete(message.id);
+        resolve?.(message);
+      }
+    });
+    const rpc = (message: { id: number; [key: string]: unknown }) =>
+      new Promise<{ result?: Record<string, unknown> }>((resolve, reject) => {
+        pending.set(message.id, resolve);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+        setTimeout(() => {
+          if (pending.delete(message.id)) reject(new Error('MCP response timed out'));
+        }, 5000);
+      });
+
+    const init = await rpc({
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05' },
+    });
+    expect(init.result?.protocolVersion).toBe('2024-11-05');
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+    );
+    const listed = await rpc({ id: 2, method: 'tools/list' });
+    const tools = listed.result?.tools as Array<{ name: string }>;
+    expect(tools.map((tool) => tool.name)).toContain('workflow_coordinator_decide');
+    expect(tools.map((tool) => tool.name)).not.toContain('workflow_ask_user');
+    const called = await rpc({
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'workflow_coordinator_decide',
+        arguments: {
+          action: 'retry',
+          target_node_id: 'draft',
+          reason: 'Retry through MCP.',
+        },
+      },
+    });
+    const content = called.result?.content as Array<{ type: string; text: string }>;
+    expect(content).toEqual([{ type: 'text', text: '{"recorded":true}' }]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe('/internal/attempts/att_coord_mcp/tool');
+    expect(requests[0]?.authorization).toBe('Bearer tok_coord');
+    expect(requests[0]?.body).toEqual({
+      tool: 'coordinatorDecide',
+      args: { action: 'retry', target_node_id: 'draft', reason: 'Retry through MCP.' },
     });
   });
 

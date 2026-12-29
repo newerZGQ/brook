@@ -84,4 +84,39 @@ describe('Brook DSH worker plugin owner questions', () => {
       args: { question: 'Are we ready?' },
     });
   });
+
+  it('registers the coordinator decision tool and hides workspace writes in coordinator mode', async () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    process.env.BROOK_COORDINATOR = '1';
+    process.env.BROOK_TOOL_API_BASE = 'http://127.0.0.1:9';
+    process.env.BROOK_ATTEMPT_ID = 'att_coord';
+    process.env.BROOK_ATTEMPT_TOKEN = 'tok_coord';
+    process.env.BROOK_PROTOCOL_VERSION = '1';
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: true, result: { recorded: true } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { ctx, tools } = createContext();
+    apply(ctx as never);
+    expect(tools.has('workflow_coordinator_decide')).toBe(true);
+    expect(tools.has('workflow_write_artifact')).toBe(false);
+    const result = await tools.get('workflow_coordinator_decide')!.execute(
+      { action: 'retry', target_node_id: 'draft', reason: 'Retry the failed draft.' },
+      { signal: new AbortController().signal },
+    );
+    expect(result).toEqual({ text: JSON.stringify({ recorded: true }) });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      { method: string; headers: Record<string, string>; body: string },
+    ];
+    expect(url).toBe('http://127.0.0.1:9/internal/attempts/att_coord/tool');
+    expect(init.headers.Authorization).toBe('Bearer tok_coord');
+    expect(JSON.parse(init.body)).toEqual({
+      tool: 'coordinatorDecide',
+      args: { action: 'retry', target_node_id: 'draft', reason: 'Retry the failed draft.' },
+    });
+  });
 });

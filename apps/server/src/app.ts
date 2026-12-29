@@ -17,11 +17,10 @@ import {
   createConversationBodySchema,
   createFileBodySchema,
   createProjectSchema,
+  coordinatorDecisionSchema,
   sendConversationMessageBodySchema,
   rejectBodySchema,
-  reopenBodySchema,
-  requestChangesBodySchema,
-  reworkBodySchema,
+  retryBodySchema,
   updateCommentBodySchema,
   updateAppDataLocationSchema,
   writeFileBodySchema,
@@ -84,8 +83,8 @@ function projectResponse(snapshot: ProjectSnapshot) {
     project: snapshot.project,
     workflow: snapshot.workflow,
     nodes: snapshot.nodes,
+    loops: snapshot.loops,
     comments: snapshot.comments,
-    changeRequests: snapshot.changeRequests,
     questions: snapshot.questions,
     inbox: snapshot.inbox,
     status: snapshot.status,
@@ -473,6 +472,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return projectResponse(await service.startProject(id, revision));
   });
 
+  app.post('/api/projects/:id/loops/:segment/stop', async (req) => {
+    const { id, segment } = req.params as { id: string; segment: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.stopLoop(id, segment, revision));
+  });
+
   app.get('/api/projects/:id/events', async (req) => {
     const { id } = req.params as { id: string };
     const query = req.query as { after?: string; limit?: string };
@@ -505,13 +511,6 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return projectResponse(await service.approveNode(id, nodeId, revision, body.comment));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/request-changes', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
-    const revision = parseIfMatch(req);
-    const body = requestChangesBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.requestChanges(id, nodeId, revision, body.comment));
-  });
-
   app.post('/api/projects/:id/nodes/:nodeId/reject', async (req) => {
     const { id, nodeId } = req.params as { id: string; nodeId: string };
     const revision = parseIfMatch(req);
@@ -522,8 +521,15 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.post('/api/projects/:id/nodes/:nodeId/retry', async (req) => {
     const { id, nodeId } = req.params as { id: string; nodeId: string };
     const revision = parseIfMatch(req);
+    const body = retryBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.retryNode(id, nodeId, revision, body.note));
+  });
+
+  app.post('/api/projects/:id/nodes/:nodeId/coordinator', async (req) => {
+    const { id, nodeId } = req.params as { id: string; nodeId: string };
+    const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.retryNode(id, nodeId, revision));
+    return projectResponse(await service.triggerCoordinator(id, nodeId, revision));
   });
 
   app.post('/api/projects/:id/nodes/:nodeId/stop-agent', async (req) => {
@@ -555,39 +561,6 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       );
     },
   );
-
-  app.get('/api/projects/:id/nodes/:nodeId/reopen-impact', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
-    return service.reopenImpact(id, nodeId);
-  });
-
-  app.post('/api/projects/:id/nodes/:nodeId/reopen', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
-    const revision = parseIfMatch(req);
-    const body = reopenBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.reopenNode(id, nodeId, revision, body.impactToken));
-  });
-
-  app.get('/api/projects/:id/nodes/:nodeId/rework-impact', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
-    return service.reworkImpact(id, nodeId);
-  });
-
-  app.post('/api/projects/:id/nodes/:nodeId/rework', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
-    const revision = parseIfMatch(req);
-    const body = reworkBodySchema.parse(req.body ?? {});
-    return projectResponse(
-      await service.reworkNode(
-        id,
-        nodeId,
-        revision,
-        body.targetNodeId,
-        body.impactToken,
-        body.comment,
-      ),
-    );
-  });
 
   app.post('/api/projects/:id/nodes/:nodeId/comments', async (req) => {
     const { id, nodeId } = req.params as { id: string; nodeId: string };
@@ -781,18 +754,33 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const tool = body.tool;
     const args = body.args ?? {};
     const isQuestionTool = tool === 'askUser' || tool === 'workflow_ask_user';
+    const isCoordinatorTool =
+      tool === 'coordinatorDecide' || tool === 'workflow_coordinator_decide';
     const snapshot = service.getProjectSnapshot(record.projectId);
     const node = snapshot.nodes[record.nodeId];
+    const coordinatorReadTool = new Set([
+      'listInputs',
+      'workflow_list_inputs',
+      'readInput',
+      'workflow_read_input',
+      'readArtifact',
+      'workflow_read_artifact',
+    ]);
     const credentialOk =
       record.active &&
       safeEqual(record.token, token) &&
       !!node &&
-      node.ai.active_attempt_id === attemptId &&
       node.round === record.round &&
-      node.status === 'running' &&
-      (isQuestionTool
-        ? node.phase === 'ai_drafting' || node.phase === 'awaiting_answer'
-        : node.phase === 'ai_drafting');
+      (record.role === 'coordinator'
+        ? node.status === 'failed' &&
+          node.coordinator.active_attempt_id === attemptId &&
+          (isCoordinatorTool || coordinatorReadTool.has(String(tool)))
+        : !isCoordinatorTool &&
+          node.ai.active_attempt_id === attemptId &&
+          node.status === 'running' &&
+          (isQuestionTool
+            ? node.phase === 'ai_drafting' || node.phase === 'awaiting_answer'
+            : node.phase === 'ai_drafting'));
     if (!credentialOk) {
       return reply.code(403).send({
         ok: false,
@@ -802,6 +790,19 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     try {
       let result: unknown;
       switch (tool) {
+        case 'coordinatorDecide':
+        case 'workflow_coordinator_decide': {
+          const decision = coordinatorDecisionSchema.parse(args);
+          if (!record.tools.coordinatorDecide) {
+            throw new WorkerToolError(
+              'forbidden',
+              'coordinator decision tool is not available for this attempt',
+            );
+          }
+          await record.tools.coordinatorDecide(decision);
+          result = { recorded: true };
+          break;
+        }
         case 'askUser':
         case 'workflow_ask_user':
           result = await service.askQuestion(attemptId, String(args.question ?? ''));

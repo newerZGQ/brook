@@ -243,7 +243,6 @@ export class ScriptRuntime implements AgentRuntime {
           attempt: request.attempt,
           passMethod: request.task.passMethod,
           inputs: request.task.inputs,
-          openChangeRequests: request.task.openChangeRequests,
           openComments: request.task.openComments,
         },
         null,

@@ -8,6 +8,10 @@
 | 基线 | `README.md`、`docs/PRINCIPLES.md`、`docs/PRODUCT-VISION.md`、现有 DSH / Codex 适配器 |
 | 适用范围 | 应用级 Agent 对话；修改 Skill / Node / Workflow / Blueprint 库；操作 Project |
 
+> v0.9 更新：项目恢复动作已统一为 `retry`，并新增工作流协调者。旧的
+> `request-changes`、`reopen`、`rework`、`brook_impact` 已删除。当前工具与动作以
+> [`PRD-Coordinator-Retry-v0.9.md`](PRD-Coordinator-Retry-v0.9.md) 和 `README.md` 为准。
+
 ## 0. 摘要
 
 Brook 的产品初衷是辅助企业沉淀已有经验，再让工作流和多 Agent 直接完成工作。

@@ -5,6 +5,7 @@ import {
   DeepSeekHarness,
   type DeepSeekHarnessOptions,
   type HarnessNotification,
+  type NotificationSubscription,
   type SdkPromptContentBlock,
 } from '@deepseek-ai/dsh-sdk-client';
 import { HealthCache } from '@brook/agent-adapter-kit';
@@ -15,6 +16,7 @@ import {
   type AttemptHost,
   type AttemptRequest,
   type AttemptResult,
+  type AttemptUsage,
   type ConversationToolServer,
   type ConversationTurnHost,
   type ConversationTurnRequest,
@@ -274,12 +276,33 @@ export class DshAgentRuntime implements AgentRuntime {
     const sessionsRoot = path.join(host.runtimeDir, 'sessions');
     await fs.mkdir(sessionsRoot, { recursive: true });
     const patchPath = path.join(request.materials.attemptDir, 'dsh-launch.patch.yml');
+    const coordinatorPatch =
+      request.task.role === 'coordinator'
+        ? [
+            '- id: tool-fs',
+            '  config:',
+            '    read: true',
+            '    readImage: true',
+            '    write: false',
+            '    edit: false',
+            '- id: sandbox-policy',
+            '  config:',
+            '    mode: read-only',
+            '    workspaceRoot: !!js process.cwd()',
+            '- id: system-prompt',
+            '  config:',
+            '    includeHarnessIdentity: false',
+            '    includeRuntimeContext: false',
+            '    personaPrefix: "You are the workflow coordinator for Brook. Diagnose a failed workflow node using read-only workspace access, then submit exactly one decision with workflow_coordinator_decide. Do not create, modify, or delete workspace files, workflow definitions, prompts, or parameters."',
+          ]
+        : [];
     const launchPatch = [
       '# Generated per attempt by the Brook DSH SDK adapter.',
       '- id: sessions',
       '  config:',
       `    root: ${JSON.stringify(sessionsRoot)}`,
       '    compression: none',
+      ...coordinatorPatch,
       '',
     ].join('\n');
     await fs.writeFile(patchPath, launchPatch, 'utf8');
@@ -301,6 +324,7 @@ export class DshAgentRuntime implements AgentRuntime {
       BROOK_ATTEMPT_TOKEN: host.toolBridge.token,
       BROOK_PROTOCOL_VERSION: String(host.toolBridge.protocolVersion),
       BROOK_ASK_USER_LEVEL: request.task.askUserLevel,
+      ...(request.task.role === 'coordinator' ? { BROOK_COORDINATOR: '1' } : {}),
     });
 
     const disposeGraceMs =
@@ -339,6 +363,41 @@ export class DshAgentRuntime implements AgentRuntime {
     const harness = new DeepSeekHarness(sdkOptions);
     const sessionId = request.attemptId;
     let aborted = false;
+    let usageSubscription: NotificationSubscription | null = null;
+    const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0, seen: false };
+    const collectUsage = (): AttemptUsage | undefined => {
+      if (usageSubscription) {
+        let notification: HarnessNotification | undefined;
+        while ((notification = usageSubscription.tryNext())) {
+          const event = notification.params.event as Record<string, unknown> | undefined;
+          if (!event || event.type !== 'assistant/message') continue;
+          const usage = event.usage as Record<string, unknown> | undefined;
+          if (!usage) continue;
+          const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
+          const output = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
+          const cacheRead = typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0;
+          const cacheWrite =
+            typeof usage.cacheWriteTokens === 'number' ? usage.cacheWriteTokens : 0;
+          const total =
+            typeof usage.totalTokens === 'number'
+              ? usage.totalTokens
+              : input + output + cacheRead + cacheWrite;
+          totals.inputTokens += input;
+          totals.outputTokens += output;
+          totals.totalTokens += total;
+          totals.seen = true;
+        }
+        usageSubscription.close();
+        usageSubscription = null;
+      }
+      return totals.seen
+        ? {
+            inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens,
+            totalTokens: totals.totalTokens,
+          }
+        : undefined;
+    };
     const onAbort = () => {
       aborted = true;
       void harness.close().catch(() => undefined);
@@ -347,6 +406,11 @@ export class DshAgentRuntime implements AgentRuntime {
     try {
       await harness.start();
       if (host.signal.aborted || aborted) throw new Error('aborted');
+      usageSubscription = harness.client.subscribe(
+        (notification) =>
+          notification.method === 'session.event' &&
+          (notification.params as Record<string, unknown>).sessionId === sessionId,
+      );
       await harness.client.prompt(
         sessionId,
         [{ type: 'text', text: renderTaskPrompt(request) }],
@@ -354,16 +418,24 @@ export class DshAgentRuntime implements AgentRuntime {
       );
       await harness.client.request('session/wait', { sessionId });
       if (host.signal.aborted || aborted) throw new Error('aborted');
+      const usage = collectUsage();
       await harness.close();
       return {
         status: 'succeeded',
         summary: `DSH SDK worker completed node ${request.nodeId} round ${request.round}`,
         sessionRef: sessionId,
+        ...(usage ? { usage } : {}),
       };
     } catch (error) {
+      const usage = collectUsage();
       await harness.close().catch(() => undefined);
       if (host.signal.aborted || aborted || (error as Error).message === 'aborted') {
-        return { status: 'aborted', message: 'attempt aborted', sessionRef: sessionId };
+        return {
+          status: 'aborted',
+          message: 'attempt aborted',
+          sessionRef: sessionId,
+          ...(usage ? { usage } : {}),
+        };
       }
       const message = (error as Error).message || String(error);
       return {
@@ -371,8 +443,10 @@ export class DshAgentRuntime implements AgentRuntime {
         code: 'agent_error',
         message,
         sessionRef: sessionId,
+        ...(usage ? { usage } : {}),
       };
     } finally {
+      usageSubscription?.close();
       host.signal.removeEventListener('abort', onAbort);
     }
   }

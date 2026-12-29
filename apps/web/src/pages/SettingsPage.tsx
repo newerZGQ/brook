@@ -724,7 +724,7 @@ export function SettingsPage() {
           <ul className="scope-list">
             <li>Single owner, local trusted machine; there is no login or multi-user access control.</li>
             <li>No artifact versions, diffs, or rollback; overwritten content is gone.</li>
-            <li>No Run layer; rework and retries are expressed by node rounds.</li>
+            <li>No Run layer; rounds count executions and each workflow coordinator can retry one node.</li>
             <li>No realtime collaboration, mentions, or external notifications.</li>
             <li>No user/team/permission management UI or API.</li>
             <li>

@@ -370,8 +370,9 @@ export class WorkerManager {
     }
     // A worker name identifies one live execution target. A new process using
     // the same name takes over immediately; the previous registration is
-    // fenced and its outstanding jobs are failed so the scheduler can retry
-    // against the new process (same persistent workspace by contract).
+    // fenced and its outstanding jobs are failed. A later owner or coordinator
+    // retry still targets the same worker name (same persistent workspace by
+    // contract).
     for (const previous of this.statesForName(name)) {
       if (previous.local || previous.id === instanceId) continue;
       const previousKey = this.workerKey(previous.name, previous.id);

@@ -90,9 +90,19 @@ function layoutWorkflow(project: ProjectResponse): Record<string, { x: number; y
 function eventLabel(
   event: { type: string; nodeId?: string; data?: Record<string, unknown> },
   nodeTitles: Map<string, string>,
+  segmentNames: Map<string, string>,
 ): string {
   const nodeName = event.nodeId ? nodeTitles.get(event.nodeId) ?? event.nodeId : undefined;
   const node = nodeName ? ` · ${nodeName}` : '';
+  const segment =
+    typeof event.data?.segment === 'string'
+      ? segmentNames.get(event.data.segment) ?? event.data.segment
+      : undefined;
+  const iteration =
+    typeof event.data?.iteration === 'number'
+      ? ` · ${event.data.iteration}/${String(event.data.count ?? '?')}`
+      : '';
+  const loop = segment ? ` · ${segment}${iteration}` : '';
   switch (event.type) {
     case 'project.created':
       return 'Project created';
@@ -118,32 +128,48 @@ function eventLabel(
       return `Node passed${node}`;
     case 'node.failed':
       return `Node failed${node}`;
-    case 'node.invalidated':
-      return `Node invalidated${node}`;
-    case 'node.reopened':
-      return `Node reopened${node}`;
-    case 'node.reworked':
-      return `Node reworked${node}`;
     case 'node.retried':
       return `Node retried${node}`;
-    case 'node.gated':
-      return `Node gated${node}`;
+    case 'coordinator.started':
+      return `Coordinator started${node}`;
+    case 'coordinator.decided':
+      return `Coordinator decided${node}`;
+    case 'coordinator.failed':
+      return `Coordinator failed${node}`;
+    case 'loop.iteration.started':
+      return `Loop iteration started${loop}`;
+    case 'loop.iteration.completed':
+      return `Loop iteration completed${loop}`;
+    case 'loop.passed':
+      return `Loop passed${loop}`;
+    case 'loop.stopped':
+      return `Loop stopped${loop}`;
     case 'review.approved':
       return `Approved${node}`;
-    case 'review.changes_requested':
-      return `Changes requested${node}`;
     case 'review.rejected':
       return `Rejected${node}`;
-    case 'change_request.created':
-      return `Rework requested${node}`;
-    case 'change_request.resolved':
-      return `Rework resolved${node}`;
     case 'comment.added':
       return `Comment added${node}`;
     case 'comment.resolved':
       return `Comment resolved${node}`;
     default:
       return `${event.type}${node}`;
+  }
+}
+
+function loopStatusLabel(status: string, failureReason: string | null): string {
+  if (status === 'failed' && failureReason === 'loop_stopped') return 'Stopped by owner';
+  switch (status) {
+    case 'not_run':
+      return 'Not started';
+    case 'running':
+      return 'Running';
+    case 'passed':
+      return 'Passed';
+    case 'failed':
+      return 'Failed';
+    default:
+      return status;
   }
 }
 
@@ -162,6 +188,28 @@ export function ProjectPage() {
         ifMatch: project.data.project.revision,
         body: {},
       });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['events', projectId] });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+    },
+  });
+
+  const stopLoop = useMutation({
+    mutationFn: (segment: string) => {
+      if (!project.data) throw new Error('project not loaded');
+      return api<ProjectResponse>(
+        `/api/projects/${projectId}/loops/${encodeURIComponent(segment)}/stop`,
+        {
+          method: 'POST',
+          ifMatch: project.data.project.revision,
+          body: {},
+        },
+      );
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -203,49 +251,18 @@ export function ProjectPage() {
       markerEnd: { type: MarkerType.ArrowClosed },
       style: { stroke: '#64748b', strokeWidth: 1.5 },
     }));
-    const openReworkPairs = new Map<string, { source: string; target: string }>();
-    for (const cr of project.data.changeRequests ?? []) {
-      if (cr.status !== 'open') continue;
-      openReworkPairs.set(`${cr.sourceNode}->${cr.targetNode}`, {
-        source: cr.sourceNode,
-        target: cr.targetNode,
-      });
-    }
-    for (const [reviewId, targetId] of Object.entries(project.data.workflow.rework)) {
-      if (openReworkPairs.has(`${reviewId}->${targetId}`)) continue;
-      edges.push({
-        id: `rework:${reviewId}->${targetId}`,
-        source: reviewId,
-        target: targetId,
-        label: 'rework',
-        type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
-        style: { stroke: '#d97706', strokeWidth: 1.5, strokeDasharray: '6 4' },
-        labelStyle: { fill: '#b45309', fontSize: 11 },
-        labelBgStyle: { fill: '#fff7ed' },
-      });
-    }
-    for (const pair of openReworkPairs.values()) {
-      edges.push({
-        id: `rework:${pair.source}->${pair.target}`,
-        source: pair.source,
-        target: pair.target,
-        label: 'rework open',
-        type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
-        style: { stroke: '#d97706', strokeWidth: 2, strokeDasharray: '6 4' },
-        labelStyle: { fill: '#b45309', fontSize: 11 },
-        labelBgStyle: { fill: '#fff7ed' },
-      });
-    }
     return { nodes, edges };
   }, [project.data]);
 
   if (project.isLoading) return <Loading label="Loading project…" />;
   if (project.error) return <ErrorBanner message={errorMessage(project.error)} />;
   if (!project.data) return null;
-  const { project: meta, nodes, workflow, status, corrupt } = project.data;
+  const { project: meta, nodes, workflow, loops, status, corrupt } = project.data;
   const nodeTitles = new Map(workflow.nodes.map((node) => [node.id, node.title]));
+  const segmentNames = new Map(
+    meta.source.segments.map((segment) => [segment.key, segment.workflow.name]),
+  );
+  const loopingSegments = loops.filter((loop) => loop.count > 1);
   const canStart =
     !meta.started_at && !corrupt && Object.values(nodes).every((n) => n.status === 'not_run');
 
@@ -294,6 +311,7 @@ export function ProjectPage() {
         </div>
       )}
       <ErrorBanner message={start.error ? errorMessage(start.error) : null} />
+      <ErrorBanner message={stopLoop.error ? errorMessage(stopLoop.error) : null} />
       {corrupt && (
         <div className="banner error">
           This project&apos;s workflow file was changed after creation, so it is locked. Restore it or create a
@@ -323,12 +341,63 @@ export function ProjectPage() {
         </div>
       </div>
 
+      {loopingSegments.length > 0 && (
+        <div className="card">
+          <div className="card-head">
+            <h2>Workflow loops</h2>
+            <span className="muted small">
+              All nodes rerun each iteration. Handoffs release after the final iteration passes.
+            </span>
+          </div>
+          <div className="loop-list">
+            {loopingSegments.map((loop) => {
+              const name = segmentNames.get(loop.segment) ?? loop.segment;
+              const label =
+                meta.source.segments.length > 1 ? `${name} (${loop.segment})` : name;
+              const budget: string[] = [];
+              if (loop.budget?.max_calls !== undefined) {
+                budget.push(`${loop.coordinator_calls} / ${loop.budget.max_calls} calls`);
+              }
+              if (loop.budget?.max_tokens !== undefined) {
+                budget.push(`${loop.coordinator_tokens} / ${loop.budget.max_tokens} tokens`);
+              }
+              return (
+                <div className="loop-row" key={loop.segment}>
+                  <div className="node-list-main">
+                    <div className="node-list-title">{label}</div>
+                    <div className="muted small">
+                      {loop.status === 'not_run'
+                        ? 'Not started'
+                        : `Iteration ${loop.iteration} of ${loop.count}`}{' '}
+                      · {loopStatusLabel(loop.status, loop.failure_reason)}
+                    </div>
+                    {budget.length > 0 && (
+                      <div className="muted small">Coordinator {budget.join(' · ')}</div>
+                    )}
+                  </div>
+                  {loop.status === 'running' && (
+                    <button
+                      type="button"
+                      className="button danger small"
+                      disabled={stopLoop.isPending}
+                      onClick={() => stopLoop.mutate(loop.segment)}
+                    >
+                      {stopLoop.isPending ? 'Stopping…' : 'Stop loop'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="project-grid">
         <div>
           <div className="card graph-card">
             <div className="card-head">
               <h2>Workflow</h2>
-              <span className="muted small">Solid: normal transitions · Dashed: rework</span>
+              <span className="muted small">Solid: workflow transitions</span>
             </div>
             <div className="flow-canvas">
               <ReactFlow
@@ -415,6 +484,7 @@ export function ProjectPage() {
                     {eventLabel(
                       event as { type: string; nodeId?: string; data?: Record<string, unknown> },
                       nodeTitles,
+                      segmentNames,
                     )}
                   </div>
                   <div className="muted small">{relativeTime(event.at)}</div>

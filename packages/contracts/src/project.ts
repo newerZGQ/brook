@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { failureReasonSchema, nodeStatusSchema } from './node.js';
 import { blueprintRefSchema } from './blueprint.js';
 import { workflowRefSchema } from './workflow.js';
 
@@ -50,6 +49,31 @@ export type ProjectMeta = z.infer<typeof projectSchema>;
 export const projectStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 
+export const loopStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
+export type LoopStatus = z.infer<typeof loopStatusSchema>;
+
+/**
+ * Runtime state of one workflow segment's loop. The configured count and
+ * budget live on the frozen ProjectWorkflow; this is the mutable execution
+ * state persisted in `progress/loops.yaml`.
+ */
+export const loopSegmentStateSchema = z.object({
+  segment: z.string().min(1),
+  iteration: z.number().int().nonnegative().default(0),
+  status: loopStatusSchema,
+  failure_reason: z.string().nullable().default(null),
+  coordinator_calls: z.number().int().nonnegative().default(0),
+  coordinator_tokens: z.number().int().nonnegative().default(0),
+  updated_at: z.string(),
+});
+export type LoopSegmentState = z.infer<typeof loopSegmentStateSchema>;
+
+export const loopStateFileSchema = z.object({
+  schema: z.literal('loop-state/v1'),
+  segments: z.array(loopSegmentStateSchema),
+});
+export type LoopStateFile = z.infer<typeof loopStateFileSchema>;
+
 export const commentSchema = z.object({
   id: z.string(),
   nodeId: z.string(),
@@ -60,52 +84,6 @@ export const commentSchema = z.object({
   resolvedAt: z.string().nullable().default(null),
 });
 export type Comment = z.infer<typeof commentSchema>;
-
-export const reworkNodePlanSchema = z.object({
-  nodeId: z.string().min(1),
-  nodeTitle: z.string().min(1),
-  currentStatus: nodeStatusSchema,
-  currentRound: z.number().int().nonnegative(),
-  nextRound: z.number().int().positive(),
-  willExceedMaxRounds: z.boolean(),
-  isOrigin: z.boolean(),
-  isTarget: z.boolean(),
-});
-export type ReworkNodePlan = z.infer<typeof reworkNodePlanSchema>;
-
-export const reworkCandidateSchema = z.object({
-  targetNodeId: z.string().min(1),
-  targetNodeTitle: z.string().min(1),
-  targetStatus: nodeStatusSchema,
-  targetRound: z.number().int().nonnegative(),
-  affected: z.array(reworkNodePlanSchema),
-  impactToken: z.string(),
-});
-export type ReworkCandidate = z.infer<typeof reworkCandidateSchema>;
-
-export const reworkImpactSchema = z.object({
-  originNodeId: z.string().min(1),
-  originNodeTitle: z.string().min(1),
-  originStatus: nodeStatusSchema,
-  originRound: z.number().int().nonnegative(),
-  defaultTargetNodeId: z.string().nullable(),
-  candidates: z.array(reworkCandidateSchema),
-});
-export type ReworkImpact = z.infer<typeof reworkImpactSchema>;
-
-export const changeRequestSchema = z.object({
-  id: z.string(),
-  sourceNode: z.string(),
-  targetNode: z.string(),
-  sourceRound: z.number().int().nonnegative(),
-  comment: z.string(),
-  createdAt: z.string(),
-  trigger: z.enum(['review_changes', 'manual', 'content_failure']).default('review_changes'),
-  sourceFailureReason: failureReasonSchema.nullable().default(null),
-  status: z.enum(['open', 'resolved', 'superseded']),
-  resolvedAt: z.string().nullable().default(null),
-});
-export type ChangeRequest = z.infer<typeof changeRequestSchema>;
 
 export const inboxItemKindSchema = z.enum([
   'review_due',
@@ -136,19 +114,3 @@ export const inboxFileSchema = z.object({
   items: z.array(inboxItemSchema),
 });
 export type InboxFile = z.infer<typeof inboxFileSchema>;
-
-export const reopenedNodePlanSchema = z.object({
-  nodeId: z.string(),
-  nodeTitle: z.string(),
-  currentRound: z.number().int().nonnegative(),
-  nextRound: z.number().int().positive(),
-  willExceedMaxRounds: z.boolean(),
-});
-export type ReopenedNodePlan = z.infer<typeof reopenedNodePlanSchema>;
-
-export const reopenImpactSchema = z.object({
-  nodeId: z.string(),
-  impactToken: z.string(),
-  affected: z.array(reopenedNodePlanSchema),
-});
-export type ReopenImpact = z.infer<typeof reopenImpactSchema>;

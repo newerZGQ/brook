@@ -11,6 +11,7 @@ import { sleep } from './fs.js';
 import type { WorkerManager, WorkerReservation } from './worker-manager.js';
 
 export interface AttemptJob {
+  role: 'node' | 'coordinator';
   attemptId: string;
   projectId: string;
   nodeId: string;
@@ -24,6 +25,7 @@ export interface AttemptJob {
 
 export interface AttemptEnqueuer {
   enqueue(projectId: string, nodeId: string, round: number): void;
+  enqueueCoordinator(projectId: string, nodeId: string): void;
   pauseTimeout?(attemptId: string): void;
   resumeTimeout?(attemptId: string): void;
   abortAttempt?(attemptId: string): void;
@@ -41,6 +43,7 @@ export interface SchedulerOptions {
 
 interface QueueItem {
   key: string;
+  role: 'node' | 'coordinator';
   projectId: string;
   nodeId: string;
   round: number;
@@ -83,7 +86,16 @@ export class AttemptScheduler implements AttemptEnqueuer {
     const key = `${projectId}:${nodeId}:${round}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
-    this.queue.push({ key, projectId, nodeId, round });
+    this.queue.push({ key, role: 'node', projectId, nodeId, round });
+    this.pump();
+  }
+
+  enqueueCoordinator(projectId: string, nodeId: string): void {
+    if (this.stopping) return;
+    const key = `${projectId}:coordinator:${nodeId}`;
+    if (this.queued.has(key)) return;
+    this.queued.add(key);
+    this.queue.push({ key, role: 'coordinator', projectId, nodeId, round: 0 });
     this.pump();
   }
 
@@ -133,7 +145,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
   private async startJob(item: QueueItem): Promise<void> {
     const actor = this.options.getActor(item.projectId);
     if (!actor) return;
-    const target = actor.workerTarget(item.nodeId);
+    const target = item.role === 'coordinator' ? 'local' : actor.workerTarget(item.nodeId);
     let reservation: WorkerReservation | undefined;
     if (target !== 'local' && this.options.workers) {
       reservation = this.options.workers.reserve(target) ?? undefined;
@@ -143,8 +155,15 @@ export class AttemptScheduler implements AttemptEnqueuer {
       }
     }
     try {
-      const job = await actor.prepareAttempt(item.nodeId, item.round);
+      const job =
+        item.role === 'coordinator'
+          ? await actor.prepareCoordinatorAttempt(item.nodeId)
+          : await actor.prepareAttempt(item.nodeId, item.round);
       if (!job) return;
+      const finishAttempt = (attemptId: string, result: AttemptResult) =>
+        job.role === 'coordinator'
+          ? actor.finishCoordinatorAttempt(attemptId, result)
+          : actor.finishAttempt(attemptId, result);
 
       if (job.worker !== 'local') {
         await this.startRemoteJob(job, actor, reservation);
@@ -153,7 +172,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
     const runtime = this.options.runtimes.get(job.request.profile.runtimeId);
     if (!runtime) {
-      await actor.finishAttempt(job.attemptId, {
+      await finishAttempt(job.attemptId, {
         status: 'failed',
         code: 'agent_unavailable',
         message: `agent runtime not registered: ${job.request.profile.runtimeId}`,
@@ -165,7 +184,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
       job.request.task.askUserLevel !== 'off' &&
       runtime.describe().capabilities.userQuestions !== true
     ) {
-      await actor.finishAttempt(job.attemptId, {
+      await finishAttempt(job.attemptId, {
         status: 'failed',
         code: 'agent_questions_unsupported',
         message: `agent runtime ${runtime.id} does not support owner questions required by ask_user_level ${job.request.task.askUserLevel}`,
@@ -176,7 +195,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
     if (this.unhealthyRuntimes.has(runtime.id)) {
       const health = await runtime.health(job.request.profile).catch(() => ({ ok: false }));
       if (!health.ok) {
-        await actor.finishAttempt(job.attemptId, {
+        await finishAttempt(job.attemptId, {
           status: 'failed',
           code: 'agent_unavailable',
           message: `agent runtime is unhealthy: ${runtime.id}`,
@@ -292,7 +311,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
         : { status: 'failed', code: 'service_stopping', message: 'service stopping' };
     }
 
-      await actor.finishAttempt(job.attemptId, result);
+      await finishAttempt(job.attemptId, result);
     } finally {
       reservation?.release();
     }

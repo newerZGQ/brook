@@ -84,7 +84,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_get',
     description:
-      'Read one full resource. Skill and Node values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved workflows and nodes); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, node state map (with each node revision), questions and change requests.',
+      'Read one full resource. Skill and Node values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved workflows and nodes); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, node state map (with each node revision) and questions.',
     inputSchema: schema(
       {
         kind: RESOURCE_KIND_SCHEMA,
@@ -176,7 +176,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_project_action',
     description:
-      'Run one project owner action. For start, revision is project.revision from the project snapshot. For every node action, revision is that node’s revision from the nodes map. Start with action=start; node actions: submit, approve, request-changes (comment), reject, retry, stop-agent, cancel-waiting, answer-question (questionId + answer), reopen (impactToken from brook_impact), rework (nodeId is the origin, targetNodeId + impactToken). Returns the updated project revision and node state map.',
+      'Run one project owner action. For start and stop-loop, revision is project.revision from the project snapshot. For every node action, revision is that node’s revision from the nodes map. Node actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). The stop-loop action requires segment and immediately stops that workflow loop. Retry restarts the named node and all affected downstream nodes. Returns the updated project revision, loop state map and node state map.',
     inputSchema: schema(
       {
         projectId: STRING,
@@ -186,38 +186,24 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
             'start',
             'submit',
             'approve',
-            'request-changes',
             'reject',
             'retry',
+            'trigger-coordinator',
             'stop-agent',
             'cancel-waiting',
             'answer-question',
-            'reopen',
-            'rework',
+            'stop-loop',
           ],
         },
         revision: REVISION,
         nodeId: OPTIONAL_STRING,
         comment: OPTIONAL_STRING,
-        targetNodeId: OPTIONAL_STRING,
-        impactToken: OPTIONAL_STRING,
+        note: OPTIONAL_STRING,
         questionId: OPTIONAL_STRING,
         answer: OPTIONAL_STRING,
+        segment: OPTIONAL_STRING,
       },
       ['projectId', 'action', 'revision'],
-    ),
-  },
-  {
-    name: 'brook_impact',
-    description:
-      'Preview the affected nodes for reopen or rework and obtain an impactToken. This does not change state. Pass the token plus the unchanged node revision to brook_project_action.',
-    inputSchema: schema(
-      {
-        projectId: STRING,
-        nodeId: STRING,
-        kind: { type: 'string', enum: ['reopen', 'rework'] },
-      },
-      ['projectId', 'nodeId', 'kind'],
     ),
   },
   {
@@ -335,8 +321,8 @@ function projectView(snapshot: ProjectSnapshot) {
     corrupt: snapshot.corrupt,
     workflow: snapshot.workflow,
     nodes: snapshot.nodes,
+    loops: snapshot.loops,
     questions: snapshot.questions,
-    changeRequests: snapshot.changeRequests,
   };
 }
 
@@ -346,6 +332,7 @@ function projectActionView(snapshot: ProjectSnapshot) {
     project_revision: snapshot.project.revision,
     status: snapshot.status,
     nodes: snapshot.nodes,
+    loops: snapshot.loops,
   };
 }
 
@@ -586,14 +573,6 @@ export class ConversationToolbox {
       }
       case 'brook_project_action':
         return this.projectAction(args);
-      case 'brook_impact': {
-        const projectId = requiredString(args, 'projectId');
-        const nodeId = requiredString(args, 'nodeId');
-        const kind = requireKind(args, 'kind', ['reopen', 'rework']);
-        return kind === 'reopen'
-          ? this.service.reopenImpact(projectId, nodeId)
-          : this.service.reworkImpact(projectId, nodeId);
-      }
       case 'brook_comment':
         return this.comment(args);
       case 'brook_file_list': {
@@ -627,6 +606,8 @@ export class ConversationToolbox {
     const revision = requiredInteger(args, 'revision');
     const nodeId = optionalString(args, 'nodeId');
     const comment = optionalString(args, 'comment');
+    const note = optionalString(args, 'note');
+    const segment = optionalString(args, 'segment');
 
     const requireNode = (): string => {
       if (!nodeId) throw new AppError('bad_request', `${action} requires nodeId`);
@@ -644,18 +625,14 @@ export class ConversationToolbox {
       case 'approve':
         snapshot = await this.service.approveNode(projectId, requireNode(), revision, comment);
         break;
-      case 'request-changes': {
-        if (!comment?.trim()) {
-          throw new AppError('bad_request', 'request-changes requires a non-empty comment');
-        }
-        snapshot = await this.service.requestChanges(projectId, requireNode(), revision, comment);
-        break;
-      }
       case 'reject':
         snapshot = await this.service.rejectNode(projectId, requireNode(), revision, comment);
         break;
       case 'retry':
-        snapshot = await this.service.retryNode(projectId, requireNode(), revision);
+        snapshot = await this.service.retryNode(projectId, requireNode(), revision, note);
+        break;
+      case 'trigger-coordinator':
+        snapshot = await this.service.triggerCoordinator(projectId, requireNode(), revision);
         break;
       case 'stop-agent':
         snapshot = await this.service.stopAgent(projectId, requireNode(), revision);
@@ -675,29 +652,10 @@ export class ConversationToolbox {
         );
         break;
       }
-      case 'reopen': {
-        const impactToken = requiredString(args, 'impactToken');
-        snapshot = await this.service.reopenNode(
-          projectId,
-          requireNode(),
-          revision,
-          impactToken,
-        );
+      case 'stop-loop':
+        if (!segment) throw new AppError('bad_request', 'stop-loop requires segment');
+        snapshot = await this.service.stopLoop(projectId, segment, revision);
         break;
-      }
-      case 'rework': {
-        const targetNodeId = requiredString(args, 'targetNodeId');
-        const impactToken = requiredString(args, 'impactToken');
-        snapshot = await this.service.reworkNode(
-          projectId,
-          requireNode(),
-          revision,
-          targetNodeId,
-          impactToken,
-          comment,
-        );
-        break;
-      }
       default:
         throw new AppError('bad_request', `unknown project action: ${action}`);
     }

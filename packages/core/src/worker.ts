@@ -23,12 +23,6 @@ export function hasAutomatedWorker(
   return Boolean(def.ai || def.script || def.push || def.pull);
 }
 
-export function workerRetries(
-  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
-): number {
-  return automatedWorker(def)?.spec.retries ?? 0;
-}
-
 export function workerTimeoutSeconds(
   def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
 ): number {

@@ -3,6 +3,8 @@ import type { TransferContext } from './transfer.js';
 
 export interface AttemptRecord {
   attemptId: string;
+  /** Coordinator attempts have their own auth and tool surface. */
+  role: 'node' | 'coordinator';
   projectId: string;
   nodeId: string;
   round: number;

@@ -65,6 +65,10 @@ describe('workflow library', () => {
       schema: 'workflow-definition/v2',
       name: 'Delivery Flow',
       nodes: ['owner-submit'],
+      coordinator: {
+        agent: 'fake',
+        prompt: 'Diagnose failures and decide whether to retry one node.',
+      },
     };
     const created = await library.create(base);
     expect(created.id).toBe('delivery-flow');

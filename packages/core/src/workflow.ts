@@ -1,7 +1,5 @@
 import {
-  DEFAULT_AI_RETRIES,
   DEFAULT_AI_TIMEOUT_SECONDS,
-  DEFAULT_MAX_ROUNDS,
   workflowLibraryEntrySchema,
   workflowDefinitionSchema,
   type EdgeDefinition,
@@ -12,6 +10,8 @@ import {
   type ValidationIssue,
   type ValidationResult,
   type ProjectWorkflow,
+  type ProjectCoordinator,
+  type ProjectLoop,
   type WorkflowLibraryEntry,
   type WorkflowDefinition,
 } from '@brook/contracts';
@@ -46,11 +46,15 @@ export interface WorkflowGraphInfo {
   topo: string[];
 }
 
+/** A workflow segment key for a node. A single-workflow project uses `main`. */
+export function segmentOfNode(def: Pick<WorkflowNode, 'source_segment'>): string {
+  return def.source_segment ?? 'main';
+}
+
 export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): ProjectWorkflow {
   const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
     ...node,
     inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
-    max_rounds: node.max_rounds ?? DEFAULT_MAX_ROUNDS,
     worker: node.worker ?? workflow.worker ?? 'local',
     ...(node.ai
       ? {
@@ -63,7 +67,6 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
               : {}),
             ...(node.ai.maxTokens ? { maxTokens: node.ai.maxTokens } : {}),
             prompt: node.ai.prompt,
-            retries: node.ai.retries ?? DEFAULT_AI_RETRIES,
             timeout_seconds: node.ai.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
             ...(node.ai.ask_user_level
               ? { ask_user_level: node.ai.ask_user_level }
@@ -77,7 +80,6 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           script: {
             language: 'typescript' as const,
             source: node.script.source,
-            retries: node.script.retries ?? DEFAULT_AI_RETRIES,
             timeout_seconds: node.script.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
@@ -87,7 +89,6 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           push: {
             source: node.push.source,
             target: node.push.target,
-            retries: node.push.retries ?? DEFAULT_AI_RETRIES,
             timeout_seconds: node.push.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
@@ -97,7 +98,6 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
           pull: {
             source: node.pull.source,
             target: node.pull.target,
-            retries: node.pull.retries ?? DEFAULT_AI_RETRIES,
             timeout_seconds: node.pull.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
@@ -109,7 +109,22 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
     ...(workflow.description ? { description: workflow.description } : {}),
     nodes,
     edges: workflow.edges,
-    rework: workflow.rework,
+    coordinators: workflow.coordinator
+      ? [
+          {
+            segment: 'main',
+            ...(workflow.description ? { goal: workflow.description } : {}),
+            ...workflow.coordinator,
+          } satisfies ProjectCoordinator,
+        ]
+      : [],
+    loops: [
+      {
+        segment: 'main',
+        count: workflow.loop?.count ?? 1,
+        ...(workflow.loop?.budget ? { budget: workflow.loop.budget } : {}),
+      } satisfies ProjectLoop,
+    ],
   };
 }
 
@@ -176,9 +191,10 @@ export function resolveWorkflowEntry(
     revision: entry.revision,
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.worker ? { worker: entry.worker } : {}),
+    ...(entry.loop ? { loop: entry.loop } : {}),
     nodes: resolvedNodes,
     edges: entry.edges,
-    rework: entry.rework,
+    coordinator: entry.coordinator,
   };
   return validateWorkflowDefinition(workflow, options);
 }
@@ -369,6 +385,37 @@ export function validateWorkflowDefinition(
   for (const node of workflow.nodes) {
     if (nodeMap.has(node.id)) continue;
     nodeMap.set(node.id, node);
+  }
+
+  if (workflow.coordinator) {
+    if (!workflow.coordinator.prompt.trim()) {
+      errors.push({
+        code: 'coordinator_prompt_missing',
+        message: 'coordinator prompt must not be empty',
+        path: 'coordinator.prompt',
+        severity: 'error',
+      });
+    }
+    if (!workflow.coordinator.agent.trim()) {
+      errors.push({
+        code: 'coordinator_agent_missing',
+        message: 'coordinator agent runtime must not be empty',
+        path: 'coordinator.agent',
+        severity: 'error',
+      });
+    }
+    const knownAgents = new Set([
+      ...(options.runtimeIds ?? []),
+      ...(options.profileIds ?? []),
+    ]);
+    if (knownAgents.size > 0 && !knownAgents.has(workflow.coordinator.agent)) {
+      warnings.push({
+        code: 'unknown_agent',
+        message: `coordinator references unknown agent runtime "${workflow.coordinator.agent}"`,
+        path: 'coordinator.agent',
+        severity: 'warning',
+      });
+    }
   }
   if (workflow.nodes.length === 0) {
     errors.push({ code: 'no_nodes', message: 'workflow must define at least one node', severity: 'error' });
@@ -584,36 +631,6 @@ export function validateWorkflowDefinition(
       if (!node.ai && !node.script && !node.push && !node.pull) {
         errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no automation`, nodeId: node.id, severity: 'error' });
       }
-    }
-    const reworkTarget = workflow.rework[node.id];
-    if (node.pass_method === 'review') {
-      if (!reworkTarget) {
-        errors.push({ code: 'review_without_rework', message: `review node "${node.id}" must declare a rework target`, nodeId: node.id, severity: 'error' });
-      }
-    } else if (reworkTarget) {
-      errors.push({ code: 'rework_on_non_review', message: `non-review node "${node.id}" must not declare a rework target`, nodeId: node.id, severity: 'error' });
-    }
-  }
-
-  for (const [reviewId, targetId] of Object.entries(workflow.rework)) {
-    const review = nodeMap.get(reviewId);
-    if (!review) {
-      errors.push({ code: 'rework_source_missing', message: `rework source "${reviewId}" does not exist`, nodeId: reviewId, severity: 'error' });
-      continue;
-    }
-    if (review.pass_method !== 'review') {
-      errors.push({ code: 'rework_on_non_review', message: `"${reviewId}" is not a review node but declares a rework target`, nodeId: reviewId, severity: 'error' });
-    }
-    if (!nodeMap.has(targetId)) {
-      errors.push({ code: 'rework_target_missing', message: `rework target "${targetId}" does not exist`, nodeId: reviewId, severity: 'error' });
-      continue;
-    }
-    if (targetId === reviewId) {
-      errors.push({ code: 'rework_target_self', message: `review node "${reviewId}" cannot rework itself`, nodeId: reviewId, severity: 'error' });
-    }
-    const ancestors = graph?.ancestors.get(reviewId) ?? [];
-    if (!ancestors.includes(targetId)) {
-      errors.push({ code: 'rework_target_not_ancestor', message: `rework target "${targetId}" must be an ancestor of "${reviewId}"`, nodeId: reviewId, severity: 'error' });
     }
   }
 

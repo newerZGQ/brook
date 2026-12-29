@@ -4,9 +4,11 @@ import type {
   AskUserLevel,
   Blueprint,
   BlueprintSummary,
-  ChangeRequest,
   Comment,
+  CoordinatorDecisionRecord,
   InboxItem,
+  LoopBudget,
+  LoopSegmentState,
   NodeState,
   NodeDefinition,
   Owner,
@@ -28,8 +30,8 @@ export interface ProjectResponse {
   project: ProjectMeta;
   workflow: ProjectWorkflow;
   nodes: Record<string, NodeState>;
+  loops: Array<LoopSegmentState & { count: number; budget?: LoopBudget }>;
   comments: Record<string, Comment[]>;
-  changeRequests: ChangeRequest[];
   questions: Record<string, AgentQuestion[]>;
   inbox: { generated_at: string; items: InboxItem[] };
   status: ProjectStatus;
@@ -92,10 +94,7 @@ export interface NodeDetail {
   state: NodeState;
   inputs: IoAvailability[];
   comments: Comment[];
-  changeRequests: ChangeRequest[];
   questions: AgentQuestion[];
-  openChangeRequestsForTarget: ChangeRequest[];
-  reworkTarget: string | null;
   availableActions: string[];
   recordFile: { path: string; exists: boolean };
   ai: {
@@ -104,7 +103,6 @@ export interface NodeDetail {
     profileId: string | null;
     agentId: string | null;
     model: string | null;
-    maxAttempts: number;
     askUserLevel: AskUserLevel;
     questionLimit: number;
     questionsUsedThisRound: number;
@@ -113,6 +111,19 @@ export interface NodeDetail {
     activeAttemptId: string | null;
   };
   attempts: AttemptSummary[];
+  coordinatorAttempts: AttemptSummary[];
+  coordinator: {
+    available: boolean;
+    calls: number;
+    maxCalls: number;
+    tokens: number;
+    maxTokens: number | null;
+    active: boolean;
+    locked: boolean;
+    lastDecision: CoordinatorDecisionRecord | null;
+    lastError: { code: string; message: string; at: string; attempt_id?: string } | null;
+  } | null;
+  retryNote: string | null;
 }
 
 export interface WorkflowSummary {
@@ -122,6 +133,7 @@ export interface WorkflowSummary {
   description?: string;
   nodeCount: number;
   nodeIds: string[];
+  loopCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
 }

@@ -13,8 +13,6 @@ import type {
   ProjectMeta,
   ProjectSource,
   ProjectStatus,
-  ReopenImpact,
-  ReworkImpact,
   SseEvent,
   NodeSummary,
   NodeDefinition,
@@ -161,6 +159,7 @@ export interface WorkflowSummary {
   description?: string;
   nodeCount: number;
   nodeIds: string[];
+  loopCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
 }
@@ -186,9 +185,16 @@ function initialState(nodeId: string, now: string): NodeState {
     phase: null,
     revision: 0,
     waiting_reason: null,
-    round_pending: false,
     failure_reason: null,
     ai: { attempt: 0, completed_round: 0, active_attempt_id: null },
+    coordinator: {
+      calls: 0,
+      tokens: 0,
+      active_attempt_id: null,
+      last_decision: null,
+      last_error: null,
+    },
+    retry_note: null,
     last_decision: null,
     updated_at: now,
   };
@@ -699,6 +705,7 @@ export class ProductService {
         ...(workflow.description ? { description: workflow.description } : {}),
         nodeCount: workflow.nodes.length,
         nodeIds: workflow.nodes,
+        loopCount: workflow.loop?.count ?? 1,
         usedByBlueprints: blueprints.filter((blueprint) =>
           blueprint.segments.some((segment) => segment.workflow_id === workflow.id),
         ).length,
@@ -1048,7 +1055,6 @@ export class ProductService {
     }
     await ensureDir(path.join(progressDir, 'nodes'));
     await ensureDir(path.join(progressDir, 'comments'));
-    await ensureDir(path.join(progressDir, 'change-requests'));
     await ensureDir(path.join(progressDir, 'questions'));
     await ensureDir(path.join(progressDir, 'inbox'));
     await ensureDir(path.join(progressDir, 'runtime', 'journal'));
@@ -1265,7 +1271,7 @@ export class ProductService {
 
   private async preflightAction(
     projectId: string,
-    action: 'start' | 'retry' | 'request-changes' | 'reopen',
+    action: 'start' | 'retry',
     nodeId?: string,
   ): Promise<void> {
     const snapshot = this.getProjectSnapshot(projectId);
@@ -1278,20 +1284,8 @@ export class ProductService {
         for (const entryId of graph.entryIds) ids.add(entryId);
       }
     } else if (action === 'retry' && nodeId) {
-      ids.add(nodeId);
-    } else if (action === 'request-changes' && nodeId) {
-      ids.add(nodeId);
-      const def = snapshot.workflow.nodes.find((n) => n.id === nodeId);
-      const target = def ? snapshot.workflow.rework[nodeId] : undefined;
-      if (target) {
-        for (const id of graph.downstream.get(target) ?? [target]) {
-          if (id === nodeId) continue;
-          if (snapshot.nodes[id]?.status === 'passed') ids.add(id);
-        }
-      }
-    } else if (action === 'reopen' && nodeId) {
       for (const id of graph.downstream.get(nodeId) ?? [nodeId]) {
-        if (snapshot.nodes[id]?.status === 'passed') ids.add(id);
+        ids.add(id);
       }
     }
     await this.preflightProfilesForNodes(snapshot, [...ids]);
@@ -1329,18 +1323,6 @@ export class ProductService {
     return actor.getSnapshot();
   }
 
-  async requestChanges(
-    projectId: string,
-    nodeId: string,
-    expectedRevision: number,
-    comment: string,
-  ): Promise<ProjectSnapshot> {
-    await this.preflightAction(projectId, 'request-changes', nodeId);
-    const actor = this.getActorOrThrow(projectId);
-    await actor.requestChanges(nodeId, expectedRevision, comment);
-    return actor.getSnapshot();
-  }
-
   async rejectNode(
     projectId: string,
     nodeId: string,
@@ -1356,55 +1338,21 @@ export class ProductService {
     projectId: string,
     nodeId: string,
     expectedRevision: number,
+    note?: string,
   ): Promise<ProjectSnapshot> {
     await this.preflightAction(projectId, 'retry', nodeId);
     const actor = this.getActorOrThrow(projectId);
-    await actor.retry(nodeId, expectedRevision);
+    await actor.retry(nodeId, expectedRevision, note);
     return actor.getSnapshot();
   }
 
-  async reopenImpact(projectId: string, nodeId: string): Promise<ReopenImpact> {
-    return this.getActorOrThrow(projectId).reopenImpact(nodeId);
-  }
-
-  async reworkImpact(projectId: string, nodeId: string): Promise<ReworkImpact> {
-    return this.getActorOrThrow(projectId).reworkImpact(nodeId);
-  }
-
-  async reworkNode(
-    projectId: string,
-    originNodeId: string,
-    expectedRevision: number,
-    targetNodeId: string,
-    impactToken: string,
-    comment?: string,
-  ): Promise<ProjectSnapshot> {
-    const snapshot = this.getProjectSnapshot(projectId);
-    if (!snapshot.corrupt) {
-      const graph = this.workflowGraph(snapshot);
-      if (graph) {
-        const ids = new Set<string>();
-        for (const id of graph.downstream.get(targetNodeId) ?? [targetNodeId]) {
-          const node = snapshot.nodes[id];
-          if (node && node.status !== 'not_run') ids.add(id);
-        }
-        await this.preflightProfilesForNodes(snapshot, [...ids]);
-      }
-    }
-    const actor = this.getActorOrThrow(projectId);
-    await actor.rework(originNodeId, targetNodeId, expectedRevision, impactToken, comment);
-    return actor.getSnapshot();
-  }
-
-  async reopenNode(
+  async triggerCoordinator(
     projectId: string,
     nodeId: string,
     expectedRevision: number,
-    impactToken: string,
   ): Promise<ProjectSnapshot> {
-    await this.preflightAction(projectId, 'reopen', nodeId);
     const actor = this.getActorOrThrow(projectId);
-    await actor.reopen(nodeId, expectedRevision, impactToken);
+    await actor.triggerCoordinator(nodeId, expectedRevision);
     return actor.getSnapshot();
   }
 
@@ -1466,6 +1414,16 @@ export class ProductService {
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
     await actor.cancelWaitingForWorker(nodeId, expectedRevision);
+    return actor.getSnapshot();
+  }
+
+  async stopLoop(
+    projectId: string,
+    segment: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.stopLoop(segment, expectedRevision);
     return actor.getSnapshot();
   }
 

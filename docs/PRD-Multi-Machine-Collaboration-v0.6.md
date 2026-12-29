@@ -1,5 +1,9 @@
 # 多机执行与项目组装 — 产品需求文档（PRD）v0.6（增量，已实现）
 
+> 历史文档：v0.9 已移除 Request changes、Reopen、rework 和节点内自动 attempt 重试，
+> 并新增工作流协调者与单一 retry 动作；蓝图跨段目标选择受限。当前流程语义以
+> `PRD-Coordinator-Retry-v0.9.md` 为准。
+
 | 项目 | 内容 |
 |---|---|
 | 版本 | v0.6（增量，基于 v0.5） |

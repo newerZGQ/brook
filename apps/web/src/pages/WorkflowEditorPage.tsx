@@ -15,11 +15,16 @@ import ReactFlow, {
   type NodeProps,
 } from 'reactflow';
 import type {
+  CoordinatorBudget,
+  CoordinatorSpec,
+  LoopBudget,
+  LoopSpec,
   NodeSummary,
   ValidationIssue,
   ValidationResult,
   WorkflowLibraryEntry,
 } from '@brook/contracts';
+import { MAX_LOOP_COUNT } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import {
@@ -192,15 +197,53 @@ export function WorkflowEditorPage() {
     draft?.worker && !availableWorkerTargets.includes(draft.worker)
       ? [...availableWorkerTargets, draft.worker]
       : availableWorkerTargets;
-
-  const setRework = (reviewId: string, targetId: string) => {
+  const updateCoordinator = (patch: Partial<CoordinatorSpec>) => {
+    updateDraft((prev) => ({
+      ...prev,
+      coordinator: { ...prev.coordinator, ...patch },
+    }));
+  };
+  const updateCoordinatorBudget = (patch: Partial<CoordinatorBudget>) => {
     updateDraft((prev) => {
-      const rework = { ...prev.rework };
-      if (!targetId) delete rework[reviewId];
-      else rework[reviewId] = targetId;
-      return { ...prev, rework };
+      const next: CoordinatorBudget = {
+        max_calls: prev.coordinator.budget?.max_calls ?? 3,
+        ...prev.coordinator.budget,
+        ...patch,
+      };
+      if (next.max_tokens === undefined) delete next.max_tokens;
+      return {
+        ...prev,
+        coordinator: { ...prev.coordinator, budget: next },
+      };
     });
   };
+  const updateLoop = (patch: Partial<LoopSpec>) => {
+    updateDraft((prev) => ({
+      ...prev,
+      loop: { count: prev.loop?.count ?? 1, ...prev.loop, ...patch },
+    }));
+  };
+  const updateLoopBudget = (patch: Partial<LoopBudget>) => {
+    updateDraft((prev) => {
+      const next: LoopBudget = { ...prev.loop?.budget, ...patch };
+      if (next.max_calls === undefined) delete next.max_calls;
+      if (next.max_tokens === undefined) delete next.max_tokens;
+      const hasBudget = next.max_calls !== undefined || next.max_tokens !== undefined;
+      return {
+        ...prev,
+        loop: {
+          count: prev.loop?.count ?? 1,
+          ...prev.loop,
+          ...(hasBudget ? { budget: next } : { budget: undefined }),
+        },
+      };
+    });
+  };
+  const coordinatorAgentOptions = (() => {
+    const ids = runtimeList.map((runtime) => runtime.id);
+    const current = draft?.coordinator.agent;
+    return current && !ids.includes(current) ? [...ids, current] : ids;
+  })();
 
   const nextNodePosition = (): { x: number; y: number } => {
     const existing = Object.values(positions);
@@ -230,16 +273,10 @@ export function WorkflowEditorPage() {
     if (!draft || !selectedId || draft.nodes.length <= 1) return;
     const id = selectedId;
     updateDraft((prev) => {
-      const rework = { ...prev.rework };
-      delete rework[id];
-      for (const key of Object.keys(rework)) {
-        if (rework[key] === id) delete rework[key];
-      }
       return {
         ...prev,
         nodes: prev.nodes.filter((nodeId) => nodeId !== id),
         edges: prev.edges.filter((edge) => edge.from !== id && edge.to !== id),
-        rework,
       };
     });
     setPositions((prev) => {
@@ -356,23 +393,6 @@ export function WorkflowEditorPage() {
         },
       };
     });
-    for (const [reviewId, targetId] of Object.entries(draft.rework)) {
-      if (!draft.nodes.includes(reviewId) || !draft.nodes.includes(targetId)) {
-        continue;
-      }
-      edges.push({
-        id: `rework:${reviewId}->${targetId}`,
-        source: reviewId,
-        target: targetId,
-        label: 'rework',
-        type: 'smoothstep',
-        deletable: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
-        style: { stroke: '#d97706', strokeWidth: 1.5, strokeDasharray: '6 4' },
-        labelStyle: { fill: '#b45309', fontSize: 11 },
-        labelBgStyle: { fill: '#fff7ed' },
-      });
-    }
     return edges;
   }, [draft, selectedEdgeId]);
 
@@ -496,6 +516,159 @@ export function WorkflowEditorPage() {
                       </option>
                     ))}
                   </select>
+                </Field>
+              </section>
+              <section className="workflow-config-group">
+                <h3 className="workflow-config-group-title">Loop</h3>
+                <p className="muted small">
+                  Run every node in this workflow this many times. Each iteration reruns all
+                  nodes, including owner gates. Handoffs to other workflows release only after the
+                  final iteration passes. 1 means no loop.
+                </p>
+                <Field
+                  label="Loop count"
+                  hint={`Integer from 1 to ${MAX_LOOP_COUNT}. The loop starts when the project starts.`}
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_LOOP_COUNT}
+                    value={draft.loop?.count ?? 1}
+                    onChange={(event) =>
+                      updateLoop({
+                        count: Math.min(
+                          MAX_LOOP_COUNT,
+                          Math.max(1, Math.floor(Number(event.target.value)) || 1),
+                        ),
+                      })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Loop coordinator calls (optional)"
+                  hint="Total coordinator calls allowed across every iteration of this workflow. Leave blank for no loop-wide cap."
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.loop?.budget?.max_calls ?? ''}
+                    onChange={(event) =>
+                      updateLoopBudget({
+                        max_calls:
+                          event.target.value === ''
+                            ? undefined
+                            : Math.max(1, Math.floor(Number(event.target.value)) || 1),
+                      })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Loop coordinator tokens (optional)"
+                  hint="Total coordinator tokens allowed across every iteration of this workflow. Leave blank for no token cap."
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.loop?.budget?.max_tokens ?? ''}
+                    onChange={(event) =>
+                      updateLoopBudget({
+                        max_tokens:
+                          event.target.value === ''
+                            ? undefined
+                            : Math.max(1, Math.floor(Number(event.target.value)) || 1),
+                      })
+                    }
+                  />
+                </Field>
+              </section>
+              <section className="workflow-config-group">
+                <h3 className="workflow-config-group-title">Coordinator</h3>
+                <p className="muted small">
+                  The coordinator runs automatically when any node in this workflow fails. It can
+                  retry one eligible node (and its downstream nodes) or take no action. It never
+                  edits the workflow.
+                </p>
+                <Field label="Agent runtime">
+                  <select
+                    value={draft.coordinator.agent}
+                    onChange={(event) =>
+                      updateCoordinator({ agent: event.target.value })
+                    }
+                  >
+                    {coordinatorAgentOptions.map((id) => (
+                      <option key={id} value={id}>
+                        {runtimeName(id)} ({id})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Model" hint="Leave blank for the runtime default.">
+                  <input
+                    value={draft.coordinator.model ?? ''}
+                    onChange={(event) =>
+                      updateCoordinator(
+                        event.target.value.trim()
+                          ? { model: event.target.value }
+                          : { model: undefined },
+                      )
+                    }
+                  />
+                </Field>
+                <Field label="Coordinator prompt">
+                  <textarea
+                    rows={5}
+                    value={draft.coordinator.prompt}
+                    onChange={(event) =>
+                      updateCoordinator({ prompt: event.target.value })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Calls per failed node"
+                  hint="Coordinator calls allowed for one node failure episode."
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.coordinator.budget?.max_calls ?? 3}
+                    onChange={(event) =>
+                      updateCoordinatorBudget({
+                        max_calls: Math.max(1, Number(event.target.value) || 1),
+                      })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Token budget (optional)"
+                  hint="Cumulative coordinator tokens allowed for one node failure episode. Leave blank for no token cap."
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.coordinator.budget?.max_tokens ?? ''}
+                    onChange={(event) =>
+                      updateCoordinatorBudget({
+                        max_tokens:
+                          event.target.value === ''
+                            ? undefined
+                            : Math.max(1, Number(event.target.value) || 1),
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Timeout (seconds)">
+                  <input
+                    type="number"
+                    min={1}
+                    value={draft.coordinator.timeout_seconds ?? ''}
+                    onChange={(event) =>
+                      updateCoordinator(
+                        event.target.value === ''
+                          ? { timeout_seconds: undefined }
+                          : { timeout_seconds: Number(event.target.value) },
+                      )
+                    }
+                  />
                 </Field>
               </section>
             </div>
@@ -678,23 +851,6 @@ export function WorkflowEditorPage() {
                 <dt>Skills</dt>
                 <dd>{selectedNode.ai?.skills?.join(', ') || 'None'}</dd>
               </dl>
-              {selectedNode.pass_method === 'review' && (
-                <Field label="Rework target" hint="Required for review nodes; must be an ancestor.">
-                  <select
-                    value={draft.rework[selectedNode.id] ?? ''}
-                    onChange={(event) => setRework(selectedNode.id, event.target.value)}
-                  >
-                    <option value="">(select target)</option>
-                    {draft.nodes
-                      .filter((nodeId) => nodeId !== selectedNode.id)
-                      .map((nodeId) => (
-                        <option key={nodeId} value={nodeId}>
-                          {nodeById.get(nodeId)?.name ?? nodeId}
-                        </option>
-                      ))}
-                  </select>
-                </Field>
-              )}
             </div>
           ) : (
             <div className="card">

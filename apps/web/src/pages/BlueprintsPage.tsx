@@ -30,7 +30,6 @@ function starterBlueprint(
       },
     ],
     handoffs: [],
-    rework: [],
   };
 }
 

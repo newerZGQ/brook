@@ -2,12 +2,28 @@ import type { TaskPackage } from '@brook/agent-runtime';
 
 /** Common prompt preamble shared by every agent adapter. */
 export function taskHeaderLines(task: TaskPackage): string[] {
+  if (task.role === 'coordinator') {
+    return [
+      'You are the workflow coordinator for Brook.',
+      '',
+      `Project: ${task.projectName} (${task.projectId})`,
+      `Triggering node: ${task.nodeTitle} (${task.nodeId}), round ${task.round}`,
+      '',
+      'You diagnose a workflow failure and may request one node retry. The workflow engine owns all state; use only the coordinator decision tool to submit your decision.',
+      '',
+    ];
+  }
   return [
     'You are executing one workflow node attempt for Brook.',
     '',
     `Project: ${task.projectName} (${task.projectId})`,
     `Node: ${task.nodeTitle} (${task.nodeId})`,
     `Round: ${task.round} · Attempt: ${task.attempt} · Pass method: ${task.passMethod}`,
+    ...(task.loop
+      ? [
+          `Workflow iteration: ${task.loop.iteration} of ${task.loop.count} · Segment: ${task.loop.segment}`,
+        ]
+      : []),
     '',
     'The workflow engine owns all node state. Do not attempt to approve, reject, retry, or change workflow state.',
     '',

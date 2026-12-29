@@ -62,6 +62,19 @@ rl.on('line', (line) => {
     }
     const text = msg.params.contentBlocks.map((block) => block.text).join('\\n');
     if (process.env.TEST_CAPTURE_PATH) writeFileSync(process.env.TEST_CAPTURE_PATH + '.prompt.txt', text);
+    if (process.env.TEST_USAGE === '1') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session.event',
+        params: {
+          sessionId: msg.params.sessionId,
+          event: {
+            type: 'assistant/message',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          },
+        },
+      }) + '\\n');
+    }
     reply({ messageId: 'msg_1' });
     if (process.env.TEST_CONVERSATION_NOTIFY === '1') {
       const event = process.env.TEST_CONVERSATION_ERROR === '1'
@@ -174,9 +187,6 @@ async function setup(): Promise<{
       passMethod: 'ai_ready',
       prompt: 'Draft the PRD from the requirement brief and write artifacts/prd.md.',
       inputs: [{ path: 'artifacts/requirement-brief.md', required: true }],
-      openChangeRequests: [
-        { id: 'cr_1', sourceNode: 'prd-review', comment: 'Make metrics measurable.' },
-      ],
       openComments: [{ id: 'cmt_1', body: 'Clarify rollout.' }],
       askUserLevel: 'off',
       questionLimit: 0,
@@ -313,7 +323,6 @@ describe('DshAgentRuntime', () => {
     expect(prompt).toContain(
       'Draft the PRD from the requirement brief and write artifacts/prd.md.',
     );
-    expect(prompt).toContain('Make metrics measurable.');
     expect(prompt).toContain('Clarify rollout.');
     expect(prompt).toContain('artifacts/prd.md');
 
@@ -330,6 +339,89 @@ describe('DshAgentRuntime', () => {
         expect(text).not.toContain('tok_secret');
       }
     }
+  });
+
+  it('reports token usage from session notifications', async () => {
+    const { request, dir, executable, home } = await setup();
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_USAGE: '1' },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const result = await runtime.start(
+      request,
+      hostFor(
+        request,
+        path.join(dir, 'progress', 'runtime', 'dsh-usage'),
+        new AbortController(),
+        'tok_usage',
+      ),
+    );
+    expect(result.status).toBe('succeeded');
+    expect(result.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+    });
+  });
+
+  it('sets coordinator mode, exposes the decision tool, and patches the workspace to read-only', async () => {
+    const { request, dir, attemptDir, executable, home } = await setup();
+    const capturePath = path.join(dir, 'capture-coordinator.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_CAPTURE_PATH: capturePath },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const coordinatorRequest: AttemptRequest = {
+      ...request,
+      task: {
+        ...request.task,
+        role: 'coordinator',
+        nodeTitle: 'Draft failure',
+        passMethod: 'coordinator',
+        prompt: 'Diagnose the failed draft and decide whether to retry it.',
+        inputs: [],
+        openComments: [],
+        askUserLevel: 'off',
+        questionLimit: 0,
+        questionsUsed: 0,
+        answeredQuestions: [],
+        skills: [],
+        rules: ['Read only.'],
+      },
+    };
+    const result = await runtime.start(
+      coordinatorRequest,
+      hostFor(
+        coordinatorRequest,
+        path.join(dir, 'progress', 'runtime', 'dsh-coordinator'),
+        new AbortController(),
+        'tok_coordinator',
+      ),
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(capturePath, 'utf8')) as {
+      env: Record<string, string>;
+    };
+    expect(capture.env.BROOK_COORDINATOR).toBe('1');
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('off');
+    const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
+    expect(prompt).toContain('You are the workflow coordinator for Brook.');
+    expect(prompt).toContain('workflow_coordinator_decide');
+    expect(prompt).not.toContain('You are executing one workflow node attempt');
+    const launchPatch = await readFile(
+      path.join(attemptDir, 'dsh-launch.patch.yml'),
+      'utf8',
+    );
+    expect(launchPatch).toContain('mode: read-only');
+    expect(launchPatch).toContain('write: false');
   });
 
   it('injects the question policy, question tool name, and prior answers into the prompt', async () => {

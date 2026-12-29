@@ -52,7 +52,6 @@ export function WorkerEditor({
   runtimeList,
   defaultAgent,
   skills,
-  defaultRetries,
   defaultTimeoutSeconds,
   onChange,
 }: {
@@ -63,7 +62,6 @@ export function WorkerEditor({
   runtimeList: RuntimeInfo[];
   defaultAgent: string;
   skills: SkillSummary[];
-  defaultRetries: number;
   defaultTimeoutSeconds: number;
   onChange: (next: WorkerValue) => void;
 }) {
@@ -106,7 +104,6 @@ export function WorkerEditor({
           agent: defaultAgent,
           prompt: '',
           skills: [],
-          retries: defaultRetries,
           timeout_seconds: defaultTimeoutSeconds,
           ask_user_level: 'medium',
         },
@@ -118,7 +115,6 @@ export function WorkerEditor({
         push: push ?? {
           source: '',
           target: '',
-          retries: defaultRetries,
           timeout_seconds: defaultTimeoutSeconds,
         },
       });
@@ -129,7 +125,6 @@ export function WorkerEditor({
         pull: pull ?? {
           source: '',
           target: '',
-          retries: defaultRetries,
           timeout_seconds: defaultTimeoutSeconds,
         },
       });
@@ -139,7 +134,6 @@ export function WorkerEditor({
       script: script ?? {
         language: 'typescript',
         source: '',
-        retries: defaultRetries,
         timeout_seconds: defaultTimeoutSeconds,
       },
     });
@@ -368,14 +362,6 @@ export function WorkerEditor({
             onChange={(level) => updateAi({ ask_user_level: level })}
           />
           <div className="defaults-grid">
-            <Field label="Retries" hint="Attempts = retries + 1">
-              <input
-                type="number"
-                min={0}
-                value={ai.retries ?? 0}
-                onChange={(event) => updateAi({ retries: Number(event.target.value) })}
-              />
-            </Field>
             <Field label="Timeout (s)">
               <input
                 type="number"
@@ -425,14 +411,6 @@ export function WorkerEditor({
             </p>
           </details>
           <div className="defaults-grid">
-            <Field label="Retries" hint="Attempts = retries + 1">
-              <input
-                type="number"
-                min={0}
-                value={script.retries ?? 0}
-                onChange={(event) => updateScript({ retries: Number(event.target.value) })}
-              />
-            </Field>
             <Field label="Timeout (s)">
               <input
                 type="number"
@@ -479,16 +457,6 @@ export function WorkerEditor({
               : 'The pull node runs on its execution worker and downloads the coordinator project files into that worker workspace. The node auto-passes when the copy succeeds.'}
           </p>
           <div className="defaults-grid">
-            <Field label="Retries" hint="Attempts = retries + 1">
-              <input
-                type="number"
-                min={0}
-                value={transfer.retries ?? 0}
-                onChange={(event) =>
-                  updateTransfer(transferDirection, { retries: Number(event.target.value) })
-                }
-              />
-            </Field>
             <Field label="Timeout (s)">
               <input
                 type="number"

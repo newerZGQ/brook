@@ -9,24 +9,21 @@ export const nodePhaseSchema = z.enum([
   'awaiting_answer',
   'human_work',
   'awaiting_review',
-  'changes_requested',
 ]);
 export type NodePhase = z.infer<typeof nodePhaseSchema>;
 
 export const waitingReasonSchema = z.enum([
-  'upstream_rework',
-  'review_rework',
   'worker_unavailable',
 ]);
 export type WaitingReason = z.infer<typeof waitingReasonSchema>;
 
 export const failureReasonSchema = z.enum([
   'rejected',
-  'max_rounds',
-  'ai_retries_exhausted',
   'aborted_by_owner',
   'dispatch_cancelled',
   'missing_inputs',
+  'agent_failed',
+  'loop_stopped',
 ]);
 export type FailureReason = z.infer<typeof failureReasonSchema>;
 
@@ -38,12 +35,11 @@ export const contentDigestSchema = z.object({
 export type ContentDigest = z.infer<typeof contentDigestSchema>;
 
 export const lastDecisionSchema = z.object({
-  decision: z.enum(['approve', 'request_changes', 'reject']),
+  decision: z.enum(['approve', 'reject']),
   round: z.number().int().nonnegative(),
   at: z.string(),
   by: z.string(),
   comment: z.string().optional(),
-  change_request_id: z.string().optional(),
   references: z.array(contentDigestSchema).default([]),
   open_comments: z.array(z.string()).default([]),
 });
@@ -56,6 +52,48 @@ export const nodeAiStateSchema = z.object({
 });
 export type NodeAiState = z.infer<typeof nodeAiStateSchema>;
 
+export const coordinatorDecisionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('retry'),
+    target_node_id: z.string().min(1),
+    reason: z.string().trim().min(1),
+  }),
+  z.object({
+    action: z.literal('noop'),
+    target_node_id: z.string().nullable().optional(),
+    reason: z.string().trim().min(1),
+  }),
+]);
+export type CoordinatorDecision = z.infer<typeof coordinatorDecisionSchema>;
+
+export const coordinatorDecisionRecordSchema = z.object({
+  action: z.enum(['retry', 'noop']),
+  target_node_id: z.string().min(1).nullable().default(null),
+  reason: z.string(),
+  at: z.string(),
+  attempt_id: z.string().optional(),
+});
+export type CoordinatorDecisionRecord = z.infer<typeof coordinatorDecisionRecordSchema>;
+
+export const coordinatorNodeStateSchema = z.object({
+  /** Coordinator invocations consumed by the current failure episode of this node. */
+  calls: z.number().int().nonnegative().default(0),
+  /** Coordinator tokens consumed by that same failure episode, when reported. */
+  tokens: z.number().int().nonnegative().default(0),
+  active_attempt_id: z.string().nullable().default(null),
+  last_decision: coordinatorDecisionRecordSchema.nullable().optional(),
+  last_error: z
+    .object({
+      code: z.string(),
+      message: z.string(),
+      at: z.string(),
+      attempt_id: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+export type CoordinatorNodeState = z.infer<typeof coordinatorNodeStateSchema>;
+
 export const nodeStateSchema = z.object({
   schema: z.literal('node-state/v1'),
   node_id: z.string(),
@@ -64,9 +102,11 @@ export const nodeStateSchema = z.object({
   phase: nodePhaseSchema.nullable().optional(),
   revision: z.number().int().nonnegative().default(0),
   waiting_reason: waitingReasonSchema.nullable().default(null),
-  round_pending: z.boolean().default(false),
   failure_reason: failureReasonSchema.nullable().default(null),
   ai: nodeAiStateSchema.default({}),
+  coordinator: coordinatorNodeStateSchema.default({}),
+  /** Optional runtime note for the target of the next retry attempt. */
+  retry_note: z.string().nullable().default(null),
   last_decision: lastDecisionSchema.nullable().optional(),
   updated_at: z.string(),
 });
@@ -85,7 +125,6 @@ export const phaseLabels: Record<NodePhase, string> = {
   awaiting_answer: 'Awaiting answer',
   human_work: 'Human work',
   awaiting_review: 'Awaiting review',
-  changes_requested: 'Changes requested',
 };
 
 export function formatNodeStatus(node: Pick<NodeState, 'status' | 'round' | 'phase'>): string {

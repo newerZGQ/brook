@@ -36,7 +36,11 @@ function bridgeConfig(): {
   return { base, attemptId, token, protocol };
 }
 
-async function askOwner(question: string, signal: AbortSignal): Promise<string> {
+async function callBridge(
+  tool: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<string> {
   const config = bridgeConfig();
   const url = `${config.base.replace(/\/$/, '')}/internal/attempts/${encodeURIComponent(
     config.attemptId,
@@ -49,7 +53,7 @@ async function askOwner(question: string, signal: AbortSignal): Promise<string> 
       Authorization: `Bearer ${config.token}`,
       'X-Agent-Protocol-Version': config.protocol,
     },
-    body: JSON.stringify({ tool: 'askUser', args: { question } }),
+    body: JSON.stringify({ tool, args }),
   });
   let data: unknown;
   try {
@@ -74,7 +78,13 @@ async function askOwner(question: string, signal: AbortSignal): Promise<string> 
       }`,
     );
   }
-  return String(payload.result ?? '');
+  if (typeof payload.result === 'string') return payload.result;
+  if (payload.result === null || payload.result === undefined) return '';
+  return JSON.stringify(payload.result);
+}
+
+async function askOwner(question: string, signal: AbortSignal): Promise<string> {
+  return callBridge('askUser', { question }, signal);
 }
 
 function toolResult(text: string, isError = false): Record<string, unknown> {
@@ -114,30 +124,60 @@ async function handle(message: JsonRpcMessage): Promise<void> {
   }
 
   if (method === 'tools/list') {
+    const coordinatorEnabled = process.env.BROOK_COORDINATOR === '1';
+    const askEnabled = (process.env.BROOK_ASK_USER_LEVEL ?? 'off') !== 'off';
+    const tools: Array<Record<string, unknown>> = [];
+    if (askEnabled) {
+      tools.push({
+        name: 'workflow_ask_user',
+        description:
+          'Ask the project owner one question and wait for the answer. Use only when required information is missing and cannot be inferred from the declared inputs or current artifacts. The call pauses until the owner answers or the attempt is closed.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            question: {
+              type: 'string',
+              description:
+                'A self-contained question for the project owner. Ask one question at a time.',
+            },
+          },
+          required: ['question'],
+          additionalProperties: false,
+        },
+      });
+    }
+    if (coordinatorEnabled) {
+      tools.push({
+        name: 'workflow_coordinator_decide',
+        description:
+          'Submit the coordinator decision for the current failed workflow node. Call exactly once with action "retry" and a target_node_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['retry', 'noop'],
+              description: 'Whether to retry one workflow node or take no action.',
+            },
+            target_node_id: {
+              type: 'string',
+              description:
+                'Node id to retry when action is "retry". Omit when action is "noop".',
+            },
+            reason: {
+              type: 'string',
+              description: 'Why this is the right recovery decision.',
+            },
+          },
+          required: ['action', 'reason'],
+          additionalProperties: false,
+        },
+      });
+    }
     send({
       jsonrpc: '2.0',
       id,
-      result: {
-        tools: [
-          {
-            name: 'workflow_ask_user',
-            description:
-              'Ask the project owner one question and wait for the answer. Use only when required information is missing and cannot be inferred from the declared inputs or current artifacts. The call pauses until the owner answers or the attempt is closed.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                question: {
-                  type: 'string',
-                  description:
-                    'A self-contained question for the project owner. Ask one question at a time.',
-                },
-              },
-              required: ['question'],
-              additionalProperties: false,
-            },
-          },
-        ],
-      },
+      result: { tools },
     });
     return;
   }
@@ -145,7 +185,56 @@ async function handle(message: JsonRpcMessage): Promise<void> {
   if (method === 'tools/call') {
     const name = params.name;
     const args = (params.arguments ?? {}) as Record<string, unknown>;
-    if (name !== 'workflow_ask_user') {
+    const coordinatorEnabled = process.env.BROOK_COORDINATOR === '1';
+    const askEnabled = (process.env.BROOK_ASK_USER_LEVEL ?? 'off') !== 'off';
+    if (name === 'workflow_coordinator_decide' && coordinatorEnabled) {
+      const action = args.action;
+      const reason = args.reason;
+      if (action !== 'retry' && action !== 'noop') {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult('"action" must be "retry" or "noop"', true),
+        });
+        return;
+      }
+      if (typeof reason !== 'string' || reason.trim().length === 0) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult('"reason" must be a non-empty string', true),
+        });
+        return;
+      }
+      const target =
+        typeof args.target_node_id === 'string' && args.target_node_id.trim().length > 0
+          ? args.target_node_id.trim()
+          : null;
+      if (action === 'retry' && !target) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult('"target_node_id" is required when action is "retry"', true),
+        });
+        return;
+      }
+      try {
+        const result = await callBridge(
+          'coordinatorDecide',
+          { action, target_node_id: target, reason: reason.trim() },
+          new AbortController().signal,
+        );
+        send({ jsonrpc: '2.0', id, result: toolResult(result || 'recorded') });
+      } catch (error) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult(String((error as Error).message ?? error), true),
+        });
+      }
+      return;
+    }
+    if (name !== 'workflow_ask_user' || !askEnabled) {
       send({ jsonrpc: '2.0', id, result: toolResult(`unknown tool: ${String(name)}`, true) });
       return;
     }

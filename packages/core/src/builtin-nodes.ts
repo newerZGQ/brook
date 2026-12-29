@@ -35,7 +35,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     id: 'review',
     name: 'Review',
     revision: 2,
-    description: 'A human review gate. Configure the rework target on the workflow node.',
+    description: 'A human review gate. The owner approves or rejects the work.',
     pass_method: 'review',
     inputs: [],
   },
@@ -76,7 +76,6 @@ export const BUILTIN_NODES: NodeDefinition[] = [
       prompt:
         'Draft the PRD from the Requirement Brief and declared context. Write the complete PRD to artifacts/prd.md.',
       skills: [],
-      retries: 2,
       timeout_seconds: 1800,
       ask_user_level: 'medium',
     },
@@ -108,7 +107,6 @@ export const BUILTIN_NODES: NodeDefinition[] = [
       prompt:
         'Draft the Technical Design from the PRD. Write it to artifacts/technical-design.md.',
       skills: [],
-      retries: 2,
       timeout_seconds: 1800,
       ask_user_level: 'medium',
     },

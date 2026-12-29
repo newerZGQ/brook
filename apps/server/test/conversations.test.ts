@@ -356,7 +356,12 @@ describe('Agent conversations', () => {
         revision: 1,
         nodes: [createdNode.id],
         edges: [],
-        rework: {},
+        coordinator: {
+          agent: 'fake',
+          prompt: 'Diagnose failures and decide whether to retry one node.',
+          timeout_seconds: 30,
+          budget: { max_calls: 3 },
+        },
       },
     })) as { id: string; revision: number };
     expect(workflow.id).toBe('agent-created-workflow');
@@ -381,7 +386,6 @@ describe('Agent conversations', () => {
         revision: 1,
         segments: [{ key: 'main', workflow_id: workflow.id }],
         handoffs: [],
-        rework: [],
       },
     })) as { id: string; revision: number };
     expect(blueprint.id).toBe('agent-created-blueprint');

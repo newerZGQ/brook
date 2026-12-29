@@ -243,19 +243,6 @@ export function NodeEditorPage() {
               ))}
             </select>
           </Field>
-          <Field label="Max rounds" hint="Leave empty to use the default of 3.">
-            <input
-              type="number"
-              min={1}
-              value={draft.max_rounds ?? ''}
-              onChange={(event) =>
-                updateDraft((prev) => ({
-                  ...prev,
-                  max_rounds: event.target.value === '' ? undefined : Number(event.target.value),
-                }))
-              }
-            />
-          </Field>
           <Field
             label="Execution worker override"
             hint="Leave at the workflow default unless this node must run on a specific worker. Push nodes must target the worker holding their source files; pull nodes target the worker that receives them."
@@ -444,7 +431,6 @@ export function NodeEditorPage() {
                 runtimeList={runtimeList}
                 skills={skills.data ?? []}
                 defaultAgent={defaultAgentId()}
-          defaultRetries={2}
           defaultTimeoutSeconds={1800}
           onChange={(next: WorkerValue) =>
             updateDraft((prev) => {

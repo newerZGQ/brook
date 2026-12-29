@@ -4,7 +4,7 @@ import type { SseHub } from './sse.js';
 
 /**
  * Watches every project's workspace/ for direct edits and input uploads. File
- * changes only invalidate UI caches; they never pass, fail, or reopen a node.
+ * changes only invalidate UI caches; they never pass, fail, or retry a node.
  */
 export class WorkspaceWatcher {
   private watcher: FSWatcher | undefined;

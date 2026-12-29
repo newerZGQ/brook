@@ -21,9 +21,11 @@ export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowLibraryEntry = {
     { from: 'technical-design', to: 'technical-review' },
     { from: 'technical-review', to: 'final-approval' },
   ],
-  rework: {
-    'prd-review': 'prd-draft',
-    'technical-review': 'technical-design',
-    'final-approval': 'technical-design',
+  coordinator: {
+    agent: 'fake',
+    prompt:
+      'You are the workflow coordinator. Diagnose the failed node and decide either to retry one eligible node (its downstream nodes rerun too) or to take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
+    timeout_seconds: 1800,
+    budget: { max_calls: 3 },
   },
 };

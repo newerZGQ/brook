@@ -26,8 +26,6 @@ import { useBlueprint, useWorkflows } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
 import type { ResolvedBlueprintSegmentView } from '../types';
 
-type ConnectionKind = 'handoffs' | 'rework';
-
 const SEGMENT_PREFIX = 'segment:';
 const WORKFLOW_NODE_PREFIX = 'node:';
 const INNER_NODE_WIDTH = 190;
@@ -219,7 +217,6 @@ export function BlueprintEditorPage() {
   const [adding, setAdding] = useState(false);
   const [selectedSegmentKey, setSelectedSegmentKey] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<BlueprintEndpoint | null>(null);
-  const [connectKind, setConnectKind] = useState<ConnectionKind>('handoffs');
   const [groupPositions, setGroupPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [flowKey, setFlowKey] = useState(0);
   const [localViews, setLocalViews] = useState<Record<string, ResolvedBlueprintSegmentView>>({});
@@ -395,17 +392,14 @@ export function BlueprintEditorPage() {
         handoffs: previous.handoffs.filter(
           (edge) => edge.from.segment !== key && edge.to.segment !== key,
         ),
-        rework: previous.rework.filter(
-          (edge) => edge.from.segment !== key && edge.to.segment !== key,
-        ),
       };
     });
   };
 
-  const removeEdge = (kind: ConnectionKind, index: number) => {
+  const removeHandoff = (index: number) => {
     updateDraft((previous) => ({
       ...previous,
-      [kind]: previous[kind].filter((_, itemIndex) => itemIndex !== index),
+      handoffs: previous.handoffs.filter((_, itemIndex) => itemIndex !== index),
     }));
   };
 
@@ -437,7 +431,7 @@ export function BlueprintEditorPage() {
       return;
     }
     if (
-      draft[connectKind].some(
+      draft.handoffs.some(
         (edge) =>
           edge.from.segment === from.segment &&
           edge.from.node === from.node &&
@@ -445,12 +439,12 @@ export function BlueprintEditorPage() {
           edge.to.node === to.node,
       )
     ) {
-      setFormError(`This ${connectKind === 'handoffs' ? 'handoff' : 'rework'} already exists.`);
+      setFormError('This handoff already exists.');
       return;
     }
     updateDraft((previous) => ({
       ...previous,
-      [connectKind]: [...previous[connectKind], { from, to }],
+      handoffs: [...previous.handoffs, { from, to }],
     }));
     setFormError(null);
   };
@@ -586,23 +580,6 @@ export function BlueprintEditorPage() {
       });
     });
 
-    draft.rework.forEach((edge, index) => {
-      if (!segmentHasNode(edge.from.segment, edge.from.node)) return;
-      if (!segmentHasNode(edge.to.segment, edge.to.node)) return;
-      edges.push({
-        id: `rework:${index}:${edge.from.segment}:${edge.from.node}->${edge.to.segment}:${edge.to.node}`,
-        source: workflowNodeFlowId(edge.from.segment, edge.from.node),
-        target: workflowNodeFlowId(edge.to.segment, edge.to.node),
-        type: 'smoothstep',
-        label: 'rework',
-        deletable: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#d97706' },
-        style: { stroke: '#d97706', strokeWidth: 1.6, strokeDasharray: '6 4' },
-        labelStyle: { fill: '#b45309', fontSize: 11 },
-        labelBgStyle: { fill: '#fff7ed' },
-      });
-    });
-
     return edges;
   }, [draft, views]);
 
@@ -638,8 +615,9 @@ export function BlueprintEditorPage() {
       )}
       <InfoBanner>
         Blueprints assemble workflows from the Workflow Library. Drag a workflow header to move
-        the whole workflow. Drag between workflow nodes on the canvas to add a handoff or
-        cross-workflow rework. Edit nodes and workflows in their own library pages.
+        the whole workflow. Drag between workflow nodes on the canvas to add a handoff. Edit nodes
+        and workflows in their own library pages. Each referenced workflow keeps its own
+        coordinator inside its segment; the blueprint has no cross-segment coordinator.
       </InfoBanner>
 
       <div className="card">
@@ -701,26 +679,8 @@ export function BlueprintEditorPage() {
               <Panel position="top-left" className="flow-panel-legend">
                 <span><i className="legend-line internal" />Workflow</span>
                 <span><i className="legend-line handoff" />Handoff</span>
-                <span><i className="legend-line rework" />Rework</span>
               </Panel>
               <Panel position="top-right" className="flow-panel-actions">
-                <span className="muted small">Connect</span>
-                <button
-                  type="button"
-                  className={`button small ${connectKind === 'handoffs' ? 'primary' : ''}`}
-                  aria-pressed={connectKind === 'handoffs'}
-                  onClick={() => setConnectKind('handoffs')}
-                >
-                  Handoff
-                </button>
-                <button
-                  type="button"
-                  className={`button small ${connectKind === 'rework' ? 'primary' : ''}`}
-                  aria-pressed={connectKind === 'rework'}
-                  onClick={() => setConnectKind('rework')}
-                >
-                  Rework
-                </button>
                 <button
                   type="button"
                   className="button small"
@@ -811,26 +771,19 @@ export function BlueprintEditorPage() {
               <h2>Connections</h2>
             </div>
             <p className="muted small blueprint-connections-hint">
-              Pick Handoff or Rework above the canvas, then drag from a node in one workflow to a
-              node in another.
+              Drag from a node in one workflow to a node in another to add a handoff.
             </p>
-            {(
-              [
-                ['handoffs', 'Handoffs'],
-                ['rework', 'Cross-workflow rework'],
-              ] as const
-            ).map(([kind, title]) => (
-              <section className="blueprint-connections-group" key={kind}>
-                <div className="blueprint-connections-group-head">
-                  <h3>{title}</h3>
-                  <span className="pill muted">{draft[kind].length}</span>
-                </div>
-                {draft[kind].length === 0 ? (
-                  <p className="muted small blueprint-connections-empty">None yet.</p>
-                ) : (
-                  <div className="blueprint-connection-list">
-                    {draft[kind].map((edge, index) => (
-                      <div className="blueprint-connection-row" key={`${kind}-${index}`}>
+            <section className="blueprint-connections-group">
+              <div className="blueprint-connections-group-head">
+                <h3>Handoffs</h3>
+                <span className="pill muted">{draft.handoffs.length}</span>
+              </div>
+              {draft.handoffs.length === 0 ? (
+                <p className="muted small blueprint-connections-empty">None yet.</p>
+              ) : (
+                <div className="blueprint-connection-list">
+                  {draft.handoffs.map((edge, index) => (
+                      <div className="blueprint-connection-row" key={`handoff-${index}`}>
                         <div className="blueprint-connection-endpoints">
                           <span className="blueprint-connection-endpoint">
                             {endpointLabel(views, edge.from)}
@@ -845,16 +798,15 @@ export function BlueprintEditorPage() {
                         <button
                           type="button"
                           className="button small"
-                          onClick={() => removeEdge(kind, index)}
+                          onClick={() => removeHandoff(index)}
                         >
                           Remove
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            ))}
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
 
           {selectedNodeInfo && (
