@@ -92,10 +92,14 @@ export function ContextPage() {
   const [assistantPaths, setAssistantPaths] = useState<Record<string, string>>({});
   const [assistantPathsReady, setAssistantPathsReady] = useState(false);
 
+  const applyContextDraft = (view: ContextView) => {
+    setEnvText(serializeEnv(view.env));
+    setPaths(view.paths.map((entry) => ({ ...entry })));
+  };
+
   useEffect(() => {
     if (!contextQuery.data || contextDraftReady) return;
-    setEnvText(serializeEnv(contextQuery.data.env));
-    setPaths(contextQuery.data.paths.map((entry) => ({ ...entry })));
+    applyContextDraft(contextQuery.data);
     setContextDraftReady(true);
   }, [contextQuery.data, contextDraftReady]);
 
@@ -130,10 +134,16 @@ export function ContextPage() {
   const saveContext = useMutation({
     mutationFn: (update: ContextUpdate) =>
       api<ContextView>('/api/context', { method: 'PUT', body: update }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
       setContextError(null);
       setContextFeedback('Context saved. New attempts use the updated environment, paths, and files.');
-      setContextDraftReady(false);
+      // Apply the saved view directly. Resetting the draft-ready flag before
+      // the refetch resolves would make the effect copy the stale cached view
+      // over the draft that was just saved, so the UI would keep showing the
+      // old paths and environment.
+      applyContextDraft(saved);
+      setContextDraftReady(true);
+      queryClient.setQueryData(['context'], saved);
       void queryClient.invalidateQueries({ queryKey: ['context'] });
     },
     onError: (err) => {
@@ -507,10 +517,13 @@ export function ContextPage() {
           className="button"
           disabled={saveContext.isPending || contextQuery.isFetching}
           onClick={() => {
-            setContextDraftReady(false);
             setContextError(null);
             setContextFeedback(null);
-            void contextQuery.refetch();
+            void contextQuery.refetch().then((result) => {
+              if (!result.data) return;
+              applyContextDraft(result.data);
+              setContextDraftReady(true);
+            });
           }}
         >
           {contextQuery.isFetching ? 'Loading…' : 'Discard changes'}
