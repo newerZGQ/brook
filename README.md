@@ -424,6 +424,16 @@ stored value and deleting a line removes the variable. Scripts always receive th
 values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
 left literal. Values injected into prompts are sent to the selected agent runtime.
 
+Settings also includes a **Node writable paths** list, stored as `nodeWritableRoots` in
+`config.yaml`. Each entry is an existing absolute directory (no symlinks), one per line.
+AI node attempts executed on this machine may also write there: DSH workers receive these
+directories as `additionalWritableRoots` in the per-attempt sandbox patch, and Codex
+threads receive them as `additionalDirectories`. Reads outside the workspace were already
+unrestricted; this list grants writes. Declared inputs and outputs remain
+workspace-relative, so changes here are not part of project records or review. Remote
+workers read their own `nodeWritableRoots` from their `config.yaml`; script nodes are
+unsandboxed and ignore the list.
+
 ## Manual retry and workflow coordinator
 
 Every workflow defines one **coordinator**. It is a workflow-level special role with a
@@ -658,7 +668,9 @@ DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
 The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minimal` and:
 
 - enables native file and shell tools (`tool-fs` with read/write/edit, and the persistent
-  shell) with the sandbox set to `workspace-write` on the node workspace;
+  shell) with the sandbox set to `workspace-write` on the node workspace plus any
+  configured `nodeWritableRoots`; native file tools use the sandbox-enforcing
+  `@deepseek-ai/dsh-fs-sandbox` backend;
 - mounts `@brook/dsh-worker-plugin`, which exposes the four workflow I/O tools and the
   conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
@@ -724,7 +736,8 @@ deployment exposes a different model route.
 Codex support is built in (`@brook/adapter-codex`) and uses the official
 `@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the node
 workspace with `workspace-write`, no network, no web search, and no approval prompts.
-Workspace files are read and written in place; `records/` is read-only.
+Workspace files are read and written in place; `records/` is read-only. Configured
+`nodeWritableRoots` are passed to the thread as `--add-dir` directories.
 
 ```yaml
 agentRuntimes:

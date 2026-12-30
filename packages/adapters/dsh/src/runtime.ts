@@ -296,6 +296,19 @@ export class DshAgentRuntime implements AgentRuntime {
             '    personaPrefix: "You are the workflow coordinator for Brook. Diagnose a failed workflow node using read-only workspace access, then submit exactly one decision with workflow_coordinator_decide. Do not create, modify, or delete workspace files, workflow definitions, prompts, or parameters."',
           ]
         : [];
+    const writableRoots =
+      request.task.role === 'coordinator' ? [] : (request.writableRoots ?? []);
+    const writableRootsPatch =
+      writableRoots.length > 0
+        ? [
+            '- id: sandbox-policy',
+            '  config:',
+            '    mode: workspace-write',
+            '    workspaceRoot: !!js process.cwd()',
+            '    additionalWritableRoots:',
+            ...writableRoots.map((root) => `      - ${JSON.stringify(root)}`),
+          ]
+        : [];
     const launchPatch = [
       '# Generated per attempt by the Brook DSH SDK adapter.',
       '- id: sessions',
@@ -303,6 +316,7 @@ export class DshAgentRuntime implements AgentRuntime {
       `    root: ${JSON.stringify(sessionsRoot)}`,
       '    compression: none',
       ...coordinatorPatch,
+      ...writableRootsPatch,
       '',
     ].join('\n');
     await fs.writeFile(patchPath, launchPatch, 'utf8');

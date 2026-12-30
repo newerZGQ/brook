@@ -24,12 +24,15 @@ export const WORKER_PROFILE_BUNDLES = ['@deepseek-ai/dsh-sdk-minimal'] as const;
 export const WORKER_PROFILE_MARKER = 'Managed by Brook DSH adapter';
 
 export const WORKER_PROFILE_PERSONA =
-  'You are a workflow worker executing exactly one declared workflow node attempt. Work inside the provided workspace. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
+  'You are a workflow worker executing exactly one declared workflow node attempt. Work inside the provided workspace or any additional writable directories the task allows. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
 
 export function workerProfilePatch(credentialsPath?: string): string {
   return `# ${WORKER_PROFILE_MARKER}
 # Standalone sdk-minimal worker profile with native file and shell tools
-# confined to the node's workspace. Brook workflow_* tools are also mounted.
+# confined to the node's workspace plus per-attempt writable roots.
+# Brook workflow_* tools are also mounted.
+- id: filesystem
+  disabled: true
 - id: tool-fs
   config:
     read: true
@@ -46,6 +49,12 @@ export function workerProfilePatch(credentialsPath?: string): string {
     includeRuntimeContext: false
     personaPrefix: ${JSON.stringify(WORKER_PROFILE_PERSONA)}
 - insert:
+    # Replace fs-local with the sandbox-enforcing backend so native file tools
+    # honor the same workspace-write policy as shell commands.
+    - id: brook-worker-filesystem
+      name: "@deepseek-ai/dsh-fs-sandbox"
+      config:
+        cwd: !!js process.cwd()
     # Read deployment-layer credentials from DSH_HOME/.credentials.yaml (the
     # same store the Web profile uses); never copy credentials into a project.
     - id: credentials

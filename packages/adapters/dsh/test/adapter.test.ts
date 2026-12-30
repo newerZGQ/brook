@@ -270,6 +270,7 @@ describe('DshAgentRuntime', () => {
     const patch = await readFile(path.join(profileDir, 'cordis.patch.yml'), 'utf8');
     expect(patch).toContain('@brook/dsh-worker-plugin');
     expect(patch).toContain(path.join(deploymentHome, '.credentials.yaml'));
+    expect(patch).toContain('@deepseek-ai/dsh-fs-sandbox');
     expect(readlinkSync(path.join(profileDir, 'node_modules', '@brook', 'dsh-worker-plugin'))).toBe(
       pluginDir,
     );
@@ -422,6 +423,42 @@ describe('DshAgentRuntime', () => {
     );
     expect(launchPatch).toContain('mode: read-only');
     expect(launchPatch).toContain('write: false');
+  });
+
+  it('adds node writable roots to the sandbox patch and prompt', async () => {
+    const { request, dir, attemptDir, executable, home } = await setup();
+    const root = path.join(dir, 'external-repo');
+    await mkdir(root, { recursive: true });
+    const capturePath = path.join(dir, 'capture-roots.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_CAPTURE_PATH: capturePath },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const rootsRequest: AttemptRequest = { ...request, writableRoots: [root] };
+    const result = await runtime.start(
+      rootsRequest,
+      hostFor(
+        rootsRequest,
+        path.join(dir, 'progress', 'runtime', 'dsh-roots'),
+        new AbortController(),
+        'tok_roots',
+      ),
+    );
+    expect(result.status).toBe('succeeded');
+    const launchPatch = await readFile(
+      path.join(attemptDir, 'dsh-launch.patch.yml'),
+      'utf8',
+    );
+    expect(launchPatch).toContain('mode: workspace-write');
+    expect(launchPatch).toContain('additionalWritableRoots:');
+    expect(launchPatch).toContain(JSON.stringify(root));
+    const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
+    expect(prompt).toContain('Additional writable directories');
+    expect(prompt).toContain(root);
   });
 
   it('injects the question policy, question tool name, and prior answers into the prompt', async () => {

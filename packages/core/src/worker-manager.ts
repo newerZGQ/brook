@@ -40,6 +40,8 @@ export interface WorkerJobRequest {
   attempt: number;
   profile: ResolvedAgentProfile;
   task: TaskPackage;
+  /** Optional local writable roots for nodes executed remotely. */
+  writableRoots?: string[];
   timeoutMs: number;
 }
 

@@ -35,6 +35,7 @@ interface RuntimeDraft {
 
 interface SettingsDraft {
   runtimes: RuntimeDraft[];
+  nodeWritableRoots: string;
   envText: string;
 }
 
@@ -104,6 +105,7 @@ function parseEnvText(text: string): Record<string, string> {
 function settingsDraft(settings: AgentSettings): SettingsDraft {
   return {
     envText: serializeEnv(settings.env ?? {}),
+    nodeWritableRoots: (settings.nodeWritableRoots ?? []).join('\n'),
     runtimes: settings.runtimes.map((runtime) => {
       const options = runtime.options;
       const env = isRecord(options.env) ? options.env : {};
@@ -171,7 +173,16 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
       });
     }
   }
-  return { runtimes, profiles: [], env: parseEnvText(draft.envText) };
+  const nodeWritableRoots = draft.nodeWritableRoots
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return {
+    runtimes,
+    profiles: [],
+    nodeWritableRoots,
+    env: parseEnvText(draft.envText),
+  };
 }
 
 function apiKeySourceLabel(source: AgentApiKeySource | null): string {
@@ -280,7 +291,9 @@ export function SettingsPage() {
     onSuccess: (data) => {
       setDraft(settingsDraft(data));
       setLocalError(null);
-      setFeedback('Runtime and environment configuration saved. New attempts use the updated values.');
+      setFeedback(
+        'Runtime, node writable path, and environment configuration saved. New attempts use the updated values.',
+      );
       void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['runtimes'] });
       void queryClient.invalidateQueries({ queryKey: ['runtime-models'] });
@@ -343,6 +356,11 @@ export function SettingsPage() {
     setFeedback(null);
   };
 
+  const updateNodeWritableRoots = (nodeWritableRoots: string) => {
+    setDraft((prev) => (prev ? { ...prev, nodeWritableRoots } : prev));
+    setFeedback(null);
+  };
+
   const reloadDraft = async () => {
     const result = await settingsQuery.refetch();
     if (result.data) {
@@ -360,7 +378,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, environment variables, and application data."
+        subtitle="Provider credentials, endpoints, node writable paths, environment variables, and application data."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -472,6 +490,28 @@ export function SettingsPage() {
                 </div>
               );
             })}
+
+            <div className="card">
+              <div className="card-head">
+                <h2>Node writable paths</h2>
+                <span className="muted small">AI node attempts</span>
+              </div>
+              <p className="muted small">
+                Existing absolute directories, one per line. AI node attempts executed on this
+                machine may also read and write files here; the sandbox otherwise limits writes to
+                the project workspace. Declared inputs and outputs remain workspace-relative, so
+                changes here are not tracked by the project. Remote workers use their own{' '}
+                <code>nodeWritableRoots</code>; script nodes are not sandboxed.
+              </p>
+              <Field label="Writable directories">
+                <textarea
+                  rows={3}
+                  value={draft.nodeWritableRoots}
+                  placeholder={'/Users/you/repo\n/Users/you/notes'}
+                  onChange={(event) => updateNodeWritableRoots(event.target.value)}
+                />
+              </Field>
+            </div>
 
             <div className="card">
               <div className="card-head">

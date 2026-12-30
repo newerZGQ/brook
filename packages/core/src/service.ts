@@ -656,6 +656,7 @@ export class ProductService {
           : this.resolveAgent(ai),
       workerAvailable: (worker) => this.workers.isAvailable(worker),
       resolveEnvironment: () => this.options.config.env,
+      resolveWritableRoots: () => this.options.config.nodeWritableRoots ?? [],
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -1440,6 +1441,7 @@ export class ProductService {
     agentRuntimes: AppConfig['agentRuntimes'],
     agentProfiles: AppConfig['agentProfiles'],
     env?: AppConfig['env'],
+    nodeWritableRoots?: AppConfig['nodeWritableRoots'],
   ): Promise<void> {
     const replacements: Array<[string, AgentRuntime]> = [];
     if (this.options.createRuntime) {
@@ -1455,10 +1457,19 @@ export class ProductService {
         replacements.push([id, runtime]);
       }
     }
-    await saveAgentSettings(this.appDataDir, agentRuntimes, agentProfiles, env);
+    await saveAgentSettings(
+      this.appDataDir,
+      agentRuntimes,
+      agentProfiles,
+      env,
+      nodeWritableRoots,
+    );
     this.options.config.agentRuntimes = agentRuntimes;
     this.options.config.agentProfiles = agentProfiles;
     if (env !== undefined) this.options.config.env = structuredClone(env);
+    if (nodeWritableRoots !== undefined) {
+      this.options.config.nodeWritableRoots = [...nodeWritableRoots];
+    }
     for (const [id, runtime] of replacements) {
       this.options.runtimes.set(id, runtime);
     }

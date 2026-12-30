@@ -99,8 +99,9 @@ function normalizedOptional(value: string | null | undefined): string | null | u
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeConversationWritableRoots(
+function normalizeWritableRoots(
   value: string[] | null | undefined,
+  label: string,
 ): string[] | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -111,7 +112,7 @@ function normalizeConversationWritableRoots(
     if (!path.isAbsolute(candidate)) {
       throw new AppError(
         'bad_request',
-        `conversation writable path must be absolute: ${raw}`,
+        `${label} writable path must be absolute: ${raw}`,
         undefined,
         400,
       );
@@ -122,7 +123,7 @@ function normalizeConversationWritableRoots(
     } catch {
       throw new AppError(
         'bad_request',
-        `conversation writable path does not exist: ${raw}`,
+        `${label} writable path does not exist: ${raw}`,
         undefined,
         400,
       );
@@ -130,7 +131,7 @@ function normalizeConversationWritableRoots(
     if (stat.isSymbolicLink()) {
       throw new AppError(
         'bad_request',
-        `conversation writable path must not be a symlink: ${raw}`,
+        `${label} writable path must not be a symlink: ${raw}`,
         undefined,
         400,
       );
@@ -138,7 +139,7 @@ function normalizeConversationWritableRoots(
     if (!stat.isDirectory()) {
       throw new AppError(
         'bad_request',
-        `conversation writable path must be a directory: ${raw}`,
+        `${label} writable path must be a directory: ${raw}`,
         undefined,
         400,
       );
@@ -194,6 +195,7 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
       runtime: profile.runtime,
       options: redactSecrets(profile.options) as Record<string, unknown>,
     })),
+    nodeWritableRoots: [...(config.nodeWritableRoots ?? [])],
     env: maskedEnvironment(config.env),
   };
 }
@@ -235,7 +237,7 @@ export async function updateAgentSettings(
       setOrDelete(
         options,
         'conversationWritableRoots',
-        normalizeConversationWritableRoots(update.conversationWritableRoots),
+        normalizeWritableRoots(update.conversationWritableRoots, 'conversation'),
       );
     } else if (
       update.apiKey !== undefined ||
@@ -295,6 +297,17 @@ export async function updateAgentSettings(
     nextEnv = next;
   }
 
-  await service.applyAgentSettings(nextRuntimes, nextProfiles, nextEnv);
+  let nextNodeWritableRoots: AppConfig['nodeWritableRoots'] | undefined;
+  if (input.nodeWritableRoots !== undefined) {
+    nextNodeWritableRoots =
+      normalizeWritableRoots(input.nodeWritableRoots, 'node') ?? [];
+  }
+
+  await service.applyAgentSettings(
+    nextRuntimes,
+    nextProfiles,
+    nextEnv,
+    nextNodeWritableRoots,
+  );
   return buildAgentSettings(service);
 }

@@ -199,6 +199,8 @@ export class CodexAgentRuntime implements AgentRuntime {
               : [ASK_TOOL_NAME, COORDINATOR_TOOL_NAME],
         )
       : this.options.config;
+    const additionalDirectories =
+      coordinator ? [] : (request.writableRoots ?? []);
 
     const codex = new Codex({
       codexPathOverride: codexBinary,
@@ -216,6 +218,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       approvalPolicy: this.options.approvalPolicy ?? 'never',
       networkAccessEnabled: this.options.networkAccessEnabled ?? false,
       webSearchMode: this.options.webSearchMode ?? 'disabled',
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort as never } : {}),
     });

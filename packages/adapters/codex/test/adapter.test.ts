@@ -231,6 +231,43 @@ describe('CodexAgentRuntime', () => {
     await expect(stat(path.join(attemptDir, 'codex-workspace'))).rejects.toThrow();
   });
 
+  it('passes node writable roots to Codex as additional directories', async () => {
+    const { runtime, request, captureFile, attemptDir, dir } = await setup();
+    const root = path.join(dir, 'external-repo');
+    await mkdir(root, { recursive: true });
+    const rootsRequest: AttemptRequest = { ...request, writableRoots: [root] };
+    const result = await runtime.start(rootsRequest, {
+      signal: new AbortController().signal,
+      runtimeDir: path.join(attemptDir, 'runtime'),
+      tools: {
+        async listInputs() {
+          return [];
+        },
+        async readInput() {
+          throw new Error('not used');
+        },
+        async readArtifact() {
+          throw new Error('not used');
+        },
+        async writeArtifact() {
+          // The fake CLI writes the output directly into the sandbox.
+        },
+      },
+    });
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(
+      await (await import('node:fs/promises')).readFile(captureFile, 'utf8'),
+    ) as { args: string[]; input: string };
+    const addDirIndex = capture.args.indexOf('--add-dir');
+    expect(addDirIndex).toBeGreaterThanOrEqual(0);
+    expect(capture.args[addDirIndex + 1]).toBe(root);
+    expect(capture.input).toContain('Additional writable directories');
+    expect(capture.input).toContain(root);
+    expect(capture.input).toContain(
+      'Work inside the project workspace or the additional writable directories',
+    );
+  });
+
   it('configures the Brook MCP question tool only when the node allows questions', async () => {
     const { runtime, request, captureFile, attemptDir } = await setup();
     const askRequest: AttemptRequest = {

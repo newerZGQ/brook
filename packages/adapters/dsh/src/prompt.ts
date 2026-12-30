@@ -42,6 +42,14 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   lines.push(
     'Any workspace file may be read or written with your file and command tools; records/ is system-managed and read-only. Declared input paths are listed below. The stage task names the files to create or modify.',
   );
+  if (request.writableRoots && request.writableRoots.length > 0) {
+    lines.push('');
+    lines.push('Additional writable directories outside the project workspace:');
+    for (const root of request.writableRoots) lines.push(`- ${root}`);
+    lines.push(
+      'You may read and write files in these directories in addition to the project workspace. Writes outside the workspace are allowed only in these directories.',
+    );
+  }
   lines.push('');
   lines.push('## Declared inputs');
   lines.push('');

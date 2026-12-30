@@ -32,6 +32,13 @@ export const appConfigSchema = z.object({
   agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
   /** Owner-managed variables exposed to script workers and AI prompts. */
   env: environmentVariablesSchema.default({}),
+  /**
+   * Existing physical absolute directories outside the project workspace that
+   * AI node attempts executed on this machine may also write to. Reads are
+   * already unrestricted. Remote workers keep their own list in config.yaml;
+   * script nodes are unsandboxed and do not consult this list.
+   */
+  nodeWritableRoots: z.array(z.string().trim().min(1)).max(64).default([]),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({

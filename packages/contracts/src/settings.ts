@@ -30,6 +30,8 @@ export type AgentSettingsProfile = z.infer<typeof agentSettingsProfileSchema>;
 export const agentSettingsSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeSchema),
   profiles: z.array(agentSettingsProfileSchema),
+  /** Directories AI node attempts on this machine may write to beyond the workspace. */
+  nodeWritableRoots: z.array(z.string()).default([]),
   /** Secret-looking values are masked in API responses. */
   env: environmentVariablesSchema.default({}),
 });
@@ -69,6 +71,8 @@ export type AgentSettingsProfileUpdate = z.infer<typeof agentSettingsProfileUpda
 export const agentSettingsUpdateSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeUpdateSchema).default([]),
   profiles: z.array(agentSettingsProfileUpdateSchema).default([]),
+  /** Replaces the full list when present; omitted preserves it. */
+  nodeWritableRoots: z.array(z.string().trim().min(1)).max(64).nullable().optional(),
   /** Replaces the full variable map when present; omitted preserves it. */
   env: environmentVariablesSchema.optional(),
 });

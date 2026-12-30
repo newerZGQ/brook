@@ -122,6 +122,8 @@ export interface ProjectActorOptions {
   resolveAgent: (ai: AiSpec, targetWorker?: string) => ResolvedAgentProfile;
   /** Owner-configured environment for script workers and AI prompts. */
   resolveEnvironment?: () => Record<string, string>;
+  /** Owner-configured absolute directories local node attempts may also write to. */
+  resolveWritableRoots?: () => string[];
   /** Runtime check used to park automated nodes whose target worker is absent. */
   workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
@@ -2029,7 +2031,7 @@ export class ProjectActor {
       answeredQuestions,
       skills,
       rules: [
-        'Work inside the workspace. Any workspace file may be read or written; records/ is system-managed and read-only.',
+        'Work inside the workspace and any additional writable directories configured for the attempt. Workspace files may be read or written; records/ is system-managed and read-only.',
         'The stage prompt names the files to create or modify; a final chat summary does not replace workspace changes.',
         'Declared inputs are workspace paths this node expects; the stage prompt says whether an input should be modified.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
@@ -2128,6 +2130,8 @@ export class ProjectActor {
         const task = await this.buildTask(c, node, def, attemptNumber);
         const retryNote = node.retry_note;
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
+        const localWritableRoots =
+          targetWorker === 'local' ? [...(this.options.resolveWritableRoots?.() ?? [])] : [];
         const request: AttemptRequest = {
           attemptId,
           projectId: c.draft.meta.id,
@@ -2137,6 +2141,7 @@ export class ProjectActor {
           profile,
           task,
           materials,
+          ...(localWritableRoots.length > 0 ? { writableRoots: localWritableRoots } : {}),
           timeoutMs,
         };
         const modelRoute: Record<string, unknown> = {};

@@ -31,6 +31,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       'codex-default': { runtime: 'codex', options: {} },
     },
     env: {},
+    nodeWritableRoots: [],
     ai: { concurrency: 1 },
     paths: {
       workflows: path.join(appDataDir, 'workflows'),
@@ -165,6 +166,7 @@ export async function saveAgentSettings(
   agentRuntimes: AppConfig['agentRuntimes'],
   agentProfiles: AppConfig['agentProfiles'],
   env?: AppConfig['env'],
+  nodeWritableRoots?: AppConfig['nodeWritableRoots'],
 ): Promise<void> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -183,6 +185,7 @@ export async function saveAgentSettings(
   raw.agentRuntimes = agentRuntimes;
   raw.agentProfiles = agentProfiles;
   if (env !== undefined) raw.env = env;
+  if (nodeWritableRoots !== undefined) raw.nodeWritableRoots = nodeWritableRoots;
   appConfigSchema.parse(raw);
   await atomicWrite(configPath, toYaml(raw));
   await fs.chmod(configPath, 0o600).catch(() => undefined);

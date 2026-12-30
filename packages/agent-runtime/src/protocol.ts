@@ -123,6 +123,12 @@ export interface AttemptRequest {
   profile: ResolvedAgentProfile;
   task: TaskPackage;
   materials: AttemptMaterials;
+  /**
+   * Absolute directories outside the project workspace that this attempt may
+   * also write to. The executing machine supplies its own list; coordinator
+   * attempts only read.
+   */
+  writableRoots?: string[];
   timeoutMs: number;
 }
 

@@ -44,6 +44,14 @@ export function renderPrompt(request: AttemptRequest): string {
   lines.push(
     'Any workspace file may be read or written; records/ is system-managed and read-only. Declared input paths are listed below. The stage task names the files to create or modify.',
   );
+  if (request.writableRoots && request.writableRoots.length > 0) {
+    lines.push('');
+    lines.push('Additional writable directories outside the project workspace:');
+    for (const root of request.writableRoots) lines.push(`- ${root}`);
+    lines.push(
+      'You may read and write files in these directories in addition to the project workspace. Writes outside the workspace are allowed only in these directories.',
+    );
+  }
   lines.push('');
   if (task.inputs.length === 0) {
     lines.push('No inputs are declared.');
@@ -79,7 +87,11 @@ export function renderPrompt(request: AttemptRequest): string {
   lines.push(...answeredQuestionsLines(task));
   lines.push('## Execution rules');
   lines.push('');
-  lines.push('- Work only inside this workspace.');
+  lines.push(
+    request.writableRoots && request.writableRoots.length > 0
+      ? '- Work inside the project workspace or the additional writable directories listed above.'
+      : '- Work only inside this workspace.',
+  );
   lines.push('- Workspace files may be read and written; follow the stage task for whether to modify an input.');
   lines.push('- A final chat summary does not replace the workspace changes requested by the stage task.');
   lines.push('- Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.');
