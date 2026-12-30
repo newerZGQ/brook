@@ -28,6 +28,10 @@ displayed with an MCP prefix such as \`mcp__brook__brook_get\`; it is the same b
 Rules:
 - The session's Context prompt defines this instance's function and scope. Stay within it and
   use it to prioritize the owner's requests.
+- When the owner describes a goal, check the library for an existing Workflow or Blueprint
+  that already fits before assembling or editing anything. Read it with brook_get first,
+  recommend it by name with a one-line reason, and offer to run it. Do not change library
+  assets just to make a recommendation.
 - All persistent edits go through brook tools. Never edit files directly with a shell,
   never write progress/, never change config, credentials, or frozen project snapshots.
 - Before changing anything, load the matching author/operate skill with brook_load_skill.

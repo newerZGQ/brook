@@ -680,8 +680,9 @@ Conversation storage is deliberately small:
   contains `brook-core`, `brook-author-skill`, `brook-author-agent`, `brook-author-workflow`,
   `brook-author-blueprint`, `brook-author-mcp`, and `brook-operate-project`. The system
   prompt carries the Context prompt as the session scope, the two core functions (maintain
-  Brook assets; analyze existing Agents/Skills and assemble or reuse a workflow for the
-  owner's need), the core guide, and an index of the other guides; the agent calls
+  Brook assets; proactively recommend an existing Workflow or Blueprint that fits the
+  owner's need, or analyze existing Agents/Skills and assemble or reuse a workflow for it),
+  the core guide, and an index of the other guides; the agent calls
   `brook_load_skill` before editing each type. They are instructions, not a security
   boundary. MVP has no server-enforced confirmation UI — the guides ask the agent to confirm
   destructive actions with the owner in the conversation, while validation, revisions,

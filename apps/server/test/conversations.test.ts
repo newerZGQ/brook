@@ -367,7 +367,15 @@ describe('Agent conversations', () => {
     );
     expect(systemPrompt).toContain('## Core functions');
     expect(systemPrompt).toContain('Maintain Brook assets');
-    expect(systemPrompt).toContain('Assemble a workflow');
+    expect(systemPrompt).toContain('Recommend or assemble a workflow');
+    expect(systemPrompt).toContain('### Recommend a suitable workflow proactively');
+    expect(systemPrompt).toContain('Proactively name the best fit');
+    expect(systemPrompt).toContain(
+      'wait for the owner\'s confirmation before creating or starting it',
+    );
+    expect(systemPrompt).toContain(
+      'check the library for an existing Workflow or Blueprint',
+    );
     expect(systemPrompt).toContain('For each candidate Agent');
     expect(systemPrompt).toContain('For each candidate Skill');
     expect(systemPrompt).toContain('## Operating rules');

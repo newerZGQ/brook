@@ -75,6 +75,9 @@ revision 冲突、impact token 和状态机前置条件。
 - 失败消息（runtime 不可用、session 丢失、provider 错误等）只在本进程内存中显示。重启后
   这些错误不保留；最后一条未回答的 user 消息仍会显示通用提示。
 - “New conversation” 不会复制旧会话上下文。新会话需要重新说明目标；Agent 会重新读取文件。
+- Agent 会先对照现有 Workflow / Blueprint 检查 owner 的目标，即使 owner 没有明确要求也
+  可以主动推荐最合适的一个，说明覆盖该需求的 Agent 或步骤，并询问是否创建/启动项目；
+  没有合适项时才组装新工作流。推荐前必须读取对象，不能只凭名称判断。
 
 ## 3. 文件布局
 
@@ -281,7 +284,7 @@ Revision 语义（沿用现有 Service）：
 | `brook-author-blueprint` | segment 引用 workflow id、handoff/rework、validate |
 | `brook-operate-project` | 查快照、正确的 revision 选择、impact flow、状态动作、评论、文件、快照不可变 |
 
-System prompt 始终注入 Context 提示词作为会话功能与范围、会话的两个核心功能（维护 Brook 资产；分析已有 Agent/Skill 并为用户需求组装或复用工作流）、`brook-core` 和其余 skill 的简短索引；模型在编辑前调用
+System prompt 始终注入 Context 提示词作为会话功能与范围、会话的两个核心功能（维护 Brook 资产；优先推荐合适的现有 Workflow/Blueprint，否则分析已有 Agent/Skill 并为用户需求组装或复用工作流，以及主动推荐合适工作流的规则）、`brook-core` 和其余 skill 的简短索引；模型在编辑前调用
 `brook_load_skill`。skill 文本是给模型的操作方法，**不是安全执行机制**；安全边界由工具白名单、
 Service 校验、revision、actor/journal 和内部 API 鉴权承担。
 
