@@ -97,6 +97,15 @@ export function ContextPage() {
     setPaths(view.paths.map((entry) => ({ ...entry })));
   };
 
+  const pathsPayload = () =>
+    paths
+      .map((entry) => ({
+        ...entry,
+        path: entry.path.trim(),
+        desc: entry.desc.trim(),
+      }))
+      .filter((entry) => entry.path.length > 0);
+
   useEffect(() => {
     if (!contextQuery.data || contextDraftReady) return;
     applyContextDraft(contextQuery.data);
@@ -142,6 +151,26 @@ export function ContextPage() {
       // over the draft that was just saved, so the UI would keep showing the
       // old paths and environment.
       applyContextDraft(saved);
+      setContextDraftReady(true);
+      queryClient.setQueryData(['context'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['context'] });
+    },
+    onError: (err) => {
+      setContextFeedback(null);
+      setContextError(errorMessage(err));
+    },
+  });
+
+  const savePaths = useMutation({
+    mutationFn: () =>
+      api<ContextView>('/api/context', {
+        method: 'PUT',
+        body: { paths: pathsPayload() },
+      }),
+    onSuccess: (saved) => {
+      setContextError(null);
+      setContextFeedback('Accessible paths saved. New attempts use the updated paths.');
+      setPaths(saved.paths.map((entry) => ({ ...entry })));
       setContextDraftReady(true);
       queryClient.setQueryData(['context'], saved);
       void queryClient.invalidateQueries({ queryKey: ['context'] });
@@ -261,13 +290,7 @@ export function ContextPage() {
     }
     saveContext.mutate({
       env,
-      paths: paths
-        .map((entry) => ({
-          ...entry,
-          path: entry.path.trim(),
-          desc: entry.desc.trim(),
-        }))
-        .filter((entry) => entry.path.length > 0),
+      paths: pathsPayload(),
     });
   };
 
@@ -386,6 +409,14 @@ export function ContextPage() {
             onClick={addPath}
           >
             Add path
+          </button>
+          <button
+            type="button"
+            className="button primary small"
+            disabled={savePaths.isPending || saveContext.isPending}
+            onClick={() => savePaths.mutate()}
+          >
+            {savePaths.isPending ? 'Saving…' : 'Save paths'}
           </button>
         </div>
       </div>
