@@ -1,23 +1,23 @@
-import type { NodeDefinition } from '@brook/contracts';
+import type { AgentDefinition } from '@brook/contracts';
 
 /**
- * Built-in reusable nodes installed into a fresh application data
- * directory. They cover the three pass methods and the nodes used by the
+ * Built-in reusable agents installed into a fresh application data
+ * directory. They cover the three pass methods and the agents used by the
  * built-in Requirements Development workflow.
  */
-export const BUILTIN_NODES: NodeDefinition[] = [
+export const BUILTIN_AGENTS: AgentDefinition[] = [
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'owner-submit',
     name: 'Owner Submit',
     revision: 2,
-    description: 'A human step: the owner prepares the workspace files and submits the node.',
+    description: 'A human step: the owner prepares the workspace files and submits the agent.',
     pass_method: 'owner_submit',
     inputs: [],
     outputs: [],
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'ai-draft',
     name: 'AI Draft',
     revision: 4,
@@ -33,7 +33,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     },
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'review',
     name: 'Review',
     revision: 2,
@@ -43,7 +43,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     outputs: [],
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'requirement-intake',
     name: 'Requirement Intake',
     revision: 2,
@@ -60,7 +60,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     outputs: [],
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'prd-draft',
     name: 'PRD Draft',
     revision: 3,
@@ -86,7 +86,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     },
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'prd-review',
     name: 'PRD Review',
     revision: 2,
@@ -98,7 +98,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     outputs: [],
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'technical-design',
     name: 'Technical Design',
     revision: 3,
@@ -119,7 +119,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     },
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'technical-review',
     name: 'Technical Review',
     revision: 2,
@@ -135,7 +135,7 @@ export const BUILTIN_NODES: NodeDefinition[] = [
     outputs: [],
   },
   {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     id: 'final-approval',
     name: 'Final Approval',
     revision: 2,

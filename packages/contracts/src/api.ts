@@ -53,8 +53,9 @@ export const createFileBodySchema = z.object({
 export const sseEventSchema = z.object({
   type: z.enum([
     'project.changed',
-    'project.node.changed',
-    'node.changed',
+    'project.agent.changed',
+    'agent.changed',
+    'context.changed',
     'inbox.changed',
     'workspace.changed',
     'attempt.changed',
@@ -65,7 +66,7 @@ export const sseEventSchema = z.object({
     'conversation.changed',
   ]),
   projectId: z.string().optional(),
-  nodeId: z.string().optional(),
+  agentId: z.string().optional(),
   conversationId: z.string().optional(),
   at: z.string(),
 });

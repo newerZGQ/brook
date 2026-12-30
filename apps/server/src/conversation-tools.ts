@@ -13,7 +13,7 @@ import {
 } from './conversation-skills.js';
 
 type JsonRecord = Record<string, unknown>;
-type LibraryKind = 'skills' | 'nodes' | 'workflows' | 'blueprints';
+type LibraryKind = 'skills' | 'agents' | 'workflows' | 'blueprints';
 type ResourceKind = LibraryKind | 'projects';
 
 export interface BrookToolDefinition {
@@ -22,7 +22,7 @@ export interface BrookToolDefinition {
   inputSchema: JsonRecord;
 }
 
-const LIBRARY_KINDS: LibraryKind[] = ['skills', 'nodes', 'workflows', 'blueprints'];
+const LIBRARY_KINDS: LibraryKind[] = ['skills', 'agents', 'workflows', 'blueprints'];
 const RESOURCE_KINDS: ResourceKind[] = [...LIBRARY_KINDS, 'projects'];
 
 const KIND_SCHEMA = {
@@ -84,7 +84,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_get',
     description:
-      'Read one full resource. Skill and Node values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved workflows and nodes); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, node state map (with each node revision) and questions.',
+      'Read one full resource. Skill and Agent values are the object itself. Workflow and Blueprint return detail wrappers (workflow/blueprint plus resolved workflows and agents); use the wrapper’s workflow or blueprint field as the update value. Project returns the project, compiled workflow, agent state map (with each agent revision) and questions.',
     inputSchema: schema(
       {
         kind: RESOURCE_KIND_SCHEMA,
@@ -96,7 +96,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_validate',
     description:
-      'Validate a complete Skill, Node, Workflow or Blueprint draft using the same rules as the UI/API. Returns {valid, errors, warnings} and does not write anything.',
+      'Validate a complete Skill, Agent, Workflow or Blueprint draft using the same rules as the UI/API. Returns {valid, errors, warnings} and does not write anything.',
     inputSchema: schema({ kind: KIND_SCHEMA, value: VALUE }, ['kind', 'value']),
   },
   {
@@ -135,7 +135,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_delete',
     description:
-      'Delete a library resource. Referenced nodes/workflows/skills may be protected by the service. The revision must be the one you read. Ask the owner before deleting.',
+      'Delete a library resource. Referenced agents/workflows/skills may be protected by the service. The revision must be the one you read. Ask the owner before deleting.',
     inputSchema: schema(
       { kind: KIND_SCHEMA, id: STRING, revision: REVISION },
       ['kind', 'id', 'revision'],
@@ -176,7 +176,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_project_action',
     description:
-      'Run one project owner action. For start and stop-loop, revision is project.revision from the project snapshot. For every node action, revision is that node’s revision from the nodes map. Node actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). The stop-loop action requires segment and immediately stops that workflow loop. Retry restarts the named node and all affected downstream nodes. Returns the updated project revision, loop state map and node state map.',
+      'Run one project owner action. For start and stop-loop, revision is project.revision from the project snapshot. For every agent action, revision is that agent’s revision from the agents map. Agent actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). The stop-loop action requires segment and immediately stops that workflow loop. Retry restarts the named agent and all affected downstream agents. Returns the updated project revision, loop state map and agent state map.',
     inputSchema: schema(
       {
         projectId: STRING,
@@ -196,7 +196,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
           ],
         },
         revision: REVISION,
-        nodeId: OPTIONAL_STRING,
+        agentId: OPTIONAL_STRING,
         comment: OPTIONAL_STRING,
         note: OPTIONAL_STRING,
         questionId: OPTIONAL_STRING,
@@ -209,16 +209,16 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_comment',
     description:
-      'Add a comment to a project node (action=add, body), or set an existing comment open/resolved. Comments do not advance workflow state.',
+      'Add a comment to a project agent (action=add, body), or set an existing comment open/resolved. Comments do not advance workflow state.',
     inputSchema: schema(
       {
         projectId: STRING,
-        nodeId: STRING,
+        agentId: STRING,
         action: { type: 'string', enum: ['add', 'resolve', 'reopen'] },
         body: OPTIONAL_STRING,
         commentId: OPTIONAL_STRING,
       },
-      ['projectId', 'nodeId', 'action'],
+      ['projectId', 'agentId', 'action'],
     ),
   },
   {
@@ -320,7 +320,7 @@ function projectView(snapshot: ProjectSnapshot) {
     status: snapshot.status,
     corrupt: snapshot.corrupt,
     workflow: snapshot.workflow,
-    nodes: snapshot.nodes,
+    agents: snapshot.agents,
     loops: snapshot.loops,
     questions: snapshot.questions,
   };
@@ -331,7 +331,7 @@ function projectActionView(snapshot: ProjectSnapshot) {
     project_id: snapshot.project.id,
     project_revision: snapshot.project.revision,
     status: snapshot.status,
-    nodes: snapshot.nodes,
+    agents: snapshot.agents,
     loops: snapshot.loops,
   };
 }
@@ -347,9 +347,9 @@ export class ConversationToolbox {
   }
 
   async overview(): Promise<JsonRecord> {
-    const [skills, nodes, workflows, blueprints, projects] = await Promise.all([
+    const [skills, agents, workflows, blueprints, projects] = await Promise.all([
       this.service.listSkills(),
-      this.service.listNodes(),
+      this.service.listAgents(),
       this.service.listWorkflows(),
       this.service.listBlueprints(),
       this.service.listProjects(),
@@ -363,17 +363,17 @@ export class ConversationToolbox {
       runtimes: Object.keys(this.service.getConfig().agentRuntimes),
       counts: {
         skills: skills.length,
-        nodes: nodes.length,
+        agents: agents.length,
         workflows: workflows.length,
         blueprints: blueprints.length,
         projects: projects.length,
       },
-      skills: skills.map((skill) => ({ ...compact(skill), usedByNodes: skill.usedByNodes })),
-      nodes: nodes.map((node) => ({
-        ...compact(node),
-        usedByWorkflows: node.usedByWorkflows ?? 0,
-        defaultAgent: node.defaultAgent,
-        valid: node.validation.valid,
+      skills: skills.map((skill) => ({ ...compact(skill), usedByAgents: skill.usedByAgents })),
+      agents: agents.map((agent) => ({
+        ...compact(agent),
+        usedByWorkflows: agent.usedByWorkflows ?? 0,
+        defaultAgent: agent.defaultAgent,
+        valid: agent.validation.valid,
       })),
       workflows: workflows.map((workflow) => ({
         ...compact(workflow),
@@ -398,8 +398,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.listSkills();
-      case 'nodes':
-        return this.service.listNodes();
+      case 'agents':
+        return this.service.listAgents();
       case 'workflows':
         return this.service.listWorkflows();
       case 'blueprints':
@@ -413,8 +413,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.getSkill(id);
-      case 'nodes':
-        return this.service.getNode(id);
+      case 'agents':
+        return this.service.getAgent(id);
       case 'workflows':
         return this.service.getWorkflow(id);
       case 'blueprints':
@@ -429,8 +429,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.validateSkill(unwrapped);
-      case 'nodes':
-        return this.service.validateNode(unwrapped);
+      case 'agents':
+        return this.service.validateAgent(unwrapped);
       case 'workflows':
         return this.service.validateWorkflow(unwrapped);
       case 'blueprints':
@@ -443,8 +443,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.createSkill(unwrapped);
-      case 'nodes':
-        return this.service.createNode(unwrapped);
+      case 'agents':
+        return this.service.createAgent(unwrapped);
       case 'workflows':
         return this.service.createWorkflow(unwrapped);
       case 'blueprints':
@@ -462,8 +462,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.updateSkill(id, unwrapped, revision);
-      case 'nodes':
-        return this.service.updateNode(id, unwrapped, revision);
+      case 'agents':
+        return this.service.updateAgent(id, unwrapped, revision);
       case 'workflows':
         return this.service.updateWorkflow(id, unwrapped, revision);
       case 'blueprints':
@@ -475,8 +475,8 @@ export class ConversationToolbox {
     switch (kind) {
       case 'skills':
         return this.service.duplicateSkill(id, undefined, name);
-      case 'nodes':
-        return this.service.duplicateNode(id, undefined, name);
+      case 'agents':
+        return this.service.duplicateAgent(id, undefined, name);
       case 'workflows':
         return this.service.duplicateWorkflow(id, undefined, name);
       case 'blueprints':
@@ -489,8 +489,8 @@ export class ConversationToolbox {
       case 'skills':
         await this.service.deleteSkill(id, revision);
         return { deleted: true, kind, id };
-      case 'nodes':
-        await this.service.deleteNode(id, revision);
+      case 'agents':
+        await this.service.deleteAgent(id, revision);
         return { deleted: true, kind, id };
       case 'workflows':
         await this.service.deleteWorkflow(id, revision);
@@ -604,14 +604,14 @@ export class ConversationToolbox {
     const projectId = requiredString(args, 'projectId');
     const action = requiredString(args, 'action');
     const revision = requiredInteger(args, 'revision');
-    const nodeId = optionalString(args, 'nodeId');
+    const agentId = optionalString(args, 'agentId');
     const comment = optionalString(args, 'comment');
     const note = optionalString(args, 'note');
     const segment = optionalString(args, 'segment');
 
-    const requireNode = (): string => {
-      if (!nodeId) throw new AppError('bad_request', `${action} requires nodeId`);
-      return nodeId;
+    const requireAgent = (): string => {
+      if (!agentId) throw new AppError('bad_request', `${action} requires agentId`);
+      return agentId;
     };
 
     let snapshot: ProjectSnapshot;
@@ -620,32 +620,32 @@ export class ConversationToolbox {
         snapshot = await this.service.startProject(projectId, revision);
         break;
       case 'submit':
-        snapshot = await this.service.submitNode(projectId, requireNode(), revision);
+        snapshot = await this.service.submitAgent(projectId, requireAgent(), revision);
         break;
       case 'approve':
-        snapshot = await this.service.approveNode(projectId, requireNode(), revision, comment);
+        snapshot = await this.service.approveAgent(projectId, requireAgent(), revision, comment);
         break;
       case 'reject':
-        snapshot = await this.service.rejectNode(projectId, requireNode(), revision, comment);
+        snapshot = await this.service.rejectAgent(projectId, requireAgent(), revision, comment);
         break;
       case 'retry':
-        snapshot = await this.service.retryNode(projectId, requireNode(), revision, note);
+        snapshot = await this.service.retryAgent(projectId, requireAgent(), revision, note);
         break;
       case 'trigger-coordinator':
-        snapshot = await this.service.triggerCoordinator(projectId, requireNode(), revision);
+        snapshot = await this.service.triggerCoordinator(projectId, requireAgent(), revision);
         break;
       case 'stop-agent':
-        snapshot = await this.service.stopAgent(projectId, requireNode(), revision);
+        snapshot = await this.service.stopAgent(projectId, requireAgent(), revision);
         break;
       case 'cancel-waiting':
-        snapshot = await this.service.cancelWaiting(projectId, requireNode(), revision);
+        snapshot = await this.service.cancelWaiting(projectId, requireAgent(), revision);
         break;
       case 'answer-question': {
         const questionId = requiredString(args, 'questionId');
         const answer = requiredString(args, 'answer');
         snapshot = await this.service.answerQuestion(
           projectId,
-          requireNode(),
+          requireAgent(),
           questionId,
           revision,
           answer,
@@ -664,14 +664,14 @@ export class ConversationToolbox {
 
   private async comment(args: JsonRecord): Promise<unknown> {
     const projectId = requiredString(args, 'projectId');
-    const nodeId = requiredString(args, 'nodeId');
+    const agentId = requiredString(args, 'agentId');
     const action = requiredString(args, 'action');
     switch (action) {
       case 'add':
         return {
           comment: await this.service.addComment(
             projectId,
-            nodeId,
+            agentId,
             requiredString(args, 'body'),
           ),
         };
@@ -681,7 +681,7 @@ export class ConversationToolbox {
         return {
           comment: await this.service.setCommentStatus(
             projectId,
-            nodeId,
+            agentId,
             commentId,
             action === 'resolve' ? 'resolved' : 'open',
           ),

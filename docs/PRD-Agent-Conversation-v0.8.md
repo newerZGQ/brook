@@ -6,7 +6,7 @@
 | 日期 | 2026-12-21 |
 | 状态 | MVP 已实现 |
 | 基线 | `README.md`、`docs/PRINCIPLES.md`、`docs/PRODUCT-VISION.md`、现有 DSH / Codex 适配器 |
-| 适用范围 | 应用级 Agent 对话；修改 Skill / Node / Workflow / Blueprint 库；操作 Project |
+| 适用范围 | 应用级 Agent 对话；修改 Skill / Agent / Workflow / Blueprint 库；操作 Project |
 
 > v0.9 更新：项目恢复动作已统一为 `retry`，并新增工作流协调者。旧的
 > `request-changes`、`reopen`、`rework`、`brook_impact` 已删除。当前工具与动作以
@@ -15,7 +15,7 @@
 ## 0. 摘要
 
 Brook 的产品初衷是辅助企业沉淀已有经验，再让工作流和多 Agent 直接完成工作。
-v0.4–v0.7 已经提供了可复用的 Skill / Node / Workflow / Blueprint、工作流状态机、人工门禁、
+v0.4–v0.7 已经提供了可复用的 Skill / Agent / Workflow / Blueprint、工作流状态机、人工门禁、
 Agent 问答和多机 worker 执行；v0.8 的 Agent 对话把这个闭环变成 owner 可以直接委派工作的
 入口：Agent 不只是回答问题，而是在受控工具桥内维护经验库、创建和操作项目、执行 owner
 动作。执行仍由工作流、ProjectActor 和状态机负责，Agent 不能绕过它们。当前产品定位见
@@ -46,7 +46,7 @@ revision 冲突、impact token 和状态机前置条件。
 
 - 新建会话；会话列表可以从磁盘恢复；消息显示不因刷新或进程重启丢失。
 - 新建会话时复用 `agentRuntimes` 配置，只显示声明了 `conversation: true` 的 runtime。
-- Agent 能读取/校验/创建/修改/复制/删除 Skill、Node、Workflow、Blueprint。
+- Agent 能读取/校验/创建/修改/复制/删除 Skill、Agent、Workflow、Blueprint。
 - Agent 能查看项目快照、创建项目、执行 owner 动作、读写项目工作区文件、管理评论。
 - 所有持久内容都是可读文件；模型上下文不依赖 Brook 重放消息文件。
 
@@ -85,7 +85,7 @@ revision 冲突、impact token 和状态机前置条件。
   agent-skills/
     brook-core.md
     brook-author-skill.md
-    brook-author-node.md
+    brook-author-agent.md
     brook-author-workflow.md
     brook-author-blueprint.md
     brook-operate-project.md
@@ -240,7 +240,7 @@ token 只在子进程 env / 内存中，不写会话文件，不写工具/消息
 | 工具 | 用途 |
 |---|---|
 | `brook_overview` | runtime 列表、对象计数、库与项目摘要、内置操作 skill 索引 |
-| `brook_list` / `brook_get` | 读 `skills` / `nodes` / `workflows` / `blueprints` / `projects` |
+| `brook_list` / `brook_get` | 读 `skills` / `agents` / `workflows` / `blueprints` / `projects` |
 | `brook_validate` | 用 Service 规则校验完整草稿 |
 | `brook_create` / `brook_update` / `brook_duplicate` / `brook_delete` | 库增删改查；`update` 必填读取时的 revision |
 | `brook_agent_skills` / `brook_load_skill` | 列出/读取内置操作指南 |
@@ -254,25 +254,25 @@ Revision 语义（沿用现有 Service）：
 
 - 库 update/delete 用 `brook_get` 返回的 revision。
 - 项目 `start` 用项目 snapshot 的 `project.revision`。
-- 所有 node 动作（submit/approve/retry/reopen/rework 等）用 `nodes[nodeId].revision`，不是
-  项目 revision。`brook_get` 项目会返回 `nodes` map（含每个 node 的 revision）。
+- 所有 agent 动作（submit/approve/retry/reopen/rework 等）用 `agents[agentId].revision`，不是
+  项目 revision。`brook_get` 项目会返回 `agents` map（含每个 agent 的 revision）。
 - 409 / revision_conflict / 失效 impactToken 直接返回给模型；Agent 必须重新读取再计划。
 - 工具不提供 `config.yaml`、凭据、应用数据目录、`progress/` 或任意 shell；文件工具只走
   `ProjectFiles`，`records/` 仍只读且输出锁定规则仍由 Service 执行。
 
 ## 6. 内置操作 Skill
 
-这 6 份是 **operator skills**，不是 Node 级 Skill 库。它们写入
+这 6 份是 **operator skills**，不是 Agent 级 Skill 库。它们写入
 `<app-data>/agent-skills/*.md`，由 `brook_agent_skills` / `brook_load_skill` 按需读取；既
-不会出现在 Node 的 Skill 选择器里，也不进入节点的 skill 快照。完整文本在
+不会出现在 Agent 的 Skill 选择器里，也不进入节点的 skill 快照。完整文本在
 `apps/server/src/conversation-skills.ts`：
 
 | Skill | 内容 |
 |---|---|
 | `brook-core` | 核心约束、先读后写、完整对象、validate→update、revision 规则、禁止直接写文件/凭据/progress、处理 409 |
 | `brook-author-skill` | Skill 字段、纯指令限制、引用删除保护、已有项目快照 |
-| `brook-author-node` | 单自动化模式、inputs 与描述、string_params 文件与描述、AI runtime/skill/ask_user_level、校验 |
-| `brook-author-workflow` | 引用 node id、DAG、节点 I/O 由节点声明、validate、已有项目不受影响 |
+| `brook-author-agent` | 单自动化模式、inputs 与描述、string_params 文件与描述、AI runtime/skill/ask_user_level、校验 |
+| `brook-author-workflow` | 引用 agent id、DAG、节点 I/O 由节点声明、validate、已有项目不受影响 |
 | `brook-author-blueprint` | segment 引用 workflow id、handoff/rework、validate |
 | `brook-operate-project` | 查快照、正确的 revision 选择、impact flow、状态动作、评论、文件、快照不可变 |
 

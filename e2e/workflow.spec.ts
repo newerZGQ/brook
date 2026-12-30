@@ -45,21 +45,21 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   await page.getByLabel('Initial content').fill('# Requirement Brief\nShort brief.');
   await page.getByRole('button', { name: 'Create file' }).click();
 
-  await page.goto(`/projects/${projectId}/nodes/requirement-intake`);
+  await page.goto(`/projects/${projectId}/agents/requirement-intake`);
   const submit = page.getByRole('button', { name: 'Submit', exact: true });
   await expect(submit).toBeEnabled({ timeout: 30_000 });
   await submit.click();
 
-  await page.goto(`/projects/${projectId}/nodes/prd-review`);
+  await page.goto(`/projects/${projectId}/agents/prd-review`);
   const approve = page.getByRole('button', { name: 'Approve', exact: true });
   await expect(approve).toBeEnabled({ timeout: 30_000 });
   await approve.click();
 
-  await page.goto(`/projects/${projectId}/nodes/technical-review`);
+  await page.goto(`/projects/${projectId}/agents/technical-review`);
   await expect(approve).toBeEnabled({ timeout: 30_000 });
   await approve.click();
 
-  await page.goto(`/projects/${projectId}/nodes/final-approval`);
+  await page.goto(`/projects/${projectId}/agents/final-approval`);
   await expect(approve).toBeEnabled({ timeout: 30_000 });
   await approve.click();
 
@@ -81,20 +81,20 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText('Approved').first()).toBeVisible();
 
-  // Manual retry is available from any passed node; cancel for this test.
-  await page.goto(`/projects/${projectId}/nodes/prd-draft`);
-  await page.getByRole('button', { name: 'Retry from this node…' }).click();
-  await expect(page.getByRole('heading', { name: 'Retry from this node' })).toBeVisible();
+  // Manual retry is available from any passed agent; cancel for this test.
+  await page.goto(`/projects/${projectId}/agents/prd-draft`);
+  await page.getByRole('button', { name: 'Retry from this agent…' }).click();
+  await expect(page.getByRole('heading', { name: 'Retry from this agent' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('heading', { name: 'Retry from this node' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Retry from this agent' })).toHaveCount(0);
 
   await page.goto('/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
   await expect(page.getByText('Inbox is empty')).toBeVisible();
 });
 
-test('workflow editor opens the shared node editor and saves a duplicated workflow', async ({ page }) => {
+test('workflow editor opens the shared agent editor and saves a duplicated workflow', async ({ page }) => {
   await page.goto('/workflows');
   await expect(page.getByRole('heading', { name: 'Workflow Library', level: 1 })).toBeVisible();
   const entry = page.locator('.card').filter({ hasText: 'Requirements Development' });
@@ -109,30 +109,30 @@ test('workflow editor opens the shared node editor and saves a duplicated workfl
     page.getByRole('heading', { name: /E2E Workflow/ }),
   ).toBeVisible();
 
-  await page.locator('.node-chip').filter({ hasText: 'PRD Draft' }).click();
-  await page.getByRole('link', { name: 'Edit node' }).click();
-  await expect(page).toHaveURL(/\/nodes\/prd-draft$/);
+  await page.locator('.agent-chip').filter({ hasText: 'PRD Draft' }).click();
+  await page.getByRole('link', { name: 'Edit agent' }).click();
+  await expect(page).toHaveURL(/\/agents\/prd-draft$/);
 
   await page.goto('/workflows/e2e-workflow');
   const sidebar = page.locator('.workflow-sidebar');
-  await expect(sidebar.getByRole('heading', { name: 'Add node', exact: true })).toHaveCount(0);
-  await expect(sidebar.getByRole('heading', { name: 'Nodes', exact: true })).toHaveCount(1);
-  await page.getByRole('button', { name: 'Add node', exact: true }).click();
-  const nodePicker = page.getByRole('dialog', { name: 'Add node' });
-  await expect(nodePicker).toBeVisible();
-  await nodePicker.getByLabel('Search nodes').fill('AI Draft');
-  await expect(nodePicker.locator('.node-picker-item')).toContainText('AI Draft');
-  await nodePicker.getByRole('button', { name: 'Done', exact: true }).click();
-  await expect(nodePicker).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Add agent', exact: true })).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Agents', exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Add agent', exact: true }).click();
+  const agentPicker = page.getByRole('dialog', { name: 'Add agent' });
+  await expect(agentPicker).toBeVisible();
+  await agentPicker.getByLabel('Search agents').fill('AI Draft');
+  await expect(agentPicker.locator('.agent-picker-item')).toContainText('AI Draft');
+  await agentPicker.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(agentPicker).toHaveCount(0);
   await page.getByLabel('Name', { exact: true }).fill('E2E Workflow Renamed');
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.getByText('Workflow saved.')).toBeVisible();
 });
 
-test('node editor chooses the agent from a dropdown of configured runtimes', async ({ page }) => {
-  await page.goto('/nodes/ai-draft');
+test('agent editor chooses the agent from a dropdown of configured runtimes', async ({ page }) => {
+  await page.goto('/agents/ai-draft');
   const agentField = page.locator('label.field').filter({
-    has: page.locator('.field-label', { hasText: /^Agent$/ }),
+    has: page.locator('.field-label', { hasText: /^Agent runtime$/ }),
   });
   const agentSelect = agentField.locator('select');
   await expect(agentSelect).toBeVisible();

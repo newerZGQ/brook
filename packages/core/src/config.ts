@@ -30,12 +30,11 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       'dsh-default': { runtime: 'dsh', options: {} },
       'codex-default': { runtime: 'codex', options: {} },
     },
-    env: {},
-    nodeWritableRoots: [],
+    context: { env: {}, paths: [] },
     ai: { concurrency: 1 },
     paths: {
       workflows: path.join(appDataDir, 'workflows'),
-      nodes: path.join(appDataDir, 'nodes'),
+      agents: path.join(appDataDir, 'agents'),
       blueprints: path.join(appDataDir, 'blueprints'),
       skills: path.join(appDataDir, 'skills'),
       projects: path.join(appDataDir, 'projects'),
@@ -77,7 +76,8 @@ async function migrateLegacyPathKeys(
 
   const pairs = [
     { legacy: 'templates', current: 'workflows', legacyDir: 'templates', currentDir: 'workflows' },
-    { legacy: 'nodeCards', current: 'nodes', legacyDir: 'node-cards', currentDir: 'nodes' },
+    { legacy: 'nodeCards', current: 'agents', legacyDir: 'node-cards', currentDir: 'agents' },
+    { legacy: 'nodes', current: 'agents', legacyDir: 'nodes', currentDir: 'agents' },
   ] as const;
 
   for (const pair of pairs) {
@@ -115,6 +115,39 @@ async function migrateLegacyPathKeys(
   return changed;
 }
 
+/**
+ * Move the pre-Context environment and writable-path configuration into the
+ * shared `context` block. Accepts both the old `nodeWritableRoots` spelling
+ * and the short-lived `agentWritableRoots` spelling.
+ */
+function migrateLegacyContext(raw: Record<string, unknown>): boolean {
+  if (!isRecord(raw.context)) raw.context = {};
+  const context = raw.context as Record<string, unknown>;
+  let changed = false;
+  if (raw.env !== undefined) {
+    if (context.env === undefined) context.env = raw.env;
+    delete raw.env;
+    changed = true;
+  }
+  const legacyRoots = raw.nodeWritableRoots ?? raw.agentWritableRoots;
+  if (legacyRoots !== undefined) {
+    if (context.paths === undefined && Array.isArray(legacyRoots)) {
+      context.paths = legacyRoots.map((entry) => {
+        const record = isRecord(entry) ? entry : {};
+        return {
+          path: typeof record.path === 'string' ? record.path : '',
+          desc: typeof record.desc === 'string' ? record.desc : '',
+          access: 'write',
+        };
+      });
+    }
+    delete raw.nodeWritableRoots;
+    delete raw.agentWritableRoots;
+    changed = true;
+  }
+  return changed;
+}
+
 export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -130,7 +163,9 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   let fileObject = YAML.parse(raw) ?? {};
   let migrated = false;
   if (isRecord(fileObject)) {
-    migrated = await migrateLegacyPathKeys(appDataDir, fileObject);
+    const pathsChanged = await migrateLegacyPathKeys(appDataDir, fileObject);
+    const contextChanged = migrateLegacyContext(fileObject);
+    migrated = pathsChanged || contextChanged;
     if (migrated) {
       await atomicWrite(configPath, toYaml(fileObject));
     }
@@ -139,7 +174,7 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
   }
   const parsed = applyEnvOverrides(appConfigSchema.parse(fileObject));
   parsed.paths.workflows = resolvePath(appDataDir, parsed.paths.workflows, path.join(appDataDir, 'workflows'));
-  parsed.paths.nodes = resolvePath(appDataDir, parsed.paths.nodes, path.join(appDataDir, 'nodes'));
+  parsed.paths.agents = resolvePath(appDataDir, parsed.paths.agents, path.join(appDataDir, 'agents'));
   parsed.paths.blueprints = resolvePath(
     appDataDir,
     parsed.paths.blueprints,
@@ -165,8 +200,6 @@ export async function saveAgentSettings(
   appDataDir: string,
   agentRuntimes: AppConfig['agentRuntimes'],
   agentProfiles: AppConfig['agentProfiles'],
-  env?: AppConfig['env'],
-  nodeWritableRoots?: AppConfig['nodeWritableRoots'],
 ): Promise<void> {
   await ensureDir(appDataDir);
   const configPath = path.join(appDataDir, 'config.yaml');
@@ -184,8 +217,31 @@ export async function saveAgentSettings(
   raw.schema = 'app-config/v1';
   raw.agentRuntimes = agentRuntimes;
   raw.agentProfiles = agentProfiles;
-  if (env !== undefined) raw.env = env;
-  if (nodeWritableRoots !== undefined) raw.nodeWritableRoots = nodeWritableRoots;
+  appConfigSchema.parse(raw);
+  await atomicWrite(configPath, toYaml(raw));
+  await fs.chmod(configPath, 0o600).catch(() => undefined);
+}
+
+/** Persist only the shared Context block while preserving other config fields. */
+export async function saveContextSettings(
+  appDataDir: string,
+  context: AppConfig['context'],
+): Promise<void> {
+  await ensureDir(appDataDir);
+  const configPath = path.join(appDataDir, 'config.yaml');
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = YAML.parse(await fs.readFile(configPath, 'utf8')) ?? {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.yaml must contain an object');
+    }
+    raw = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    raw = defaultAppConfig(appDataDir) as unknown as Record<string, unknown>;
+  }
+  raw.schema = 'app-config/v1';
+  raw.context = context;
   appConfigSchema.parse(raw);
   await atomicWrite(configPath, toYaml(raw));
   await fs.chmod(configPath, 0o600).catch(() => undefined);

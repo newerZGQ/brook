@@ -9,11 +9,12 @@ import type {
   InboxItem,
   LoopBudget,
   LoopSegmentState,
-  NodeState,
-  NodeDefinition,
+  AgentState,
+  AgentDefinition,
   Owner,
   ProjectMeta,
-  NodeSummary,
+  AgentSummary,
+  ContextView,
   ProjectStatus,
   ValidationResult,
   ProjectWorkflow,
@@ -29,7 +30,7 @@ import type {
 export interface ProjectResponse {
   project: ProjectMeta;
   workflow: ProjectWorkflow;
-  nodes: Record<string, NodeState>;
+  agents: Record<string, AgentState>;
   loops: Array<LoopSegmentState & { count: number; budget?: LoopBudget }>;
   comments: Record<string, Comment[]>;
   questions: Record<string, AgentQuestion[]>;
@@ -38,12 +39,12 @@ export interface ProjectResponse {
   corrupt: boolean;
 }
 
-export interface ProjectNodeSummary {
+export interface ProjectAgentSummary {
   id: string;
   title: string;
-  status: NodeState['status'];
+  status: AgentState['status'];
   round: number;
-  phase: NodeState['phase'] | null;
+  phase: AgentState['phase'] | null;
 }
 
 export interface ProjectSummary {
@@ -57,9 +58,9 @@ export interface ProjectSummary {
   startedAt: string | null;
   revision: number;
   corrupt: boolean;
-  nodes: ProjectNodeSummary[];
-  runningNodes: ProjectNodeSummary[];
-  failedNodes: ProjectNodeSummary[];
+  agents: ProjectAgentSummary[];
+  runningAgents: ProjectAgentSummary[];
+  failedAgents: ProjectAgentSummary[];
 }
 
 export interface IoAvailability {
@@ -87,11 +88,11 @@ export interface AttemptSummary {
   modelRoute?: Record<string, unknown>;
 }
 
-export interface NodeDetail {
+export interface AgentDetail {
   projectId: string;
-  nodeId: string;
-  definition: ProjectWorkflow['nodes'][number];
-  state: NodeState;
+  agentId: string;
+  definition: ProjectWorkflow['agents'][number];
+  state: AgentState;
   inputs: IoAvailability[];
   comments: Comment[];
   questions: AgentQuestion[];
@@ -131,8 +132,8 @@ export interface WorkflowSummary {
   name: string;
   revision: number;
   description?: string;
-  nodeCount: number;
-  nodeIds: string[];
+  agentCount: number;
+  agentIds: string[];
   loopCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
@@ -141,7 +142,7 @@ export interface WorkflowSummary {
 export interface ResolvedBlueprintSegmentView {
   key: string;
   workflow: WorkflowLibraryEntry;
-  nodes: NodeDefinition[];
+  agents: AgentDefinition[];
 }
 
 export interface BlueprintDetail {
@@ -212,7 +213,7 @@ export interface SystemInfo {
   appDataDir: string;
   configFile: string;
   workflowsDir: string;
-  nodesDir: string;
+  agentsDir: string;
   blueprintsDir: string;
   skillsDir: string;
   projectsDir: string;
@@ -230,4 +231,4 @@ export interface FileReadResult {
   mtime?: string;
 }
 
-export type { NodeSummary, WorkerInfo, WorkerPreset };
+export type { AgentSummary, ContextView, WorkerInfo, WorkerPreset };

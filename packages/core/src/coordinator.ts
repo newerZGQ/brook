@@ -1,22 +1,22 @@
 import {
   DEFAULT_AI_TIMEOUT_SECONDS,
   DEFAULT_COORDINATOR_MAX_CALLS,
-  type NodeState,
+  type AgentState,
   type ProjectCoordinator,
   type ProjectWorkflow,
-  type WorkflowNode,
+  type WorkflowAgent,
 } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
-import { segmentOfNode } from './workflow.js';
+import { segmentOfAgent } from './workflow.js';
 import { isHumanLocked } from './state-machine.js';
 
-export { segmentOfNode };
+export { segmentOfAgent };
 
-export function coordinatorForNode(
+export function coordinatorForAgent(
   workflow: ProjectWorkflow,
-  def: Pick<WorkflowNode, 'source_segment'>,
+  def: Pick<WorkflowAgent, 'source_segment'>,
 ): ProjectCoordinator | undefined {
-  const segment = segmentOfNode(def);
+  const segment = segmentOfAgent(def);
   return workflow.coordinators.find((coordinator) => coordinator.segment === segment);
 }
 
@@ -33,18 +33,18 @@ export function coordinatorTimeoutMs(coordinator: ProjectCoordinator): number {
 }
 
 /**
- * A retry started by the coordinator must not re-execute a node that a human
+ * A retry started by the coordinator must not re-execute an agent that a human
  * explicitly rejected, stopped, or cancelled. Rerunning any ancestor would also
- * rerun that node, so the whole target subtree is checked.
+ * rerun that agent, so the whole target subtree is checked.
  */
 export function coordinatorRetryBlockedBy(
   graph: WorkflowGraphInfo,
-  nodes: Map<string, NodeState>,
-  targetNodeId: string,
+  agents: Map<string, AgentState>,
+  targetAgentId: string,
 ): string | null {
-  for (const id of graph.downstream.get(targetNodeId) ?? [targetNodeId]) {
-    const node = nodes.get(id);
-    if (node && isHumanLocked(node)) return id;
+  for (const id of graph.downstream.get(targetAgentId) ?? [targetAgentId]) {
+    const agent = agents.get(id);
+    if (agent && isHumanLocked(agent)) return id;
   }
   return null;
 }

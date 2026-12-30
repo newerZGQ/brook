@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSettings,
+  ContextView,
   Blueprint,
   ConversationDetail,
   ConversationSummary,
-  NodeDefinition,
+  AgentDefinition,
   ProjectEvent,
   WorkflowDefinition,
 } from '@brook/contracts';
@@ -15,9 +16,9 @@ import type {
   FileListResponse,
   FileReadResult,
   InboxAggregate,
-  NodeDetail,
+  AgentDetail,
   ProfileInfo,
-  NodeSummary,
+  AgentSummary,
   BlueprintSummary,
   WorkerInfo,
   WorkerPreset,
@@ -63,14 +64,14 @@ export function useProject(projectId: string) {
   });
 }
 
-export function useNodeDetail(projectId: string, nodeId: string) {
+export function useAgentDetail(projectId: string, agentId: string) {
   return useQuery({
-    queryKey: ['node', projectId, nodeId],
+    queryKey: ['agent', projectId, agentId],
     queryFn: () =>
-      api<NodeDetail>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}`,
+      api<AgentDetail>(
+        `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}`,
       ),
-    enabled: !!projectId && !!nodeId,
+    enabled: !!projectId && !!agentId,
   });
 }
 
@@ -147,19 +148,19 @@ export function useSkill(skillId: string) {
   });
 }
 
-export function useNodes() {
+export function useAgents() {
   return useQuery({
-    queryKey: ['nodes'],
-    queryFn: async () => (await api<{ nodes: NodeSummary[] }>('/api/nodes')).nodes,
+    queryKey: ['agents'],
+    queryFn: async () => (await api<{ agents: AgentSummary[] }>('/api/agents')).agents,
   });
 }
 
-export function useNode(nodeId: string) {
+export function useAgent(agentId: string) {
   return useQuery({
-    queryKey: ['library-node', nodeId],
+    queryKey: ['library-agent', agentId],
     queryFn: () =>
-      api<NodeDefinition>(`/api/nodes/${encodeURIComponent(nodeId)}`),
-    enabled: !!nodeId,
+      api<AgentDefinition>(`/api/agents/${encodeURIComponent(agentId)}`),
+    enabled: !!agentId,
   });
 }
 
@@ -225,6 +226,13 @@ export function useConversation(conversationId: string | undefined) {
       api<ConversationDetail>(`/api/conversations/${encodeURIComponent(conversationId ?? '')}`),
     enabled: !!conversationId,
     refetchInterval: (query) => (query.state.data?.running ? 700 : false),
+  });
+}
+
+export function useContextView() {
+  return useQuery({
+    queryKey: ['context'],
+    queryFn: () => api<ContextView>('/api/context'),
   });
 }
 

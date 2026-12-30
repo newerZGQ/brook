@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const askUserLevelSchema = z.enum(['off', 'low', 'medium', 'high']);
 export type AskUserLevel = z.infer<typeof askUserLevelSchema>;
 
-/** Hard cap on agent questions per node round for each level. */
+/** Hard cap on agent questions per agent round for each level. */
 export const ASK_USER_LEVEL_LIMITS: Record<AskUserLevel, number> = {
   off: 0,
   low: 1,
@@ -48,7 +48,7 @@ export type AgentQuestionCloseReason = z.infer<typeof agentQuestionCloseReasonSc
 export const agentQuestionSchema = z.object({
   schema: z.literal('agent-question/v1'),
   id: z.string().min(1),
-  node_id: z.string().min(1),
+  agent_id: z.string().min(1),
   round: z.number().int().nonnegative(),
   attempt_id: z.string().min(1),
   attempt: z.number().int().positive(),

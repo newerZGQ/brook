@@ -8,7 +8,7 @@ export const skillIdSchema = z
 export type SkillId = z.infer<typeof skillIdSchema>;
 
 /**
- * A reusable block of instructions selected by AI nodes. Skills are stored in
+ * A reusable block of instructions selected by AI agents. Skills are stored in
  * the application-level skill library and are resolved into project snapshots
  * when a project is created.
  */
@@ -28,6 +28,6 @@ export const skillSummarySchema = z.object({
   revision: z.number().int().positive(),
   description: z.string().optional(),
   instructionsBytes: z.number().int().nonnegative(),
-  usedByNodes: z.number().int().nonnegative().default(0),
+  usedByAgents: z.number().int().nonnegative().default(0),
 });
 export type SkillSummary = z.infer<typeof skillSummarySchema>;

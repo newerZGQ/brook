@@ -13,22 +13,22 @@ import {
 } from '@brook/agent-runtime';
 import { atomicWrite, ensureDir } from './fs.js';
 
-/** Internal runtime id; script nodes do not choose a configurable agent runtime. */
+/** Internal runtime id; script agents do not choose a configurable agent runtime. */
 export const SCRIPT_RUNTIME_ID = '__brook_script__';
 export const SCRIPT_ADAPTER_VERSION = '0.4.0';
 
 const OUTPUT_LIMIT = 64 * 1024;
 const ABORT_GRACE_MS = 1500;
-// Node 24 needs --experimental-transform-types for TypeScript enum/namespace
-// syntax and still accepts the flag. Node 26 removed the flag; its default
+// Agent 24 needs --experimental-transform-types for TypeScript enum/namespace
+// syntax and still accepts the flag. Agent 26 removed the flag; its default
 // type-stripping path runs ordinary .mts scripts without it.
-const NODE_TYPE_ARGS = process.allowedNodeEnvironmentFlags.has('--experimental-transform-types')
+const AGENT_TYPE_ARGS = process.allowedNodeEnvironmentFlags.has('--experimental-transform-types')
   ? ['--experimental-transform-types']
   : [];
 
 /**
  * The fixed runner gives every script a small typed-by-example context while
- * still running the owner's module as ordinary Node TypeScript. Top-level
+ * still running the owner's module as ordinary Agent TypeScript. Top-level
  * scripts keep working; a default (or named `run`) export receives `ctx`.
  */
 const RUNNER_SOURCE = `import { promises as fs } from 'node:fs';
@@ -124,7 +124,7 @@ const ALLOWED_ENV = [
   'NO_PROXY',
   'ALL_PROXY',
   'SSL_CERT_FILE',
-  'NODE_EXTRA_CA_CERTS',
+  'AGENT_EXTRA_CA_CERTS',
   'SYSTEMROOT',
   'COMSPEC',
   'PATHEXT',
@@ -158,8 +158,8 @@ function buildChildEnv(
   Object.assign(env, {
     BROOK_PROJECT_ID: request.projectId,
     BROOK_PROJECT_NAME: request.task.projectName,
-    BROOK_NODE_ID: request.nodeId,
-    BROOK_NODE_TITLE: request.task.nodeTitle,
+    BROOK_AGENT_ID: request.agentId,
+    BROOK_AGENT_TITLE: request.task.agentTitle,
     BROOK_ROUND: String(request.round),
     BROOK_ATTEMPT: String(request.attempt),
     BROOK_PASS_METHOD: request.task.passMethod,
@@ -237,8 +237,8 @@ export class ScriptRuntime implements AgentRuntime {
         {
           projectId: request.projectId,
           projectName: request.task.projectName,
-          nodeId: request.nodeId,
-          nodeTitle: request.task.nodeTitle,
+          agentId: request.agentId,
+          agentTitle: request.task.agentTitle,
           round: request.round,
           attempt: request.attempt,
           passMethod: request.task.passMethod,
@@ -252,7 +252,7 @@ export class ScriptRuntime implements AgentRuntime {
 
     const child = spawn(
       process.execPath,
-      [...NODE_TYPE_ARGS, path.join(scriptDir, 'runner.mjs')],
+      [...AGENT_TYPE_ARGS, path.join(scriptDir, 'runner.mjs')],
       {
         cwd: request.materials.workspaceDir,
         env: buildChildEnv(request, options.env),

@@ -24,12 +24,12 @@ export const WORKER_PROFILE_BUNDLES = ['@deepseek-ai/dsh-sdk-minimal'] as const;
 export const WORKER_PROFILE_MARKER = 'Managed by Brook DSH adapter';
 
 export const WORKER_PROFILE_PERSONA =
-  'You are a workflow worker executing exactly one declared workflow node attempt. Work inside the provided workspace or any additional writable directories the task allows. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
+  'You are a workflow worker executing exactly one declared workflow agent attempt. Work inside the provided workspace or any additional writable directories the task allows. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
 
 export function workerProfilePatch(credentialsPath?: string): string {
   return `# ${WORKER_PROFILE_MARKER}
 # Standalone sdk-minimal worker profile with native file and shell tools
-# confined to the node's workspace plus per-attempt writable roots.
+# confined to the agent's workspace plus per-attempt writable roots.
 # Brook workflow_* tools are also mounted.
 - id: filesystem
   disabled: true
@@ -139,10 +139,10 @@ export function resolveConversationWritableRoots(options: DshAgentRuntimeOptions
  */
 export function chatProfilePatch(
   credentialsPath?: string,
-  writableRoots: string[] = [],
+  contextPaths: string[] = [],
 ): string {
   const fileAndShellTools =
-    writableRoots.length === 0
+    contextPaths.length === 0
       ? `# Conversation-only sdk-minimal profile. Native shell and filesystem tools are
 # disabled; model writes go through the per-turn Brook MCP tool bridge.
 - id: persistent-bash
@@ -180,11 +180,11 @@ export function chatProfilePatch(
     mode: workspace-write
     workspaceRoot: !!js process.cwd()
     additionalWritableRoots:
-${writableRoots.map((root) => `      - ${JSON.stringify(root)}`).join('\n')}
+${contextPaths.map((root) => `      - ${JSON.stringify(root)}`).join('\n')}
 `;
   return `# ${CHAT_PROFILE_MARKER}
 ${fileAndShellTools}- insert:
-${writableRoots.length > 0 ? `    # Replace fs-local with the sandbox-enforcing backend. A loader patch\n    # cannot rename an existing row, so disable it and insert the provider.\n    - id: brook-conversation-filesystem\n      name: "@deepseek-ai/dsh-fs-sandbox"\n      config:\n        cwd: !!js process.cwd()\n` : ''}    # Resolve deployment-layer credentials when the profile home is separate.
+${contextPaths.length > 0 ? `    # Replace fs-local with the sandbox-enforcing backend. A loader patch\n    # cannot rename an existing row, so disable it and insert the provider.\n    - id: brook-conversation-filesystem\n      name: "@deepseek-ai/dsh-fs-sandbox"\n      config:\n        cwd: !!js process.cwd()\n` : ''}    # Resolve deployment-layer credentials when the profile home is separate.
     # This uses the same DSH credentials store as the workflow worker profile.
     - id: credentials
       name: "@deepseek-ai/dsh-credentials-local"
@@ -232,7 +232,7 @@ export function ensureChatProfile(options: DshAgentRuntimeOptions): ChatProfileI
     if (!existsSync(workspacePath)) {
       writeFileSync(
         workspacePath,
-        'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n',
+        'packages:\n  - .\n\nagentLinker: hoisted\nautoInstallPeers: false\n',
       );
     }
   }
@@ -369,7 +369,7 @@ export function ensureWorkerProfile(
     if (!existsSync(workspacePath)) {
       writeFileSync(
         workspacePath,
-        'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n',
+        'packages:\n  - .\n\nagentLinker: hoisted\nautoInstallPeers: false\n',
       );
     }
   }

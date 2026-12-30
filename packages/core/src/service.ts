@@ -8,14 +8,14 @@ import type {
   Comment,
   CreateProjectInput,
   InboxItem,
-  NodeState,
+  AgentState,
   ProjectEvent,
   ProjectMeta,
   ProjectSource,
   ProjectStatus,
   SseEvent,
-  NodeSummary,
-  NodeDefinition,
+  AgentSummary,
+  AgentDefinition,
   Skill,
   SkillSummary,
   ValidationIssue,
@@ -24,6 +24,8 @@ import type {
   WorkflowDefinition,
   WorkflowDetail,
   WorkflowLibraryEntry,
+  ContextUpdate,
+  ContextView,
 } from '@brook/contracts';
 import {
   blueprintSchema,
@@ -52,14 +54,14 @@ import {
   toYaml,
 } from './fs.js';
 import { WorkflowLibrary } from './workflow-library.js';
-import { NodeLibrary } from './node-library.js';
+import { AgentLibrary } from './agent-library.js';
 import { BlueprintLibrary } from './blueprint-library.js';
 import { SkillLibrary } from './skill-library.js';
 import {
   analyzeGraph,
   resolveWorkflowEntry,
 } from './workflow.js';
-import { saveAgentSettings } from './config.js';
+import { saveAgentSettings, saveContextSettings } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
   compileBlueprint,
@@ -76,6 +78,7 @@ import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
+import { ContextManager, buildContextView } from './context.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -105,12 +108,12 @@ interface ProjectRegistryFile {
   projects: ProjectRegistryEntry[];
 }
 
-export interface ProjectNodeSummary {
+export interface ProjectAgentSummary {
   id: string;
   title: string;
-  status: NodeState['status'];
+  status: AgentState['status'];
   round: number;
-  phase: NodeState['phase'] | null;
+  phase: AgentState['phase'] | null;
 }
 
 export interface ProjectSummary {
@@ -124,9 +127,9 @@ export interface ProjectSummary {
   startedAt: string | null;
   revision: number;
   corrupt: boolean;
-  nodes: ProjectNodeSummary[];
-  runningNodes: ProjectNodeSummary[];
-  failedNodes: ProjectNodeSummary[];
+  agents: ProjectAgentSummary[];
+  runningAgents: ProjectAgentSummary[];
+  failedAgents: ProjectAgentSummary[];
 }
 
 export interface RuntimeInfo {
@@ -157,8 +160,8 @@ export interface WorkflowSummary {
   name: string;
   revision: number;
   description?: string;
-  nodeCount: number;
-  nodeIds: string[];
+  agentCount: number;
+  agentIds: string[];
   loopCount: number;
   usedByBlueprints: number;
   validation: ValidationResult;
@@ -167,7 +170,7 @@ export interface WorkflowSummary {
 export interface ResolvedBlueprintSegmentView {
   key: string;
   workflow: WorkflowLibraryEntry;
-  nodes: NodeDefinition[];
+  agents: AgentDefinition[];
 }
 
 export interface BlueprintDetail {
@@ -176,10 +179,10 @@ export interface BlueprintDetail {
   validation: ValidationResult;
 }
 
-function initialState(nodeId: string, now: string): NodeState {
+function initialState(agentId: string, now: string): AgentState {
   return {
-    schema: 'node-state/v1',
-    node_id: nodeId,
+    schema: 'agent-state/v1',
+    agent_id: agentId,
     status: 'not_run',
     round: 0,
     phase: null,
@@ -207,7 +210,8 @@ function ownerDisplayName(): string {
 export class ProductService {
   readonly skills: SkillLibrary;
   readonly workflows: WorkflowLibrary;
-  readonly nodes: NodeLibrary;
+  readonly agents: AgentLibrary;
+  readonly context: ContextManager;
   readonly blueprints: BlueprintLibrary;
   readonly workerPresets: WorkerPresetLibrary;
   readonly attempts = new AttemptRegistry();
@@ -225,11 +229,12 @@ export class ProductService {
     this.appDataDir = options.appDataDir;
     this.projectRoot = options.config.paths.projects ?? path.join(options.appDataDir, 'projects');
     this.registryFile = path.join(options.appDataDir, 'projects.json');
+    this.context = ContextManager.fromConfig(options.config);
     this.skills = new SkillLibrary({
       dir: options.config.paths.skills ?? path.join(options.appDataDir, 'skills'),
     });
-    this.nodes = new NodeLibrary({
-      dir: options.config.paths.nodes ?? path.join(options.appDataDir, 'nodes'),
+    this.agents = new AgentLibrary({
+      dir: options.config.paths.agents ?? path.join(options.appDataDir, 'agents'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
       skillIds: () => [...this.skillIdsCache],
@@ -243,8 +248,8 @@ export class ProductService {
     this.workerPresets = new WorkerPresetLibrary(
       path.join(options.appDataDir, 'worker-presets.json'),
     );
-    // Script workers use an internal runtime; they are configured on nodes and
-    // nodes, not as an entry in agentRuntimes.
+    // Script workers use an internal runtime; they are configured on agents and
+    // agents, not as an entry in agentRuntimes.
     if (!this.options.runtimes.get(SCRIPT_RUNTIME_ID)) {
       this.options.runtimes.register(SCRIPT_RUNTIME_ID, new ScriptRuntime());
     }
@@ -271,7 +276,7 @@ export class ProductService {
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
     await this.skills.init();
     await this.refreshSkillIds();
-    await this.nodes.init();
+    await this.agents.init();
     await this.workflows.init();
     await this.blueprints.init();
     await this.workerPresets.init();
@@ -312,11 +317,11 @@ export class ProductService {
     };
   }
 
-  private async loadNodeMap(ids: string[]): Promise<Map<string, NodeDefinition>> {
-    const map = new Map<string, NodeDefinition>();
+  private async loadAgentMap(ids: string[]): Promise<Map<string, AgentDefinition>> {
+    const map = new Map<string, AgentDefinition>();
     for (const id of new Set(ids)) {
       try {
-        map.set(id, await this.nodes.get(id));
+        map.set(id, await this.agents.get(id));
       } catch {
         // resolveWorkflowEntry reports the missing reference by id.
       }
@@ -326,16 +331,16 @@ export class ProductService {
 
   private async resolveWorkflowModel(entry: WorkflowLibraryEntry): Promise<{
     workflow?: WorkflowDefinition;
-    nodes: NodeDefinition[];
+    agents: AgentDefinition[];
     result: ValidationResult;
   }> {
-    const nodeMap = await this.loadNodeMap(entry.nodes);
-    const outcome = resolveWorkflowEntry(entry, nodeMap, this.workflowValidationOptions());
+    const agentMap = await this.loadAgentMap(entry.agents);
+    const outcome = resolveWorkflowEntry(entry, agentMap, this.workflowValidationOptions());
     return {
       workflow: outcome.workflow,
-      nodes: entry.nodes
-        .map((id) => nodeMap.get(id))
-        .filter((node): node is NodeDefinition => Boolean(node)),
+      agents: entry.agents
+        .map((id) => agentMap.get(id))
+        .filter((agent): agent is AgentDefinition => Boolean(agent)),
       result: outcome.result,
     };
   }
@@ -377,7 +382,7 @@ export class ProductService {
       segments.push({
         key: segment.key,
         workflow: entry,
-        nodes: resolution.nodes,
+        agents: resolution.agents,
       });
       if (!resolution.workflow || !resolution.result.valid) {
         errors.push(
@@ -425,20 +430,20 @@ export class ProductService {
   }
 
   private async assertSkillUnused(id: string): Promise<void> {
-    const nodes = await this.nodes.list();
-    const users = nodes.filter((node) => node.ai?.skills?.includes(id));
+    const agents = await this.agents.list();
+    const users = agents.filter((agent) => agent.ai?.skills?.includes(id));
     if (users.length > 0) {
-      throw preconditionFailed(`skill "${id}" is used by nodes`, {
-        nodes: users.map((node) => ({ id: node.id, name: node.name })),
+      throw preconditionFailed(`skill "${id}" is used by agents`, {
+        agents: users.map((agent) => ({ id: agent.id, name: agent.name })),
       });
     }
   }
 
-  private async assertNodeUnused(id: string): Promise<void> {
+  private async assertAgentUnused(id: string): Promise<void> {
     const workflows = await this.workflows.list();
-    const users = workflows.filter((workflow) => workflow.nodes.includes(id));
+    const users = workflows.filter((workflow) => workflow.agents.includes(id));
     if (users.length > 0) {
-      throw preconditionFailed(`node "${id}" is used by workflows`, {
+      throw preconditionFailed(`agent "${id}" is used by workflows`, {
         workflows: users.map((workflow) => ({ id: workflow.id, name: workflow.name })),
       });
     }
@@ -544,7 +549,7 @@ export class ProductService {
 
   private resolveAgent(ai: AiSpec): ResolvedAgentProfile {
     // New definitions select an agent runtime directly and carry model options
-    // on the node itself. A runtime id wins over a same-named legacy profile.
+    // on the agent itself. A runtime id wins over a same-named legacy profile.
     const directRuntime = this.options.runtimes.get(ai.agent);
     if (directRuntime) {
       const options: Record<string, unknown> = {};
@@ -615,7 +620,7 @@ export class ProductService {
     queueMicrotask(() => {
       for (const actor of this.actors.values()) {
         void actor.wakeWaitingForWorkers().catch((err) => {
-          this.options.log?.('failed to wake worker-waiting nodes', {
+          this.options.log?.('failed to wake worker-waiting agents', {
             error: String((err as Error).message ?? err),
           });
         });
@@ -655,8 +660,8 @@ export class ProductService {
           ? this.resolveWorkerAgent(ai, targetWorker)
           : this.resolveAgent(ai),
       workerAvailable: (worker) => this.workers.isAvailable(worker),
-      resolveEnvironment: () => this.options.config.env,
-      resolveWritableRoots: () => this.options.config.nodeWritableRoots ?? [],
+      resolveEnvironment: () => this.context.environment(),
+      resolveContextPaths: () => this.context.writablePaths(),
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -704,8 +709,8 @@ export class ProductService {
         name: workflow.name,
         revision: workflow.revision,
         ...(workflow.description ? { description: workflow.description } : {}),
-        nodeCount: workflow.nodes.length,
-        nodeIds: workflow.nodes,
+        agentCount: workflow.agents.length,
+        agentIds: workflow.agents,
         loopCount: workflow.loop?.count ?? 1,
         usedByBlueprints: blueprints.filter((blueprint) =>
           blueprint.segments.some((segment) => segment.workflow_id === workflow.id),
@@ -724,7 +729,7 @@ export class ProductService {
         errors: resolution.result.errors,
       });
     }
-    return { workflow, nodes: resolution.nodes };
+    return { workflow, agents: resolution.agents };
   }
 
   async validateWorkflow(input: unknown): Promise<ValidationResult> {
@@ -852,52 +857,52 @@ export class ProductService {
   }
 
   // ---------------------------------------------------------------------------
-  // Nodes
+  // Agents
   // ---------------------------------------------------------------------------
 
-  async listNodes(): Promise<NodeSummary[]> {
-    const nodes = await this.nodes.list();
+  async listAgents(): Promise<AgentSummary[]> {
+    const agents = await this.agents.list();
     const workflows = await this.workflows.list();
-    return nodes.map((node) => {
-      const usedByWorkflows = workflows.filter((workflow) => workflow.nodes.includes(node.id)).length;
-      return { ...node, usedByWorkflows };
+    return agents.map((agent) => {
+      const usedByWorkflows = workflows.filter((workflow) => workflow.agents.includes(agent.id)).length;
+      return { ...agent, usedByWorkflows };
     });
   }
 
-  async getNode(id: string): Promise<NodeDefinition> {
-    return this.nodes.get(id);
+  async getAgent(id: string): Promise<AgentDefinition> {
+    return this.agents.get(id);
   }
 
-  validateNode(input: unknown): ValidationResult {
-    return this.nodes.validate(input);
+  validateAgent(input: unknown): ValidationResult {
+    return this.agents.validate(input);
   }
 
-  async createNode(input: unknown): Promise<NodeDefinition> {
-    const node = await this.nodes.create(input);
-    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
-    return node;
+  async createAgent(input: unknown): Promise<AgentDefinition> {
+    const agent = await this.agents.create(input);
+    this.options.emitSse({ type: 'agent.changed', at: new Date().toISOString() });
+    return agent;
   }
 
-  async updateNode(
+  async updateAgent(
     id: string,
     input: unknown,
     expectedRevision?: number,
-  ): Promise<NodeDefinition> {
-    const node = await this.nodes.update(id, input, expectedRevision);
-    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
-    return node;
+  ): Promise<AgentDefinition> {
+    const agent = await this.agents.update(id, input, expectedRevision);
+    this.options.emitSse({ type: 'agent.changed', at: new Date().toISOString() });
+    return agent;
   }
 
-  async duplicateNode(id: string, newId?: string, name?: string): Promise<NodeDefinition> {
-    const node = await this.nodes.duplicate(id, newId, name);
-    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
-    return node;
+  async duplicateAgent(id: string, newId?: string, name?: string): Promise<AgentDefinition> {
+    const agent = await this.agents.duplicate(id, newId, name);
+    this.options.emitSse({ type: 'agent.changed', at: new Date().toISOString() });
+    return agent;
   }
 
-  async deleteNode(id: string, expectedRevision?: number): Promise<void> {
-    await this.assertNodeUnused(id);
-    await this.nodes.delete(id, expectedRevision);
-    this.options.emitSse({ type: 'node.changed', at: new Date().toISOString() });
+  async deleteAgent(id: string, expectedRevision?: number): Promise<void> {
+    await this.assertAgentUnused(id);
+    await this.agents.delete(id, expectedRevision);
+    this.options.emitSse({ type: 'agent.changed', at: new Date().toISOString() });
   }
 
   // ---------------------------------------------------------------------------
@@ -906,14 +911,14 @@ export class ProductService {
 
   async listSkills(): Promise<SkillSummary[]> {
     const skills = await this.skills.list();
-    const nodes = await this.nodes.list();
+    const agents = await this.agents.list();
     return skills.map((skill) => ({
       id: skill.id,
       name: skill.name,
       revision: skill.revision,
       ...(skill.description ? { description: skill.description } : {}),
       instructionsBytes: Buffer.byteLength(skill.instructions, 'utf8'),
-      usedByNodes: nodes.filter((node) => node.ai?.skills?.includes(skill.id)).length,
+      usedByAgents: agents.filter((agent) => agent.ai?.skills?.includes(skill.id)).length,
     }));
   }
 
@@ -991,7 +996,7 @@ export class ProductService {
 
     const skillIds = [
       ...new Set(
-        workflow.nodes.flatMap((node) => node.ai?.skills ?? []),
+        workflow.agents.flatMap((agent) => agent.ai?.skills ?? []),
       ),
     ];
     const skillSnapshots: Array<{
@@ -1041,20 +1046,20 @@ export class ProductService {
     const workspaceDir = path.join(dir, 'workspace');
     await ensureDir(path.join(workspaceDir, 'records'));
     const parameterFiles = new Map<string, string>();
-    for (const node of workflow.nodes) {
-      if (!node.string_params) continue;
+    for (const agent of workflow.agents) {
+      if (!agent.string_params) continue;
       const values = Object.fromEntries(
-        node.string_params.entries.map((entry) => [entry.name, entry.value]),
+        agent.string_params.entries.map((entry) => [entry.name, entry.value]),
       );
       parameterFiles.set(
-        node.string_params.path,
+        agent.string_params.path,
         `${JSON.stringify(values, null, 2)}\n`,
       );
     }
     for (const [relPath, content] of parameterFiles) {
       await atomicWrite(await safeResolve(workspaceDir, relPath), content);
     }
-    await ensureDir(path.join(progressDir, 'nodes'));
+    await ensureDir(path.join(progressDir, 'agents'));
     await ensureDir(path.join(progressDir, 'comments'));
     await ensureDir(path.join(progressDir, 'questions'));
     await ensureDir(path.join(progressDir, 'inbox'));
@@ -1066,12 +1071,12 @@ export class ProductService {
     }
     await atomicWrite(path.join(progressDir, 'workflow.yaml'), workflowRaw);
     await atomicWrite(path.join(progressDir, 'project.yaml'), toYaml(meta));
-    const nodes = new Map<string, NodeState>();
-    for (const def of workflow.nodes) {
+    const agents = new Map<string, AgentState>();
+    for (const def of workflow.agents) {
       const state = initialState(def.id, now);
-      nodes.set(def.id, state);
+      agents.set(def.id, state);
       await atomicWrite(
-        path.join(progressDir, 'nodes', def.id, 'node.yaml'),
+        path.join(progressDir, 'agents', def.id, 'agent.yaml'),
         toYaml(state),
       );
     }
@@ -1091,7 +1096,7 @@ export class ProductService {
       path.join(progressDir, 'events.jsonl'),
       [JSON.stringify(createdEvent)],
     );
-    const inbox = buildInbox(meta, workflow, nodes, now);
+    const inbox = buildInbox(meta, workflow, agents, now);
     await atomicWrite(path.join(progressDir, 'inbox', 'inbox.json'), toJson(inbox));
 
     this.registry.projects.push({
@@ -1112,14 +1117,14 @@ export class ProductService {
       const actor = this.actors.get(entry.id);
       if (!actor) continue;
       const snapshot = actor.getSnapshot();
-      const nodes: ProjectNodeSummary[] = snapshot.workflow.nodes.map((def) => {
-        const node = snapshot.nodes[def.id];
+      const agents: ProjectAgentSummary[] = snapshot.workflow.agents.map((def) => {
+        const agent = snapshot.agents[def.id];
         return {
           id: def.id,
           title: def.title,
-          status: node?.status ?? 'not_run',
-          round: node?.round ?? 0,
-          phase: node?.phase ?? null,
+          status: agent?.status ?? 'not_run',
+          round: agent?.round ?? 0,
+          phase: agent?.phase ?? null,
         };
       });
       out.push({
@@ -1133,9 +1138,9 @@ export class ProductService {
         startedAt: snapshot.project.started_at,
         revision: snapshot.project.revision,
         corrupt: snapshot.corrupt,
-        nodes,
-        runningNodes: nodes.filter((n) => n.status === 'running'),
-        failedNodes: nodes.filter((n) => n.status === 'failed'),
+        agents,
+        runningAgents: agents.filter((n) => n.status === 'running'),
+        failedAgents: agents.filter((n) => n.status === 'failed'),
       });
     }
     out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1170,7 +1175,7 @@ export class ProductService {
     }
     items.sort(
       (a, b) =>
-        inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle),
+        inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.agentTitle.localeCompare(b.agentTitle),
     );
     return { schema: 'inbox/v1', generated_at: new Date().toISOString(), items };
   }
@@ -1248,13 +1253,13 @@ export class ProductService {
     }
   }
 
-  private async preflightProfilesForNodes(
+  private async preflightProfilesForAgents(
     snapshot: ProjectSnapshot,
-    nodeIds: string[],
+    agentIds: string[],
   ): Promise<void> {
     const agents = new Map<string, AiSpec>();
-    for (const nodeId of nodeIds) {
-      const def = snapshot.workflow.nodes.find((n) => n.id === nodeId);
+    for (const agentId of agentIds) {
+      const def = snapshot.workflow.agents.find((n) => n.id === agentId);
       if (!def?.ai) continue;
       agents.set(JSON.stringify(def.ai), def.ai);
     }
@@ -1265,7 +1270,7 @@ export class ProductService {
 
   private workflowGraph(snapshot: ProjectSnapshot) {
     return analyzeGraph(
-      snapshot.workflow.nodes.map((n) => n.id),
+      snapshot.workflow.agents.map((n) => n.id),
       snapshot.workflow.edges,
     );
   }
@@ -1273,7 +1278,7 @@ export class ProductService {
   private async preflightAction(
     projectId: string,
     action: 'start' | 'retry',
-    nodeId?: string,
+    agentId?: string,
   ): Promise<void> {
     const snapshot = this.getProjectSnapshot(projectId);
     if (snapshot.corrupt) return;
@@ -1284,12 +1289,12 @@ export class ProductService {
       if (!snapshot.project.started_at) {
         for (const entryId of graph.entryIds) ids.add(entryId);
       }
-    } else if (action === 'retry' && nodeId) {
-      for (const id of graph.downstream.get(nodeId) ?? [nodeId]) {
+    } else if (action === 'retry' && agentId) {
+      for (const id of graph.downstream.get(agentId) ?? [agentId]) {
         ids.add(id);
       }
     }
-    await this.preflightProfilesForNodes(snapshot, [...ids]);
+    await this.preflightProfilesForAgents(snapshot, [...ids]);
   }
 
   // ---------------------------------------------------------------------------
@@ -1303,71 +1308,71 @@ export class ProductService {
     return actor.getSnapshot();
   }
 
-  async submitNode(
+  async submitAgent(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     expectedRevision: number,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.submit(nodeId, expectedRevision);
+    await actor.submit(agentId, expectedRevision);
     return actor.getSnapshot();
   }
 
-  async approveNode(
+  async approveAgent(
     projectId: string,
-    nodeId: string,
-    expectedRevision: number,
-    comment?: string,
-  ): Promise<ProjectSnapshot> {
-    const actor = this.getActorOrThrow(projectId);
-    await actor.approve(nodeId, expectedRevision, comment);
-    return actor.getSnapshot();
-  }
-
-  async rejectNode(
-    projectId: string,
-    nodeId: string,
+    agentId: string,
     expectedRevision: number,
     comment?: string,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.reject(nodeId, expectedRevision, comment);
+    await actor.approve(agentId, expectedRevision, comment);
     return actor.getSnapshot();
   }
 
-  async retryNode(
+  async rejectAgent(
     projectId: string,
-    nodeId: string,
+    agentId: string,
+    expectedRevision: number,
+    comment?: string,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.reject(agentId, expectedRevision, comment);
+    return actor.getSnapshot();
+  }
+
+  async retryAgent(
+    projectId: string,
+    agentId: string,
     expectedRevision: number,
     note?: string,
   ): Promise<ProjectSnapshot> {
-    await this.preflightAction(projectId, 'retry', nodeId);
+    await this.preflightAction(projectId, 'retry', agentId);
     const actor = this.getActorOrThrow(projectId);
-    await actor.retry(nodeId, expectedRevision, note);
+    await actor.retry(agentId, expectedRevision, note);
     return actor.getSnapshot();
   }
 
   async triggerCoordinator(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     expectedRevision: number,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.triggerCoordinator(nodeId, expectedRevision);
+    await actor.triggerCoordinator(agentId, expectedRevision);
     return actor.getSnapshot();
   }
 
-  async addComment(projectId: string, nodeId: string, body: string): Promise<Comment> {
-    return this.getActorOrThrow(projectId).addComment(nodeId, body);
+  async addComment(projectId: string, agentId: string, body: string): Promise<Comment> {
+    return this.getActorOrThrow(projectId).addComment(agentId, body);
   }
 
   async setCommentStatus(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     commentId: string,
     status: 'open' | 'resolved',
   ): Promise<Comment> {
-    return this.getActorOrThrow(projectId).setCommentStatus(nodeId, commentId, status);
+    return this.getActorOrThrow(projectId).setCommentStatus(agentId, commentId, status);
   }
 
   async askQuestion(
@@ -1388,33 +1393,33 @@ export class ProductService {
 
   async answerQuestion(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     questionId: string,
     expectedRevision: number,
     answer: string,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.answerQuestion(nodeId, questionId, expectedRevision, answer);
+    await actor.answerQuestion(agentId, questionId, expectedRevision, answer);
     return actor.getSnapshot();
   }
 
   async stopAgent(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     expectedRevision: number,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.stopAgent(nodeId, expectedRevision);
+    await actor.stopAgent(agentId, expectedRevision);
     return actor.getSnapshot();
   }
 
   async cancelWaiting(
     projectId: string,
-    nodeId: string,
+    agentId: string,
     expectedRevision: number,
   ): Promise<ProjectSnapshot> {
     const actor = this.getActorOrThrow(projectId);
-    await actor.cancelWaitingForWorker(nodeId, expectedRevision);
+    await actor.cancelWaitingForWorker(agentId, expectedRevision);
     return actor.getSnapshot();
   }
 
@@ -1432,6 +1437,25 @@ export class ProductService {
     return this.attempts;
   }
 
+  // ---------------------------------------------------------------------------
+  // Context: all environment, path, and file resources available to agents
+  // ---------------------------------------------------------------------------
+
+  async getContext(): Promise<ContextView> {
+    return buildContextView(
+      this.context.environment(),
+      this.context.paths(),
+      await this.agents.list(),
+    );
+  }
+
+  async updateContext(input: ContextUpdate): Promise<ContextView> {
+    this.context.applyUpdate(input);
+    await saveContextSettings(this.appDataDir, this.options.config.context);
+    this.options.emitSse({ type: 'context.changed', at: new Date().toISOString() });
+    return this.getContext();
+  }
+
   /**
    * Save agent runtime/profile configuration and swap runtime instances for
    * future attempts. Already-running attempts keep the runtime object they
@@ -1440,8 +1464,6 @@ export class ProductService {
   async applyAgentSettings(
     agentRuntimes: AppConfig['agentRuntimes'],
     agentProfiles: AppConfig['agentProfiles'],
-    env?: AppConfig['env'],
-    nodeWritableRoots?: AppConfig['nodeWritableRoots'],
   ): Promise<void> {
     const replacements: Array<[string, AgentRuntime]> = [];
     if (this.options.createRuntime) {
@@ -1461,15 +1483,9 @@ export class ProductService {
       this.appDataDir,
       agentRuntimes,
       agentProfiles,
-      env,
-      nodeWritableRoots,
     );
     this.options.config.agentRuntimes = agentRuntimes;
     this.options.config.agentProfiles = agentProfiles;
-    if (env !== undefined) this.options.config.env = structuredClone(env);
-    if (nodeWritableRoots !== undefined) {
-      this.options.config.nodeWritableRoots = [...nodeWritableRoots];
-    }
     for (const [id, runtime] of replacements) {
       this.options.runtimes.set(id, runtime);
     }
@@ -1489,7 +1505,7 @@ export class ProductService {
     appDataDir: string;
     configFile: string;
     workflowsDir: string;
-    nodesDir: string;
+    agentsDir: string;
     blueprintsDir: string;
     skillsDir: string;
     projectsDir: string;
@@ -1502,7 +1518,7 @@ export class ProductService {
       appDataDir: this.appDataDir,
       configFile: path.join(this.appDataDir, 'config.yaml'),
       workflowsDir: config.paths.workflows ?? path.join(this.appDataDir, 'workflows'),
-      nodesDir: config.paths.nodes ?? path.join(this.appDataDir, 'nodes'),
+      agentsDir: config.paths.agents ?? path.join(this.appDataDir, 'agents'),
       blueprintsDir: config.paths.blueprints ?? path.join(this.appDataDir, 'blueprints'),
       skillsDir: config.paths.skills ?? path.join(this.appDataDir, 'skills'),
       projectsDir: this.projectRoot,

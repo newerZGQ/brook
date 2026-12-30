@@ -3,14 +3,15 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useGlobalStream } from './hooks';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectPage } from './pages/ProjectPage';
-import { NodePage } from './pages/NodePage';
+import { AgentPage } from './pages/AgentPage';
 import { FilesPage } from './pages/FilesPage';
 import { InboxPage } from './pages/InboxPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
 import { WorkflowEditorPage } from './pages/WorkflowEditorPage';
-import { NodesPage } from './pages/NodesPage';
+import { AgentsPage } from './pages/AgentsPage';
+import { ContextPage } from './pages/ContextPage';
 import { SkillsPage } from './pages/SkillsPage';
-import { NodeEditorPage } from './pages/NodeEditorPage';
+import { AgentEditorPage } from './pages/AgentEditorPage';
 import { BlueprintsPage } from './pages/BlueprintsPage';
 import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
 import { WorkersPage } from './pages/WorkersPage';
@@ -64,8 +65,11 @@ export default function App() {
           <NavLink to="/workflows" className={navClass} onClick={closeNav}>
             Workflows
           </NavLink>
-          <NavLink to="/nodes" className={navClass} onClick={closeNav}>
-            Nodes
+          <NavLink to="/agents" className={navClass} onClick={closeNav}>
+            Agents
+          </NavLink>
+          <NavLink to="/context" className={navClass} onClick={closeNav}>
+            Context
           </NavLink>
           <NavLink to="/skills" className={navClass} onClick={closeNav}>
             Skills
@@ -80,10 +84,10 @@ export default function App() {
         <button
           type="button"
           className={`topbar-ai${agentOpen ? ' active' : ''}`}
-          aria-label="Toggle AI assistant"
+          aria-label="Toggle Brook Assistant"
           aria-controls="agent-drawer"
           aria-expanded={agentOpen}
-          title="AI assistant"
+          title="Brook Assistant"
           onClick={() => {
             closeNav();
             setAgentOpen((current) => !current);
@@ -142,7 +146,7 @@ export default function App() {
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:projectId" element={<ProjectPage />} />
-          <Route path="/projects/:projectId/nodes/:nodeId" element={<NodePage />} />
+          <Route path="/projects/:projectId/agents/:agentId" element={<AgentPage />} />
           <Route path="/projects/:projectId/files" element={<FilesPage />} />
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/agent" element={<Navigate to="/projects" replace />} />
@@ -151,8 +155,9 @@ export default function App() {
           <Route path="/blueprints/:blueprintId" element={<BlueprintEditorPage />} />
           <Route path="/workflows" element={<WorkflowsPage />} />
           <Route path="/workflows/:workflowId" element={<WorkflowEditorPage />} />
-          <Route path="/nodes" element={<NodesPage />} />
-          <Route path="/nodes/:nodeId" element={<NodeEditorPage />} />
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/agents/:agentId" element={<AgentEditorPage />} />
+          <Route path="/context" element={<ContextPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/workers" element={<WorkersPage />} />
           <Route path="/settings" element={<SettingsPage />} />

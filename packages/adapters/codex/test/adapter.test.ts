@@ -97,7 +97,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
   const request: AttemptRequest = {
     attemptId: 'att_codex_1',
     projectId: 'prj_test',
-    nodeId: 'prd-draft',
+    agentId: 'prd-draft',
     round: 1,
     attempt: 1,
     profile: {
@@ -108,8 +108,8 @@ async function setup(extraEnv: Record<string, string> = {}) {
     task: {
       projectId: 'prj_test',
       projectName: 'Payments PRD',
-      nodeId: 'prd-draft',
-      nodeTitle: 'PRD Draft',
+      agentId: 'prd-draft',
+      agentTitle: 'PRD Draft',
       round: 1,
       attempt: 1,
       passMethod: 'ai_ready',
@@ -231,13 +231,13 @@ describe('CodexAgentRuntime', () => {
     await expect(stat(path.join(attemptDir, 'codex-workspace'))).rejects.toThrow();
   });
 
-  it('passes node writable roots to Codex as additional directories', async () => {
+  it('passes agent writable roots to Codex as additional directories', async () => {
     const { runtime, request, captureFile, attemptDir, dir } = await setup();
     const root = path.join(dir, 'external-repo');
     await mkdir(root, { recursive: true });
     const rootsRequest: AttemptRequest = {
       ...request,
-      writableRoots: [{ path: root, desc: 'External repository' }],
+      contextPaths: [{ path: root, desc: 'External repository', access: 'write' }],
     };
     const result = await runtime.start(rootsRequest, {
       signal: new AbortController().signal,
@@ -264,7 +264,7 @@ describe('CodexAgentRuntime', () => {
     const addDirIndex = capture.args.indexOf('--add-dir');
     expect(addDirIndex).toBeGreaterThanOrEqual(0);
     expect(capture.args[addDirIndex + 1]).toBe(root);
-    expect(capture.input).toContain('Additional writable directories');
+    expect(capture.input).toContain('Additional paths available through the shared agent Context');
     expect(capture.input).toContain(root);
     expect(capture.input).toContain('External repository');
     expect(capture.input).toContain(
@@ -272,7 +272,7 @@ describe('CodexAgentRuntime', () => {
     );
   });
 
-  it('configures the Brook MCP question tool only when the node allows questions', async () => {
+  it('configures the Brook MCP question tool only when the agent allows questions', async () => {
     const { runtime, request, captureFile, attemptDir } = await setup();
     const askRequest: AttemptRequest = {
       ...request,
@@ -505,7 +505,7 @@ describe('CodexAgentRuntime', () => {
         name: 'workflow_coordinator_decide',
         arguments: {
           action: 'retry',
-          target_node_id: 'draft',
+          target_agent_id: 'draft',
           reason: 'Retry through MCP.',
         },
       },
@@ -517,7 +517,7 @@ describe('CodexAgentRuntime', () => {
     expect(requests[0]?.authorization).toBe('Bearer tok_coord');
     expect(requests[0]?.body).toEqual({
       tool: 'coordinatorDecide',
-      args: { action: 'retry', target_node_id: 'draft', reason: 'Retry through MCP.' },
+      args: { action: 'retry', target_agent_id: 'draft', reason: 'Retry through MCP.' },
     });
   });
 

@@ -150,19 +150,19 @@ async function handle(message: JsonRpcMessage): Promise<void> {
       tools.push({
         name: 'workflow_coordinator_decide',
         description:
-          'Submit the coordinator decision for the current failed workflow node. Call exactly once with action "retry" and a target_node_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+          'Submit the coordinator decision for the current failed workflow agent. Call exactly once with action "retry" and a target_agent_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
         inputSchema: {
           type: 'object',
           properties: {
             action: {
               type: 'string',
               enum: ['retry', 'noop'],
-              description: 'Whether to retry one workflow node or take no action.',
+              description: 'Whether to retry one workflow agent or take no action.',
             },
-            target_node_id: {
+            target_agent_id: {
               type: 'string',
               description:
-                'Node id to retry when action is "retry". Omit when action is "noop".',
+                'Agent id to retry when action is "retry". Omit when action is "noop".',
             },
             reason: {
               type: 'string',
@@ -207,21 +207,21 @@ async function handle(message: JsonRpcMessage): Promise<void> {
         return;
       }
       const target =
-        typeof args.target_node_id === 'string' && args.target_node_id.trim().length > 0
-          ? args.target_node_id.trim()
+        typeof args.target_agent_id === 'string' && args.target_agent_id.trim().length > 0
+          ? args.target_agent_id.trim()
           : null;
       if (action === 'retry' && !target) {
         send({
           jsonrpc: '2.0',
           id,
-          result: toolResult('"target_node_id" is required when action is "retry"', true),
+          result: toolResult('"target_agent_id" is required when action is "retry"', true),
         });
         return;
       }
       try {
         const result = await callBridge(
           'coordinatorDecide',
-          { action, target_node_id: target, reason: reason.trim() },
+          { action, target_agent_id: target, reason: reason.trim() },
           new AbortController().signal,
         );
         send({ jsonrpc: '2.0', id, result: toolResult(result || 'recorded') });

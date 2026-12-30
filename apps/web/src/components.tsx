@@ -3,10 +3,10 @@ import {
   askUserLevelHints,
   askUserLevelLabels,
   askUserLevelLimit,
-  formatNodeStatus,
-  nodeStatusLabels,
+  formatAgentStatus,
+  agentStatusLabels,
   type AskUserLevel,
-  type NodeState,
+  type AgentState,
   type ProjectStatus,
   type ProjectWorkflow,
 } from '@brook/contracts';
@@ -34,20 +34,20 @@ export function relativeTime(value?: string | null): string {
   return formatDateTime(value);
 }
 
-export function NodeStatusBadge({
-  node,
+export function AgentStatusBadge({
+  agent,
 }: {
-  node: Pick<NodeState, 'status' | 'round' | 'phase'>;
+  agent: Pick<AgentState, 'status' | 'round' | 'phase'>;
 }) {
   return (
-    <span className={`badge status-${node.status}`}>
-      {formatNodeStatus({ status: node.status, round: node.round, phase: node.phase })}
+    <span className={`badge status-${agent.status}`}>
+      {formatAgentStatus({ status: agent.status, round: agent.round, phase: agent.phase })}
     </span>
   );
 }
 
 export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
-  return <span className={`badge status-${status}`}>{nodeStatusLabels[status]}</span>;
+  return <span className={`badge status-${status}`}>{agentStatusLabels[status]}</span>;
 }
 
 export function PageHeader({
@@ -207,7 +207,7 @@ export function Modal({
   );
 }
 
-export function PassMethodLabel({ method }: { method: ProjectWorkflow['nodes'][number]['pass_method'] }) {
+export function PassMethodLabel({ method }: { method: ProjectWorkflow['agents'][number]['pass_method'] }) {
   switch (method) {
     case 'owner_submit':
       return <>Owner submit</>;

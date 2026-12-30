@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 /**
- * Built-in operator guidance for the Agent page. These are NOT workflow-node
+ * Built-in operator guidance for the Agent page. These are NOT workflow-agent
  * skills: they teach the conversation agent how to use Brook tools safely.
  * They are seeded as visible Markdown files under app-data/agent-skills and
  * are read on demand with brook_load_skill.
@@ -60,47 +60,47 @@ Load this before creating, editing, duplicating or deleting a Skill.
 - A Skill is reusable instructions only: \`skill/v1\` fields id, name, revision, optional
   description, and instructions. It has no scripts and no tool grants.
 - Get the current Skill with brook_get (kind skills) and change only what was requested.
-  \`brook_list\` shows its revision and usedByNodes count.
+  \`brook_list\` shows its revision and usedByAgents count.
 - Write instructions another agent can apply without this conversation. Make them specific
   and testable. Do not put credentials/tokens in instructions or claim tool permissions.
 - Validate the complete draft (brook_validate kind skills), then update (brook_update kind
   skills, id, revision). \`value\` is the whole Skill object, not a patch.
-- A Skill still referenced by a Node cannot be deleted. Editing a Skill changes library usage
+- A Skill still referenced by an Agent cannot be deleted. Editing a Skill changes library usage
   immediately, but existing projects keep their snapshotted copy.
-- After editing, read it back and report which library Nodes use it.
+- After editing, read it back and report which library Agents use it.
 `,
   },
   {
-    id: 'brook-author-node',
-    name: 'Author a Node',
-    description: 'When creating or editing a reusable Node definition and its automation.',
-    content: `# Author a Node
+    id: 'brook-author-agent',
+    name: 'Author an Agent',
+    description: 'When creating or editing a reusable Agent definition and its automation.',
+    content: `# Author an Agent
 
-Load this before creating or editing a Node.
+Load this before creating or editing an Agent.
 
-- Read the complete Node first with brook_get (kind nodes). Preserve fields the owner did not
+- Read the complete Agent first with brook_get (kind agents). Preserve fields the owner did not
   ask to change. \`brook_list\` / \`brook_get\` return the current revision, workflow references
   and validation result. Existing projects keep their compiled snapshot.
-- A Node has at most one automation: ai, script, push, or pull. Manual/review Nodes have none.
+- An Agent has at most one automation: ai, script, push, or pull. Manual/review Agents have none.
   \`ai_ready\` needs an automation. Push and pull must use \`ai_ready\`, and their source/target
   must both be files or both be directories (trailing slash means directory).
 - Inputs and outputs are normalized workspace-relative paths with descriptions. Directory
   paths end with /. \`records/\` is system-managed. Inputs may be required or optional;
   declared outputs are always required.
-- Only ai or script Nodes may declare outputs. After automation succeeds, every declared
-  output must exist in the workspace; missing outputs fail the node with \`missing_outputs\`.
-- Inputs/outputs are managed through these tools and are read-only in the UI. The prompt
-  still references the input/output paths directly; keep all instructions in \`ai.prompt\`.
+- Only ai or script Agents may declare outputs. After automation succeeds, every declared
+  output must exist in the workspace; missing outputs fail the agent with \`missing_outputs\`.
+- Inputs, outputs, string parameter files, and transfer paths are all agent Context files.
+  The owner can also edit them from the Context tab; keep the prompt consistent with the paths.
 - String parameters live in one workspace JSON file referenced by \`string_params.path\`;
   each entry has name, value, description, and a required flag. Prompts reference values
   as \`{{name}}\`.
-- Required file inputs and required string parameters are checked before the node
-  starts; missing or empty required values fail the node with \`missing_inputs\`.
+- Required file inputs and required string parameters are checked before the agent
+  starts; missing or empty required values fail the agent with \`missing_inputs\`.
 - AI fields: ai.agent is a runtime id from config (for example dsh or codex), ai.model is
   optional, ai.skills are existing Skill ids, ai.ask_user_level is off/low/medium/high.
   Prompt must be non-empty.
-- Validate the complete Node with brook_validate (kind nodes), then brook_update with the
-  revision you read. If the Node is referenced by a Workflow, validate that Workflow too.
+- Validate the complete Agent with brook_validate (kind agents), then brook_update with the
+  revision you read. If the Agent is referenced by a Workflow, validate that Workflow too.
 `,
   },
   {
@@ -111,24 +111,24 @@ Load this before creating or editing a Node.
 
 Load this before creating or editing a Workflow.
 
-- A Workflow library entry is \`workflow-definition/v2\`: it stores node library ids in
-  \`nodes\`, not copied node definitions. Read every referenced Node with brook_get first.
+- A Workflow library entry is \`workflow-definition/v2\`: it stores agent library ids in
+  \`agents\`, not copied agent definitions. Read every referenced Agent with brook_get first.
 - A Workflow entry requires one \`coordinator\` object with \`agent\` and \`prompt\`;
-  \`model\`, timeout, and a per-node \`budget\` (\`max_calls\`, optional \`max_tokens\`) are
-  configurable. The coordinator is not a Node and is never listed in \`nodes\`.
+  \`model\`, timeout, and a per-agent \`budget\` (\`max_calls\`, optional \`max_tokens\`) are
+  configurable. The coordinator is not an Agent and is never listed in \`agents\`.
 - A Workflow may carry \`loop: { count, budget? }\`. Count is a positive integer up to 1000
-  (default 1). Every Node, including owner gates, reruns each iteration; a Blueprint
+  (default 1). Every Agent, including owner gates, reruns each iteration; a Blueprint
   handoff releases only after the final iteration passes. \`budget\` optionally caps total
   coordinator calls/tokens across all iterations.
 - In a Blueprint, each referenced Workflow loops independently before its handoffs release.
   A Blueprint has no loop of its own.
 - Read the Workflow with brook_get (kind workflows). Modify the \`workflow\` object from the
   returned detail wrapper; keep its existing \`revision\` and stored id.
-- Edges must reference Nodes in the Workflow; the graph must be a DAG. Node input/output
-  paths are declared on each referenced Node. Rely on brook_validate for the complete rules.
-- You may create new Nodes with brook_create (kind nodes) while assembling a Workflow, or
-  reuse existing Nodes when they fit; workflows reference Nodes by id.
-- If a Node definition must change, edit the Node first; workflows reference it by id.
+- Edges must reference Agents in the Workflow; the graph must be a DAG. Agent input/output
+  paths are declared on each referenced Agent. Rely on brook_validate for the complete rules.
+- You may create new Agents with brook_create (kind agents) while assembling a Workflow, or
+  reuse existing Agents when they fit; workflows reference Agents by id.
+- If an Agent definition must change, edit the Agent first; workflows reference it by id.
 - Validate the complete draft with brook_validate (kind workflows), then brook_update with
   the current revision. Never edit a project's frozen workflow.yaml.
 - Existing projects do not follow library edits. A new project is needed to pick up changes.
@@ -145,9 +145,9 @@ Load this before creating or editing a Blueprint.
 - Read the Blueprint with brook_get (kind blueprints). Modify the \`blueprint\` object from
   the returned detail wrapper. Each entry in \`segments\` references a workflow by
   \`workflow_id\`; its \`key\` is an internal identifier used by connections. Do not inline
-  or edit Node definitions in the Blueprint.
-- Read any Workflow you add with brook_get (kind workflows) and resolve its Nodes first.
-- Handoffs may only target valid Nodes in the compiled workflows. A Blueprint has no
+  or edit Agent definitions in the Blueprint.
+- Read any Workflow you add with brook_get (kind workflows) and resolve its Agents first.
+- Handoffs may only target valid Agents in the compiled workflows. A Blueprint has no
   coordinator of its own; every referenced Workflow keeps its coordinator inside its own
   segment. Use brook_validate (kind blueprints) and fix every error before brook_update.
 - Each referenced Workflow also keeps its own loop and finishes all iterations before its
@@ -165,19 +165,19 @@ Load this before creating or editing a Blueprint.
 Load this before any project action or project file edit.
 
 - Use brook_list (kind projects) to find a project, then brook_get (kind projects) for its
-  snapshot. The returned nodes map has each Node's status, round, phase, failure reason
+  snapshot. The returned agents map has each Agent's status, round, phase, failure reason
   and current revision; \`loops\` has each workflow segment's count, iteration, status,
   failure reason and loop-level coordinator usage. \`project.revision\` is a different number.
-- \`start\` uses the project revision. Every node action uses that Node's current revision
-  (from nodes). Do not mix these values. Never bypass the owner gates or edit progress/.
-- Available node actions are submit, approve, reject, retry (optional note),
+- \`start\` uses the project revision. Every agent action uses that Agent's current revision
+  (from agents). Do not mix these values. Never bypass the owner gates or edit progress/.
+- Available agent actions are submit, approve, reject, retry (optional note),
   trigger-coordinator, stop-agent, cancel-waiting and answer-question. \`stop-loop\` takes
   \`segment\` and the project revision and immediately stops that workflow loop. Use
-  brook_project_action. Retry restarts the named Node and all of its affected downstream
-  nodes; it cannot cross between Blueprint workflow segments.
+  brook_project_action. Retry restarts the named Agent and all of its affected downstream
+  agents; it cannot cross between Blueprint workflow segments.
 - Comment with brook_comment. Files can be listed/read/written with brook_file_list,
   brook_file_read and brook_file_write through the same guarded ProjectFiles path as the UI.
-  File edits never pass/fail/retry a Node and cannot write records/.
+  File edits never pass/fail/retry an Agent and cannot write records/.
 - The project's workflow and skill snapshots are immutable. To change future project flow,
   edit the library and create a new project. Ask the owner before destructive or workflow-
   advancing actions.
@@ -193,15 +193,55 @@ export function agentSkillCatalog(): Array<Pick<AgentSkillInfo, 'id' | 'name' | 
  * Write missing built-in operator skills. Existing files are left untouched so
  * the owner may customize them on disk; a later manual fix is not overwritten.
  */
+function migrateAgentVocabulary(content: string): string {
+  const protects: Array<[string, string]> = [
+    ['Node.js', '@@NODEJS_DOT@@'],
+    ['Node/TypeScript', '@@NODE_TS@@'],
+    ['node_modules', '@@NODE_MODULES@@'],
+    ["'node:", "'@@NODE_COLON@@"],
+  ];
+  let text = content;
+  for (const [from, to] of protects) text = text.split(from).join(to);
+  text = text
+    .replace(/\bNodes(?=[A-Z])/g, 'Agents')
+    .replace(/\bNodes\b/g, 'Agents')
+    .replace(/\bnodes(?=[A-Z])/g, 'agents')
+    .replace(/\bnodes\b/g, 'agents')
+    .replace(/\bNode(?=[A-Z])/g, 'Agent')
+    .replace(/\bNode\b/g, 'Agent')
+    .replace(/\bnode(?=[A-Z])/g, 'agent')
+    .replace(/\bnode(?=:)/g, 'agent')
+    .replace(/\bnode\b/g, 'agent')
+    .replace(/(?<=[a-z0-9])Nodes/g, 'Agents')
+    .replace(/(?<=[a-z0-9])nodes/g, 'agents')
+    .replace(/(?<=[a-z0-9])Node/g, 'Agent')
+    .replace(/(?<=[a-z0-9])node/g, 'agent');
+  for (const [from, to] of protects) text = text.split(to).join(from);
+  return text.replace(/\ba Agent\b/g, 'an Agent').replace(/\ba agent\b/g, 'an agent');
+}
+
 export async function seedAgentSkills(appDataDir: string): Promise<string> {
   const dir = path.join(appDataDir, 'agent-skills');
   await fs.mkdir(dir, { recursive: true });
+  // Migrate the pre-Agent filename while preserving any owner customization.
+  const legacyFile = path.join(dir, 'brook-author-node.md');
+  const agentFile = path.join(dir, 'brook-author-agent.md');
+  const legacyContent = await fs.readFile(legacyFile, 'utf8').catch(() => null);
+  if (legacyContent !== null) {
+    const agentExists = await fs.access(agentFile).then(() => true).catch(() => false);
+    if (!agentExists) {
+      await fs.writeFile(agentFile, migrateAgentVocabulary(legacyContent), 'utf8');
+    }
+    await fs.rm(legacyFile, { force: true });
+  }
   for (const skill of AGENT_SKILLS) {
     const file = path.join(dir, `${skill.id}.md`);
-    try {
-      await fs.access(file);
-    } catch {
+    const existing = await fs.readFile(file, 'utf8').catch(() => null);
+    if (existing === null) {
       await fs.writeFile(file, skill.content, 'utf8');
+    } else {
+      const migrated = migrateAgentVocabulary(existing);
+      if (migrated !== existing) await fs.writeFile(file, migrated, 'utf8');
     }
   }
   return dir;

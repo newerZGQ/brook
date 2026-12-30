@@ -64,10 +64,10 @@ describe('workflow library', () => {
     const base = {
       schema: 'workflow-definition/v2',
       name: 'Delivery Flow',
-      nodes: ['owner-submit'],
+      agents: ['owner-submit'],
       coordinator: {
         agent: 'fake',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
       },
     };
     const created = await library.create(base);

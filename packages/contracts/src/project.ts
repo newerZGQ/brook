@@ -76,7 +76,7 @@ export type LoopStateFile = z.infer<typeof loopStateFileSchema>;
 
 export const commentSchema = z.object({
   id: z.string(),
-  nodeId: z.string(),
+  agentId: z.string(),
   author: z.string(),
   createdAt: z.string(),
   body: z.string(),
@@ -89,7 +89,7 @@ export const inboxItemKindSchema = z.enum([
   'review_due',
   'agent_question',
   'draft_ready',
-  'node_failed',
+  'agent_failed',
 ]);
 export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
 
@@ -97,8 +97,8 @@ export const inboxItemSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   projectName: z.string(),
-  nodeId: z.string(),
-  nodeTitle: z.string(),
+  agentId: z.string(),
+  agentTitle: z.string(),
   kind: inboxItemKindSchema,
   round: z.number().int().nonnegative(),
   aiDraft: z.boolean().optional(),

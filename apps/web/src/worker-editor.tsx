@@ -53,6 +53,7 @@ export function WorkerEditor({
   defaultAgent,
   skills,
   defaultTimeoutSeconds,
+  agentId,
   onChange,
 }: {
   ai?: AiSpec;
@@ -63,6 +64,7 @@ export function WorkerEditor({
   defaultAgent: string;
   skills: SkillSummary[];
   defaultTimeoutSeconds: number;
+  agentId?: string;
   onChange: (next: WorkerValue) => void;
 }) {
   const mode = workerModeOf({ ai, script, push, pull });
@@ -160,15 +162,6 @@ export function WorkerEditor({
     onChange({ script: { ...script, ...patch } });
   };
 
-  const updateTransfer = (
-    direction: 'push' | 'pull',
-    patch: Partial<TransferSpec>,
-  ) => {
-    const current = direction === 'push' ? push : pull;
-    if (!current) return;
-    onChange({ [direction]: { ...current, ...patch } });
-  };
-
   const transfer = mode === 'push' ? push : mode === 'pull' ? pull : undefined;
   const transferDirection = mode === 'push' ? 'push' : 'pull';
 
@@ -196,8 +189,8 @@ export function WorkerEditor({
       {ai && mode === 'ai' && (
         <>
           <Field
-            label="Agent"
-            hint="Choose the agent runtime for this node from the configured runtimes. It must also be installed on the execution worker."
+            label="Agent runtime"
+            hint="Choose the agent runtime for this agent from the configured runtimes. It must also be installed on the execution worker."
           >
             <select
               value={ai.agent}
@@ -314,7 +307,7 @@ export function WorkerEditor({
           </Field>
           <Field
             label="Skills"
-            hint="Shared instructions from the Skill Library. Changes to a selected skill apply to every node using it."
+            hint="Shared instructions from the Skill Library. Changes to a selected skill apply to every agent using it."
           >
             {skills.length === 0 ? (
               <p className="muted small">
@@ -380,14 +373,14 @@ export function WorkerEditor({
         <>
           <Field
             label="Stage script (TypeScript)"
-            hint="Runs when the node enters Running. Variables are available in process.env."
+            hint="Runs when the agent enters Running. Variables are available in process.env."
           >
             <textarea
               className="mono-textarea"
               rows={14}
               spellCheck={false}
               value={script.source}
-              placeholder="// Runs when the node enters Running"
+              placeholder="// Runs when the agent enters Running"
               onChange={(event) => updateScript({ source: event.target.value })}
             />
           </Field>
@@ -401,10 +394,10 @@ export function WorkerEditor({
             <p className="muted small">
               Context fields: <code>env</code> (also <code>process.env</code>),{' '}
               <code>inputsDir</code>, <code>currentDir</code>, <code>stagingDir</code>,{' '}
-              <code>workspaceDir</code> (all pointing at the node workspace), plus{' '}
+              <code>workspaceDir</code> (all pointing at the agent workspace), plus{' '}
               <code>readInput(path)</code>,{' '}
               <code>readArtifact(path)</code>, <code>writeArtifact(path, content)</code>, and the
-              node/round metadata. The same directories are exposed as{' '}
+              agent/round metadata. The same directories are exposed as{' '}
               <code>BROOK_INPUTS_DIR</code>, <code>BROOK_CURRENT_DIR</code>,{' '}
               <code>BROOK_STAGING_DIR</code>, and <code>BROOK_WORKSPACE_DIR</code>. Read and write
               declared input and output paths directly in the workspace.
@@ -427,49 +420,19 @@ export function WorkerEditor({
 
       {transfer && (mode === 'push' || mode === 'pull') && (
         <>
-          <Field
-            label={mode === 'push' ? 'Source path (worker workspace)' : 'Source path (coordinator workspace)'}
-            hint="Workspace-relative file or directory. End a directory path with /."
-          >
-            <input
-              value={transfer.source}
-              placeholder="artifacts/report.md or artifacts/report/"
-              onChange={(event) =>
-                updateTransfer(transferDirection, { source: event.target.value })
-              }
-            />
-          </Field>
-          <Field
-            label={mode === 'push' ? 'Target path (coordinator workspace)' : 'Target path (worker workspace)'}
-            hint="Source and target must both be files or both be directories. Existing files are overwritten."
-          >
-            <input
-              value={transfer.target}
-              placeholder="artifacts/report.md or artifacts/report/"
-              onChange={(event) =>
-                updateTransfer(transferDirection, { target: event.target.value })
-              }
-            />
-          </Field>
-          <p className="muted small">
-            {mode === 'push'
-              ? 'The push node runs on the execution worker that produced the source files and uploads them to the coordinator project workspace. The node auto-passes when the copy succeeds.'
-              : 'The pull node runs on its execution worker and downloads the coordinator project files into that worker workspace. The node auto-passes when the copy succeeds.'}
-          </p>
-          <div className="defaults-grid">
-            <Field label="Timeout (s)">
-              <input
-                type="number"
-                min={1}
-                value={transfer.timeout_seconds ?? 1800}
-                onChange={(event) =>
-                  updateTransfer(transferDirection, {
-                    timeout_seconds: Number(event.target.value),
-                  })
-                }
-              />
-            </Field>
+          <div className="card-head">
+            <h3>{mode === 'push' ? 'Push paths' : 'Pull paths'}</h3>
           </div>
+          <p className="muted small">
+            Source <code>{transfer.source || 'not set'}</code> → target{' '}
+            <code>{transfer.target || 'not set'}</code>. Transfer paths are managed in Context so
+            all accessible files live in one place.
+          </p>
+          {agentId && (
+            <Link className="button small" to={`/context?agent=${encodeURIComponent(agentId)}`}>
+              Manage files in Context
+            </Link>
+          )}
         </>
       )}
     </div>

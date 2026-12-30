@@ -27,7 +27,7 @@ export interface WorkerToolset {
 }
 
 /**
- * Project-internal file handoff carried by a transfer node. `source` and
+ * Project-internal file handoff carried by a transfer agent. `source` and
  * `target` are workspace-relative on their respective sides: a push reads the
  * worker workspace and writes the coordinator workspace, while a pull reads
  * the coordinator workspace and writes the worker workspace. A trailing slash
@@ -61,40 +61,40 @@ export class WorkerToolError extends Error {
 export interface TaskPackage {
   /**
    * Coordinator tasks run the same agent-runtime protocol but are not workflow
-   * nodes. They may only call the coordinator decision tool and must not write
+   * agents. They may only call the coordinator decision tool and must not write
    * workflow files.
    */
-  role?: 'node' | 'coordinator';
+  role?: 'agent' | 'coordinator';
   projectId: string;
   projectName: string;
-  nodeId: string;
-  nodeTitle: string;
+  agentId: string;
+  agentTitle: string;
   round: number;
   attempt: number;
-  /** Present when the node runs inside a workflow-level loop. */
+  /** Present when the agent runs inside a workflow-level loop. */
   loop?: { segment: string; iteration: number; count: number };
   passMethod: string;
   prompt: string;
   inputs: Array<{ path: string; required: boolean; description?: string }>;
   outputs: Array<{ path: string; description?: string }>;
   openComments: Array<{ id: string; body: string }>;
-  /** Node-level question policy; `off` means no interactive human. */
+  /** Agent-level question policy; `off` means no interactive human. */
   askUserLevel: AskUserLevel;
-  /** Maximum number of questions the agent may create in this node round. */
+  /** Maximum number of questions the agent may create in this agent round. */
   questionLimit: number;
-  /** Questions already created in this node round before this attempt. */
+  /** Questions already created in this agent round before this attempt. */
   questionsUsed: number;
-  /** Answered Q&A records from this node, in chronological order. */
+  /** Answered Q&A records from this agent, in chronological order. */
   answeredQuestions: Array<{
     round: number;
     attempt: number;
     question: string;
     answer: string;
   }>;
-  /** Skills selected by the node, in the order declared by its definition. */
+  /** Skills selected by the agent, in the order declared by its definition. */
   skills: TaskSkill[];
   rules: string[];
-  /** Present only for a push/pull transfer node. */
+  /** Present only for a push/pull transfer agent. */
   transfer?: TaskTransfer;
 }
 
@@ -106,10 +106,12 @@ export interface AttemptMaterials {
   workspaceDir: string;
 }
 
-export interface AttemptWritableRoot {
+export interface AttemptContextPath {
   path: string;
   /** Owner-provided description shown to the model. */
   desc: string;
+  /** Paths marked `read` are context references and are not added to sandboxes. */
+  access: 'read' | 'write';
 }
 
 export interface ResolvedAgentProfile {
@@ -123,7 +125,7 @@ export interface ResolvedAgentProfile {
 export interface AttemptRequest {
   attemptId: string;
   projectId: string;
-  nodeId: string;
+  agentId: string;
   round: number;
   attempt: number;
   profile: ResolvedAgentProfile;
@@ -134,7 +136,7 @@ export interface AttemptRequest {
    * also write to. The executing machine supplies its own list; coordinator
    * attempts only read.
    */
-  writableRoots?: AttemptWritableRoot[];
+  contextPaths?: AttemptContextPath[];
   timeoutMs: number;
 }
 

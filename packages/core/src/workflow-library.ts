@@ -7,6 +7,7 @@ import {
   type WorkflowLibraryEntry,
 } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
+import { migrateAgentVocabulary } from './legacy-vocabulary.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
 import { REQUIREMENTS_DEVELOPMENT_WORKFLOW } from './builtin-workflow.js';
 import {
@@ -26,7 +27,7 @@ export interface WorkflowLibraryOptions {
 
 /**
  * Storage for application-level workflow definitions. A workflow stores only
- * node-library ids; resolution against the node library happens before
+ * agent-library ids; resolution against the agent library happens before
  * validation, project creation, or UI read models.
  */
 export class WorkflowLibrary {
@@ -70,6 +71,7 @@ export class WorkflowLibrary {
 
   async init(): Promise<void> {
     await ensureDir(this.dir);
+    await this.migrateLegacyFiles();
     const deletedBuiltins = await this.readDeletedBuiltins();
     const builtinFiles = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
     const hasBuiltin = builtinFiles.some(
@@ -80,6 +82,37 @@ export class WorkflowLibrary {
         this.fileFor(REQUIREMENTS_DEVELOPMENT_WORKFLOW.id),
         toYaml(REQUIREMENTS_DEVELOPMENT_WORKFLOW),
       );
+    }
+  }
+
+  /** Legacy workflow entries stored agent ids under `nodes`. */
+  private async migrateLegacyFiles(): Promise<void> {
+    const files = (await fs.readdir(this.dir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
+    for (const file of files) {
+      const abs = path.join(this.dir, file);
+      let data: Record<string, unknown> | null;
+      try {
+        const parsed = YAML.parse(await fs.readFile(abs, 'utf8'));
+        data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        continue;
+      }
+      if (!data) continue;
+      const legacyShape = Array.isArray(data.nodes);
+      if (data.agents === undefined && Array.isArray(data.nodes)) {
+        data.agents = data.nodes;
+        delete data.nodes;
+      } else if (Array.isArray(data.nodes)) {
+        delete data.nodes;
+      }
+      if (!Array.isArray(data.agents) && !Array.isArray(data.edges)) continue;
+      const before = JSON.stringify(data);
+      migrateAgentVocabulary(data);
+      if (legacyShape || JSON.stringify(data) !== before) {
+        await atomicWrite(abs, toYaml(data));
+      }
     }
   }
 

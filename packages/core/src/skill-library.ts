@@ -19,7 +19,7 @@ export interface SkillLibraryOptions {
 
 /**
  * Application-level library of reusable instruction blocks. A skill is a
- * plain file and a node only stores its id. Projects snapshot the selected
+ * plain file and an agent only stores its id. Projects snapshot the selected
  * skills when they are created.
  */
 export class SkillLibrary {

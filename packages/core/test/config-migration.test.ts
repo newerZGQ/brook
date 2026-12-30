@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 describe('application data migration', () => {
-  it('renames legacy library keys and directories to workflows and nodes', async () => {
+  it('renames legacy library keys and directories to workflows and agents', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-config-migration-'));
     dirs.push(dir);
     await mkdir(path.join(dir, 'templates'));
@@ -34,15 +34,35 @@ describe('application data migration', () => {
 
     const config = await loadAppConfig(dir);
     expect(config.paths.workflows).toBe(path.join(dir, 'workflows'));
-    expect(config.paths.nodes).toBe(path.join(dir, 'nodes'));
+    expect(config.paths.agents).toBe(path.join(dir, 'agents'));
     await expect(access(path.join(dir, 'workflows'))).resolves.toBeUndefined();
-    await expect(access(path.join(dir, 'nodes'))).resolves.toBeUndefined();
+    await expect(access(path.join(dir, 'agents'))).resolves.toBeUndefined();
     await expect(access(path.join(dir, 'templates'))).rejects.toThrow();
     await expect(access(path.join(dir, 'node-cards'))).rejects.toThrow();
     const persisted = YAML.parse(await readFile(path.join(dir, 'config.yaml'), 'utf8'));
     expect(persisted.paths.templates).toBeUndefined();
     expect(persisted.paths.nodeCards).toBeUndefined();
     expect(persisted.paths.workflows).toBe(path.join(dir, 'workflows'));
-    expect(persisted.paths.nodes).toBe(path.join(dir, 'nodes'));
+    expect(persisted.paths.agents).toBe(path.join(dir, 'agents'));
+  });
+
+  it('moves legacy environment and writable paths into the shared context block', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-context-migration-'));
+    dirs.push(dir);
+    await writeFile(
+      path.join(dir, 'config.yaml'),
+      YAML.stringify({
+        schema: 'app-config/v1',
+        env: { TOKEN: 'secret' },
+        nodeWritableRoots: [{ path: dir, desc: 'Repo' }],
+        paths: { projects: path.join(dir, 'projects') },
+      }),
+    );
+
+    const config = await loadAppConfig(dir);
+    expect(config.context.env).toEqual({ TOKEN: 'secret' });
+    expect(config.context.paths).toEqual([{ path: dir, desc: 'Repo', access: 'write' }]);
+    expect((config as unknown as Record<string, unknown>).env).toBeUndefined();
+    expect((config as unknown as Record<string, unknown>).nodeWritableRoots).toBeUndefined();
   });
 });

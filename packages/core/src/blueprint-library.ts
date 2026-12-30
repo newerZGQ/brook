@@ -3,6 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { blueprintSchema, type Blueprint } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
+import { migrateAgentVocabulary } from './legacy-vocabulary.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
 import {
   assertUniqueName,
@@ -21,7 +22,7 @@ export interface BlueprintLibraryOptions {
 
 /**
  * Storage for application-level blueprints. Segments reference workflows by
- * id; workflow and node definitions are resolved by the service when the
+ * id; workflow and agent definitions are resolved by the service when the
  * blueprint is validated or compiled into a project.
  */
 export class BlueprintLibrary {
@@ -41,6 +42,41 @@ export class BlueprintLibrary {
 
   async init(): Promise<void> {
     await ensureDir(this.dir);
+    await this.migrateLegacyFiles();
+  }
+
+  /** Blueprint handoffs used to name the endpoint field `node`. */
+  private async migrateLegacyFiles(): Promise<void> {
+    const files = (await fs.readdir(this.dir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
+    for (const file of files) {
+      const abs = path.join(this.dir, file);
+      let data: Record<string, unknown> | null;
+      try {
+        const parsed = YAML.parse(await fs.readFile(abs, 'utf8'));
+        data = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        continue;
+      }
+      if (!data || !Array.isArray(data.handoffs)) continue;
+      let changed = false;
+      const before = JSON.stringify(data);
+      for (const handoff of data.handoffs) {
+        if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff)) continue;
+        for (const endpoint of Object.values(handoff as Record<string, unknown>)) {
+          if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint)) continue;
+          const record = endpoint as Record<string, unknown>;
+          if (record.node !== undefined && record.agent === undefined) {
+            record.agent = record.node;
+            delete record.node;
+            changed = true;
+          }
+        }
+      }
+      migrateAgentVocabulary(data);
+      if (changed || JSON.stringify(data) !== before) await atomicWrite(abs, toYaml(data));
+    }
   }
 
   async list(): Promise<Blueprint[]> {

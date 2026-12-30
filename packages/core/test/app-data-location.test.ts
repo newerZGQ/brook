@@ -28,7 +28,7 @@ afterEach(async () => {
 
 async function seedAppData(dir: string): Promise<void> {
   await mkdir(path.join(dir, 'workflows'), { recursive: true });
-  await mkdir(path.join(dir, 'nodes'), { recursive: true });
+  await mkdir(path.join(dir, 'agents'), { recursive: true });
   await mkdir(path.join(dir, 'blueprints'), { recursive: true });
   await mkdir(path.join(dir, 'skills'), { recursive: true });
   await mkdir(path.join(dir, 'projects', 'prj_test'), { recursive: true });
@@ -51,7 +51,7 @@ async function seedAppData(dir: string): Promise<void> {
       },
       paths: {
         workflows: path.join(dir, 'workflows'),
-        nodes: path.join(dir, 'nodes'),
+        agents: path.join(dir, 'agents'),
         blueprints: path.join(dir, 'blueprints'),
         skills: path.join(dir, 'skills'),
         projects: path.join(dir, 'projects'),

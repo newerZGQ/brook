@@ -2,14 +2,15 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import type {
-  NodeSummary,
-  NodeDefinition,
+  AgentSummary,
+  AgentDefinition,
   ValidationResult,
 } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { badRequest, notFound, revisionConflict } from './errors.js';
-import { nodeToSummary, validateNode } from './node-definition.js';
-import { BUILTIN_NODES } from './builtin-nodes.js';
+import { agentToSummary, validateAgent } from './agent-definition.js';
+import { BUILTIN_AGENTS } from './builtin-agents.js';
+import { migrateAgentVocabulary } from './legacy-vocabulary.js';
 import {
   assertUniqueName,
   generateLibraryId,
@@ -19,19 +20,19 @@ import {
   withGeneratedId,
 } from './library-ids.js';
 
-const NODE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
-export interface NodeLibraryOptions {
+export interface AgentLibraryOptions {
   dir: string;
   runtimeIds?: () => string[];
-  /** Legacy logical profile ids, kept for old workflows/nodes. */
+  /** Legacy logical profile ids, kept for old workflows/agents. */
   profileIds?: () => string[];
   /** Known skill ids, used to validate live references. */
   skillIds?: () => string[];
 }
 
-export class NodeLibrary {
-  constructor(private readonly options: NodeLibraryOptions) {}
+export class AgentLibrary {
+  constructor(private readonly options: AgentLibraryOptions) {}
 
   private get dir(): string {
     return this.options.dir;
@@ -73,19 +74,19 @@ export class NodeLibrary {
     await ensureDir(this.dir);
     await this.migrateLegacyFiles();
     const deletedBuiltins = await this.readDeletedBuiltins();
-    for (const node of BUILTIN_NODES) {
-      if (deletedBuiltins.has(node.id)) continue;
+    for (const agent of BUILTIN_AGENTS) {
+      if (deletedBuiltins.has(agent.id)) continue;
       const existing = await fs
-        .access(this.fileFor(node.id))
+        .access(this.fileFor(agent.id))
         .then(() => true)
         .catch(() => false);
       if (!existing) {
-        await atomicWrite(this.fileFor(node.id), toYaml(node));
+        await atomicWrite(this.fileFor(agent.id), toYaml(agent));
       }
     }
   }
 
-  /** Legacy node-card files keep their content but adopt the new node schema id. */
+  /** Legacy node-card files keep their content but adopt the new agent schema id. */
   private async migrateLegacyFiles(): Promise<void> {
     const files = (await fs.readdir(this.dir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
     for (const file of files) {
@@ -99,9 +100,14 @@ export class NodeLibrary {
       } catch {
         continue;
       }
-      if (!data || data.schema !== 'node-card/v1') continue;
-      data.schema = 'node/v1';
-      await atomicWrite(abs, toYaml(data));
+      if (!data) continue;
+      const legacy = data.schema === 'node-card/v1' || data.schema === 'node/v1';
+      const before = JSON.stringify(data);
+      if (legacy) data.schema = 'agent/v1';
+      migrateAgentVocabulary(data);
+      if (legacy || JSON.stringify(data) !== before) {
+        await atomicWrite(abs, toYaml(data));
+      }
     }
   }
 
@@ -119,10 +125,10 @@ export class NodeLibrary {
     return this.options.skillIds?.();
   }
 
-  async list(): Promise<NodeSummary[]> {
+  async list(): Promise<AgentSummary[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
-    const out: NodeSummary[] = [];
+    const out: AgentSummary[] = [];
     for (const file of files.sort()) {
       const raw = await fs.readFile(path.join(this.dir, file), 'utf8');
       let data: unknown;
@@ -131,92 +137,92 @@ export class NodeLibrary {
       } catch {
         continue;
       }
-      const outcome = validateNode(data, {
+      const outcome = validateAgent(data, {
         runtimeIds: this.runtimes(),
         profileIds: this.profiles(),
         skillIds: this.skills(),
       });
-      if (!outcome.node) continue;
-      out.push(nodeToSummary(outcome.node, outcome.result));
+      if (!outcome.agent) continue;
+      out.push(agentToSummary(outcome.agent, outcome.result));
     }
     return out;
   }
 
-  async get(id: string): Promise<NodeDefinition> {
+  async get(id: string): Promise<AgentDefinition> {
     const raw = await fs.readFile(this.fileFor(id), 'utf8').catch(() => null);
-    if (raw === null) throw notFound(`node not found: ${id}`);
+    if (raw === null) throw notFound(`agent not found: ${id}`);
     let data: unknown;
     try {
       data = YAML.parse(raw);
     } catch (err) {
-      throw badRequest(`node "${id}" is not valid YAML: ${(err as Error).message}`);
+      throw badRequest(`agent "${id}" is not valid YAML: ${(err as Error).message}`);
     }
-    const outcome = validateNode(data, {
+    const outcome = validateAgent(data, {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
     });
-    if (!outcome.node) {
-      throw badRequest(`node "${id}" is invalid`, { errors: outcome.result.errors });
+    if (!outcome.agent) {
+      throw badRequest(`agent "${id}" is invalid`, { errors: outcome.result.errors });
     }
-    return outcome.node;
+    return outcome.agent;
   }
 
   validate(input: unknown): ValidationResult {
-    return validateNode(input, {
+    return validateAgent(input, {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
     }).result;
   }
 
-  private validateForWrite(input: unknown): NodeDefinition {
-    const outcome = validateNode(input, {
+  private validateForWrite(input: unknown): AgentDefinition {
+    const outcome = validateAgent(input, {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
     });
-    if (!outcome.node || !outcome.result.valid) {
-      throw badRequest('node validation failed', { errors: outcome.result.errors });
+    if (!outcome.agent || !outcome.result.valid) {
+      throw badRequest('agent validation failed', { errors: outcome.result.errors });
     }
-    if (!NODE_ID_PATTERN.test(outcome.node.id)) {
-      throw badRequest('node id must match ^[a-z0-9][a-z0-9-]*$');
+    if (!AGENT_ID_PATTERN.test(outcome.agent.id)) {
+      throw badRequest('agent id must match ^[a-z0-9][a-z0-9-]*$');
     }
-    return outcome.node;
+    return outcome.agent;
   }
 
-  async create(input: unknown): Promise<NodeDefinition> {
+  async create(input: unknown): Promise<AgentDefinition> {
     const prepared = await withGeneratedId(input, {
-      prefix: 'node',
+      prefix: 'agent',
       exists: (id) => this.exists(id),
     });
-    const node = this.validateForWrite(prepared);
-    assertUniqueName('node', node.name, await this.list(), node.id);
-    if (await this.exists(node.id)) throw badRequest(`node already exists: ${node.id}`);
-    await atomicWrite(this.fileFor(node.id), toYaml(node));
-    return node;
+    const agent = this.validateForWrite(prepared);
+    assertUniqueName('agent', agent.name, await this.list(), agent.id);
+    if (await this.exists(agent.id)) throw badRequest(`agent already exists: ${agent.id}`);
+    await atomicWrite(this.fileFor(agent.id), toYaml(agent));
+    return agent;
   }
 
-  async update(id: string, input: unknown, expectedRevision?: number): Promise<NodeDefinition> {
+  async update(id: string, input: unknown, expectedRevision?: number): Promise<AgentDefinition> {
     const current = await this.get(id);
     if (expectedRevision !== undefined && expectedRevision !== current.revision) {
-      throw revisionConflict('node revision mismatch', {
+      throw revisionConflict('agent revision mismatch', {
         expected: expectedRevision,
         actual: current.revision,
       });
     }
-    const incoming = trimNameInput(input) as Partial<NodeDefinition>;
-    const node = this.validateForWrite({
+    const incoming = trimNameInput(input) as Partial<AgentDefinition>;
+    const agent = this.validateForWrite({
       ...incoming,
       id,
       revision: current.revision + 1,
     });
-    assertUniqueName('node', node.name, await this.list(), id);
-    await atomicWrite(this.fileFor(id), toYaml(node));
-    return node;
+    assertUniqueName('agent', agent.name, await this.list(), id);
+    await atomicWrite(this.fileFor(id), toYaml(agent));
+    return agent;
   }
 
-  async duplicate(id: string, newId?: string, name?: string): Promise<NodeDefinition> {
+  async duplicate(id: string, newId?: string, name?: string): Promise<AgentDefinition> {
     const source = await this.get(id);
     const existing = await this.list();
     const targetName =
@@ -226,38 +232,38 @@ export class NodeLibrary {
     const targetId =
       (typeof newId === 'string' ? newId.trim() : '') ||
       (await generateLibraryId({
-        prefix: 'node',
+        prefix: 'agent',
         name: targetName,
         exists: (candidate) => this.exists(candidate),
       }));
     if (!matchesLibraryIdPattern(targetId)) {
-      throw badRequest('node id must match ^[a-z0-9][a-z0-9-]*$');
+      throw badRequest('agent id must match ^[a-z0-9][a-z0-9-]*$');
     }
-    if (await this.exists(targetId)) throw badRequest(`node already exists: ${targetId}`);
-    assertUniqueName('node', targetName, existing, targetId);
-    const node = this.validateForWrite({
+    if (await this.exists(targetId)) throw badRequest(`agent already exists: ${targetId}`);
+    assertUniqueName('agent', targetName, existing, targetId);
+    const agent = this.validateForWrite({
       ...source,
       id: targetId,
       name: targetName,
       revision: 1,
     });
-    await atomicWrite(this.fileFor(targetId), toYaml(node));
-    return node;
+    await atomicWrite(this.fileFor(targetId), toYaml(agent));
+    return agent;
   }
 
   async delete(id: string, expectedRevision?: number): Promise<void> {
     const current = await this.get(id);
     if (expectedRevision !== undefined && expectedRevision !== current.revision) {
-      throw revisionConflict('node revision mismatch', {
+      throw revisionConflict('agent revision mismatch', {
         expected: expectedRevision,
         actual: current.revision,
       });
     }
     await fs.unlink(this.fileFor(id)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') throw notFound(`node not found: ${id}`);
+      if (err.code === 'ENOENT') throw notFound(`agent not found: ${id}`);
       throw err;
     });
-    if (BUILTIN_NODES.some((node) => node.id === id)) {
+    if (BUILTIN_AGENTS.some((agent) => agent.id === id)) {
       await this.markBuiltinDeleted(id);
     }
   }

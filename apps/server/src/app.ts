@@ -11,6 +11,7 @@ import {
 import {
   actionBodySchema,
   agentSettingsUpdateSchema,
+  contextUpdateSchema,
   answerQuestionBodySchema,
   approveBodySchema,
   commentBodySchema,
@@ -40,8 +41,9 @@ import {
   type ProjectSnapshot,
 } from '@brook/core';
 import { SseHub } from './sse.js';
-import { buildNodeDetail } from './node-detail.js';
+import { buildAgentDetail } from './agent-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
+import { buildContext, updateContext } from './context-settings.js';
 import { listAgentModels } from './agent-models.js';
 import type { ConversationManager } from './conversations.js';
 
@@ -82,7 +84,7 @@ function projectResponse(snapshot: ProjectSnapshot) {
   return {
     project: snapshot.project,
     workflow: snapshot.workflow,
-    nodes: snapshot.nodes,
+    agents: snapshot.agents,
     loops: snapshot.loops,
     comments: snapshot.comments,
     questions: snapshot.questions,
@@ -188,54 +190,54 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   // ---------------------------------------------------------------------------
-  // Reusable nodes, workflows, and runtime introspection
+  // Reusable agents, workflows, and runtime introspection
   // ---------------------------------------------------------------------------
 
-  app.get('/api/nodes', async () => ({ nodes: await service.listNodes() }));
+  app.get('/api/agents', async () => ({ agents: await service.listAgents() }));
 
-  app.post('/api/nodes', async (req) => {
-    const body = req.body as { node?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
-    return service.createNode(input);
+  app.post('/api/agents', async (req) => {
+    const body = req.body as { agent?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'agent' in body ? body.agent : body;
+    return service.createAgent(input);
   });
 
-  app.get('/api/nodes/:id', async (req) => {
+  app.get('/api/agents/:id', async (req) => {
     const { id } = req.params as { id: string };
-    return service.getNode(id);
+    return service.getAgent(id);
   });
 
-  app.put('/api/nodes/:id', async (req) => {
+  app.put('/api/agents/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    const body = req.body as { node?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
-    return service.updateNode(id, input, revision);
+    const body = req.body as { agent?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'agent' in body ? body.agent : body;
+    return service.updateAgent(id, input, revision);
   });
 
-  app.post('/api/nodes/:id/duplicate', async (req) => {
+  app.post('/api/agents/:id/duplicate', async (req) => {
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { newId?: string; name?: string };
-    return service.duplicateNode(
+    return service.duplicateAgent(
       id,
       typeof body.newId === 'string' ? body.newId : undefined,
       typeof body.name === 'string' ? body.name : undefined,
     );
   });
 
-  app.delete('/api/nodes/:id', async (req) => {
+  app.delete('/api/agents/:id', async (req) => {
     const { id } = req.params as { id: string };
     const revision = parseIfMatch(req);
-    await service.deleteNode(id, revision);
+    await service.deleteAgent(id, revision);
     return { ok: true };
   });
 
-  app.post('/api/nodes/validate', async (req) => {
-    const body = req.body as { node?: unknown } | undefined;
-    const input = body && typeof body === 'object' && 'node' in body ? body.node : body;
-    return service.validateNode(input);
+  app.post('/api/agents/validate', async (req) => {
+    const body = req.body as { agent?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'agent' in body ? body.agent : body;
+    return service.validateAgent(input);
   });
 
-  // Skills are application-level instruction blocks referenced by AI nodes.
+  // Skills are application-level instruction blocks referenced by AI agents.
   app.get('/api/skills', async () => ({ skills: await service.listSkills() }));
 
   app.post('/api/skills', async (req) => {
@@ -417,6 +419,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return updateAgentSettings(service, body);
   });
 
+  app.get('/api/context', async () => buildContext(service));
+
+  app.put('/api/context', async (req) => {
+    const body = contextUpdateSchema.parse(req.body ?? {});
+    return updateContext(service, body);
+  });
+
   // ---------------------------------------------------------------------------
   // Agent conversations (lightweight: session pointer + UI message mirror)
   // ---------------------------------------------------------------------------
@@ -488,95 +497,95 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   // ---------------------------------------------------------------------------
-  // Node details and actions
+  // Agent details and actions
   // ---------------------------------------------------------------------------
 
-  app.get('/api/projects/:id/nodes/:nodeId', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.get('/api/projects/:id/agents/:agentId', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const actor = service.getActorOrThrow(id);
-    return buildNodeDetail(actor.getSnapshot(), actor.getWorkspaceDir(), actor.getProjectDir(), nodeId);
+    return buildAgentDetail(actor.getSnapshot(), actor.getWorkspaceDir(), actor.getProjectDir(), agentId);
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/submit', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/submit', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.submitNode(id, nodeId, revision));
+    return projectResponse(await service.submitAgent(id, agentId, revision));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/approve', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/approve', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     const body = approveBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.approveNode(id, nodeId, revision, body.comment));
+    return projectResponse(await service.approveAgent(id, agentId, revision, body.comment));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/reject', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/reject', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     const body = rejectBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.rejectNode(id, nodeId, revision, body.comment));
+    return projectResponse(await service.rejectAgent(id, agentId, revision, body.comment));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/retry', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/retry', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     const body = retryBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.retryNode(id, nodeId, revision, body.note));
+    return projectResponse(await service.retryAgent(id, agentId, revision, body.note));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/coordinator', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/coordinator', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.triggerCoordinator(id, nodeId, revision));
+    return projectResponse(await service.triggerCoordinator(id, agentId, revision));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/stop-agent', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/stop-agent', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.stopAgent(id, nodeId, revision));
+    return projectResponse(await service.stopAgent(id, agentId, revision));
   });
 
-  app.post('/api/projects/:id/nodes/:nodeId/cancel-waiting', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/cancel-waiting', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    return projectResponse(await service.cancelWaiting(id, nodeId, revision));
+    return projectResponse(await service.cancelWaiting(id, agentId, revision));
   });
 
   app.post(
-    '/api/projects/:id/nodes/:nodeId/questions/:questionId/answer',
+    '/api/projects/:id/agents/:agentId/questions/:questionId/answer',
     async (req) => {
-      const { id, nodeId, questionId } = req.params as {
+      const { id, agentId, questionId } = req.params as {
         id: string;
-        nodeId: string;
+        agentId: string;
         questionId: string;
       };
       const revision = parseIfMatch(req);
       const body = answerQuestionBodySchema.parse(req.body ?? {});
       return projectResponse(
-        await service.answerQuestion(id, nodeId, questionId, revision, body.answer),
+        await service.answerQuestion(id, agentId, questionId, revision, body.answer),
       );
     },
   );
 
-  app.post('/api/projects/:id/nodes/:nodeId/comments', async (req) => {
-    const { id, nodeId } = req.params as { id: string; nodeId: string };
+  app.post('/api/projects/:id/agents/:agentId/comments', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
     const body = commentBodySchema.parse(req.body ?? {});
-    const comment = await service.addComment(id, nodeId, body.body);
+    const comment = await service.addComment(id, agentId, body.body);
     return { comment };
   });
 
-  app.patch('/api/projects/:id/nodes/:nodeId/comments/:commentId', async (req) => {
-    const { id, nodeId, commentId } = req.params as {
+  app.patch('/api/projects/:id/agents/:agentId/comments/:commentId', async (req) => {
+    const { id, agentId, commentId } = req.params as {
       id: string;
-      nodeId: string;
+      agentId: string;
       commentId: string;
     };
     const body = updateCommentBodySchema.parse(req.body ?? {});
-    const comment = await service.setCommentStatus(id, nodeId, commentId, body.status);
+    const comment = await service.setCommentStatus(id, agentId, commentId, body.status);
     return { comment };
   });
 
@@ -757,7 +766,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const isCoordinatorTool =
       tool === 'coordinatorDecide' || tool === 'workflow_coordinator_decide';
     const snapshot = service.getProjectSnapshot(record.projectId);
-    const node = snapshot.nodes[record.nodeId];
+    const agent = snapshot.agents[record.agentId];
     const coordinatorReadTool = new Set([
       'listInputs',
       'workflow_list_inputs',
@@ -769,18 +778,18 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const credentialOk =
       record.active &&
       safeEqual(record.token, token) &&
-      !!node &&
-      node.round === record.round &&
+      !!agent &&
+      agent.round === record.round &&
       (record.role === 'coordinator'
-        ? node.status === 'failed' &&
-          node.coordinator.active_attempt_id === attemptId &&
+        ? agent.status === 'failed' &&
+          agent.coordinator.active_attempt_id === attemptId &&
           (isCoordinatorTool || coordinatorReadTool.has(String(tool)))
         : !isCoordinatorTool &&
-          node.ai.active_attempt_id === attemptId &&
-          node.status === 'running' &&
+          agent.ai.active_attempt_id === attemptId &&
+          agent.status === 'running' &&
           (isQuestionTool
-            ? node.phase === 'ai_drafting' || node.phase === 'awaiting_answer'
-            : node.phase === 'ai_drafting'));
+            ? agent.phase === 'ai_drafting' || agent.phase === 'awaiting_answer'
+            : agent.phase === 'ai_drafting'));
     if (!credentialOk) {
       return reply.code(403).send({
         ok: false,

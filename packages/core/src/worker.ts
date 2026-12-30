@@ -1,14 +1,14 @@
-import { DEFAULT_AI_TIMEOUT_SECONDS, type WorkflowNode } from '@brook/contracts';
+import { DEFAULT_AI_TIMEOUT_SECONDS, type WorkflowAgent } from '@brook/contracts';
 
-/** The optional automated work on a workflow node. */
+/** The optional automated work on a workflow agent. */
 export type AutomatedWorker =
-  | { kind: 'ai'; spec: NonNullable<WorkflowNode['ai']> }
-  | { kind: 'script'; spec: NonNullable<WorkflowNode['script']> }
-  | { kind: 'push'; spec: NonNullable<WorkflowNode['push']> }
-  | { kind: 'pull'; spec: NonNullable<WorkflowNode['pull']> };
+  | { kind: 'ai'; spec: NonNullable<WorkflowAgent['ai']> }
+  | { kind: 'script'; spec: NonNullable<WorkflowAgent['script']> }
+  | { kind: 'push'; spec: NonNullable<WorkflowAgent['push']> }
+  | { kind: 'pull'; spec: NonNullable<WorkflowAgent['pull']> };
 
 export function automatedWorker(
-  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
+  def: Pick<WorkflowAgent, 'ai' | 'script' | 'push' | 'pull'>,
 ): AutomatedWorker | null {
   if (def.ai) return { kind: 'ai', spec: def.ai };
   if (def.script) return { kind: 'script', spec: def.script };
@@ -18,13 +18,13 @@ export function automatedWorker(
 }
 
 export function hasAutomatedWorker(
-  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
+  def: Pick<WorkflowAgent, 'ai' | 'script' | 'push' | 'pull'>,
 ): boolean {
   return Boolean(def.ai || def.script || def.push || def.pull);
 }
 
 export function workerTimeoutSeconds(
-  def: Pick<WorkflowNode, 'ai' | 'script' | 'push' | 'pull'>,
+  def: Pick<WorkflowAgent, 'ai' | 'script' | 'push' | 'pull'>,
 ): number {
   return automatedWorker(def)?.spec.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS;
 }
@@ -43,7 +43,7 @@ export function renderEnvironmentValues(
 }
 
 /**
- * Expand `{{name}}` references using a node's string parameter values. Unknown
+ * Expand `{{name}}` references using an agent's string parameter values. Unknown
  * names are left untouched so the missing reference stays visible.
  */
 export function renderParameterValues(

@@ -34,7 +34,7 @@
 | D1 | 产品形态 | 独立的本地 Web 应用：Node/TypeScript Service + React SPA；**不是** DSH Web 插件 | 产品拥有流程、状态和 UI；DSH Web 的单 owner HOST 不作为团队后端，也不暴露给网络；避免耦合 DSH Web 内部实现。 |
 | D2 | Agent 运行时接入 | 产品定义 `AgentRuntime` SPI 和逻辑 Agent Profile；模板节点用 `ai.agent` 引用 profile，部署层把 profile 绑定到具体 runtime。v0.4 只内置 DSH 适配器；每次 attempt 由适配器执行，同一项目同一时刻一个 attempt，全局默认并发 1 | 后续接入其他 agent 只需新增部署层适配器，不改状态机、项目格式和模板。每个 attempt 独立隔离，取消/超时语义由适配器统一收敛。 |
 | D3 | DSH 状态位置 | DSH 适配器的 `DSH_HOME`（profile、插件、凭据）在部署层；会话持久化 root 通过每次启动的 launch patch 指向 `<project>/progress/runtime/dsh/sessions` | 满足“项目内保存会话日志/运行状态，安装和凭据不随项目走”；其他适配器沿用 `progress/runtime/<runtime-id>/` 约定。 |
-| D4 | 状态存储 | 文件系统：YAML 检查点（project/workflow/node）+ 追加式 `events.jsonl` + 小命令日志（journal）；无数据库 | 本地轻量、可读、可携带；满足 AC-15、S8。 |
+| D4 | 状态存储 | 文件系统：YAML 检查点（project/workflow/agent）+ 追加式 `events.jsonl` + 小命令日志（journal）；无数据库 | 本地轻量、可读、可携带；满足 AC-15、S8。 |
 | D5 | 写入模型 | 单例 Service + 每项目一个串行 actor/命令队列；命令日志保证跨文件写入可恢复；节点 revision 做乐观并发控制 | 消除并发写；防止双击、陈旧 UI 造成重复 Approve/重试。 |
 | D6 | AI 写入隔离 | attempt 开始时生成只读输入/当前产物快照和可写 staging；Agent 只能通过工具桥或受限 sandbox 接触这些材料；attempt 成功并通过输出契约后，Service 原子提交到 workspace 中声明的输出路径 | 超时/崩溃不会留下半成品；不产生版本历史；不同适配器共享同一输出契约。 |
 | D7 | Agent 安全基线 | 所有适配器必须满足：无未受控 shell/任意网络、只读声明输入、只写声明产物、无人工交互、可取消、凭据只在部署层。DSH 用专用 worker profile + 工具 guard；文件编辑型 agent 可通过真实隔离 sandbox 接入；无法满足基线的不得启用 | 后续接入其他 agent 时不降低 PRD 的 I/O 与安全保证；适配器通过统一的 conformance 测试。 |
@@ -50,11 +50,11 @@
 ```text
 ┌────────────────────────────────────────────────────────────┐
 │ Browser: English-first React SPA                           │
-│ Projects / Project / Node        Files / Inbox / Templates │
+│ Projects / Project / Agent        Files / Inbox / Templates │
 └───────────────────────────┬────────────────────────────────┘
                             │ REST + SSE (127.0.0.1)
 ┌───────────────────────────▼────────────────────────────────┐
-│ Product Service (Node/TS, single process)                  │
+│ Product Service (Agent/TS, single process)                  │
 │                                                            │
  │  HTTP API ──▶ Project Actor(s) ──▶ State machine           │
  │                   │                    │                   │
@@ -81,7 +81,7 @@
 
 Project directory:
   workspace/   inputs, artifacts, records
-  progress/    workflow copy, node states, comments, change requests,
+  progress/    workflow copy, agent states, comments, change requests,
                inbox projection, events, runtime/dsh sessions, attempts
 ```
 
@@ -163,9 +163,9 @@ docs/
 └── progress/
     ├── project.yaml
     ├── workflow.yaml         # 创建时复制的固定流程定义
-    ├── nodes/
-    │   └── <node-id>/node.yaml
-    ├── comments/<node-id>.json
+    ├── agents/
+    │   └── <agent-id>/agent.yaml
+    ├── comments/<agent-id>.json
     ├── change-requests/<cr-id>.json
     ├── inbox/inbox.json      # 派生投影
     ├── events.jsonl          # 只追加事件
@@ -198,7 +198,7 @@ defaults:
   max_rounds: 3
   ai_retries: 2
   ai_timeout_seconds: 1800
-nodes:
+agents:
   - id: requirement-intake
     title: Requirement Intake
     pass_method: owner_submit
@@ -269,11 +269,11 @@ rework:
 
 字段约束：
 
-- `nodes[].pass_method`：`owner_submit`、`ai_ready`、`review`。
+- `agents[].pass_method`：`owner_submit`、`ai_ready`、`review`。
 - `ai` 可选；出现时必须含非空 `prompt`、`agent`（逻辑 Agent Profile id）、非负 `retries`、正 `timeout_seconds`。模板不记录 runtime 类型、模型或凭据，这些由部署层的 Agent Profile 绑定。
 - `inputs` 和 `outputs` 路径相对 workspace，不得使用绝对路径、反斜杠、`..` 或越出工作区；不得要求固定的目录前缀。输入可以是文件或目录（目录以 `/` 结尾），输出必须是文件；`records/` 由系统保留，不得作为输出或初始输入路径。
 - `edges` 定义普通后续关系；节点在所有入边来源都 passed 后才可开始。多条入边即 AND 汇聚。
-- `rework[node]` 仅 review 节点声明，目标必须位于该节点出发的反向祖先集合中（通过 `edges` 可到达 review 节点）；否则返回模板校验错误。
+- `rework[agent]` 仅 review 节点声明，目标必须位于该节点出发的反向祖先集合中（通过 `edges` 可到达 review 节点）；否则返回模板校验错误。
 - Reopen 的行为固定为“连带重开所有 passed 下游”，不在模板中配置。
 - 模板 revision 用于编辑时的乐观并发控制；项目创建时复制完整定义。
 
@@ -299,13 +299,13 @@ workflow_sha256: "<copied workflow.yaml digest>"
 revision: 1
 ```
 
-`progress/workflow.yaml` 是模板的固定副本，格式为 `workflow/v1`（内容与模板 node/edge/rework 部分相同，带 `source_template`）。项目创建后通过 API 只读；启动时校验 `workflow_sha256`，文件被外部改动则项目进入“配置损坏”只读错误态，拒绝继续变更流程状态，避免流程被悄悄改掉。
+`progress/workflow.yaml` 是模板的固定副本，格式为 `workflow/v1`（内容与模板 agent/edge/rework 部分相同，带 `source_template`）。项目创建后通过 API 只读；启动时校验 `workflow_sha256`，文件被外部改动则项目进入“配置损坏”只读错误态，拒绝继续变更流程状态，避免流程被悄悄改掉。
 
-`progress/nodes/<node-id>/node.yaml`：
+`progress/agents/<agent-id>/agent.yaml`：
 
 ```yaml
-schema: node-state/v1
-node_id: prd-review
+schema: agent-state/v1
+agent_id: prd-review
 status: running            # not_run | running | passed | failed
 round: 2
 phase: awaiting_review     # 仅 running 时存在
@@ -333,17 +333,17 @@ updated_at: 2026-12-18T11:00:00Z
 - `status`、`round`、`phase`、`waiting_reason`、`failure_reason` 是状态机持久字段。
 - `revision` 每次节点状态变化递增；API 写动作用 `If-Match` 携带它。
 - `phase` 只在 `running` 时写入。`round` 在 `not_run` 时为 0。
-- 当前产物不复制进 node.yaml；由 workflow 声明 + workspace 中对应输出路径的当前文件决定。
+- 当前产物不复制进 agent.yaml；由 workflow 声明 + workspace 中对应输出路径的当前文件决定。
 
 ### 5.5 评论、变更请求、事件
 
-`progress/comments/<node-id>.json`：节点评论列表（当前状态，可被重建/覆盖式更新）：
+`progress/comments/<agent-id>.json`：节点评论列表（当前状态，可被重建/覆盖式更新）：
 
 ```json
 [
   {
     "id": "cmt_...",
-    "nodeId": "prd-draft",
+    "agentId": "prd-draft",
     "author": "local-owner",
     "createdAt": "2026-12-18T10:30:00Z",
     "body": "Make the rollout section explicit.",
@@ -358,8 +358,8 @@ updated_at: 2026-12-18T11:00:00Z
 ```json
 {
   "id": "cr_...",
-  "sourceNode": "prd-review",
-  "targetNode": "prd-draft",
+  "sourceAgent": "prd-review",
+  "targetAgent": "prd-draft",
   "sourceRound": 1,
   "comment": "The metrics section is not measurable.",
   "createdAt": "2026-12-18T11:00:00Z",
@@ -371,12 +371,12 @@ updated_at: 2026-12-18T11:00:00Z
 `progress/events.jsonl` 每行一个事件：
 
 ```json
-{"seq":42,"commandId":"cmd_...","at":"2026-12-18T11:00:00Z","actor":{"kind":"owner","id":"local-owner"},"type":"review.request_changes","nodeId":"prd-review","round":1,"data":{"comment":"...","changeRequestId":"cr_..."}}
+{"seq":42,"commandId":"cmd_...","at":"2026-12-18T11:00:00Z","actor":{"kind":"owner","id":"local-owner"},"type":"review.request_changes","agentId":"prd-review","round":1,"data":{"comment":"...","changeRequestId":"cr_..."}}
 ```
 
 事件是只追加的动作审计记录。计划事件类型：
 
-`project.created`、`project.started`、`node.started`、`node.phase_changed`、`node.ai.attempt_started`、`node.ai.attempt_finished`、`node.outputs_committed`、`node.passed`、`node.failed`、`node.invalidated`、`node.reopened`、`node.retried`、`node.gated`、`review.approved`、`review.changes_requested`、`review.rejected`、`change_request.created`、`change_request.resolved`、`comment.added`、`comment.resolved`。
+`project.created`、`project.started`、`agent.started`、`agent.phase_changed`、`agent.ai.attempt_started`、`agent.ai.attempt_finished`、`agent.outputs_committed`、`agent.passed`、`agent.failed`、`agent.invalidated`、`agent.reopened`、`agent.retried`、`agent.gated`、`review.approved`、`review.changes_requested`、`review.rejected`、`change_request.created`、`change_request.resolved`、`comment.added`、`comment.resolved`。
 
 事件不做删除/压缩；用于审计和恢复派生投影。产物内容不写入事件（只写路径、字节数、sha256）。
 
@@ -503,7 +503,7 @@ review 节点如果配置了 AI Worker，每轮同样是“先自动起草，再
 
 ### 6.6 推进、门控与项目状态
 
-节点通过时，`onNodePassed(N)`：
+节点通过时，`onAgentPassed(N)`：
 
 1. 对所有以 N 等为前置的 `not_run` 节点：若所有前置都 passed，则激活（round=1，§6.2）。
 2. 对所有处于门控状态的节点：若其所有前置都已 passed，则恢复：
@@ -540,11 +540,11 @@ review 节点如果配置了 AI Worker，每轮同样是“先自动起草，再
 
 ### 6.9 通过记录与收件箱派生
 
-**评审记录文件**（`workspace/records/<node-id>.md`）：
+**评审记录文件**（`workspace/records/<agent-id>.md`）：
 
 - 在 Approve / Request changes / Reject 后生成或覆盖，永不保留历史版本。
 - 内容：项目/节点/round/决策/时间/owner、决策时 current 输入输出的路径 + 大小 + sha256、评论/CR 文本、当前 open 评论摘要、以及“本文件会在下次决策时覆盖，不保存版本”的提示。
-- 记录文件是派生的：Service 在启动和决策后重建；失败不影响状态正确性。结构化决策保存在 events.jsonl 与 node.yaml 的 `last_decision`。
+- 记录文件是派生的：Service 在启动和决策后重建；失败不影响状态正确性。结构化决策保存在 events.jsonl 与 agent.yaml 的 `last_decision`。
 
 **收件箱投影**（`progress/inbox/inbox.json`，可按项目重建和聚合）：
 
@@ -600,7 +600,7 @@ interface AgentRuntime {
 interface AttemptRequest {
   attemptId: string;
   projectId: string;
-  nodeId: string;
+  agentId: string;
   round: number;
   attempt: number;
   profile: ResolvedAgentProfile;    // runtime 选项、模型路由等；对核心不透明
@@ -787,7 +787,7 @@ canonical 操作：
 
 ### 8.1 attempt 模型
 
-attempt 属于 `(node, round, attemptNumber)`，不是领域 Run。状态只存在于运行时：
+attempt 属于 `(agent, round, attemptNumber)`，不是领域 Run。状态只存在于运行时：
 
 ```text
 queued ──▶ running ──▶ succeeded
@@ -796,7 +796,7 @@ queued ──▶ running ──▶ succeeded
               └──▶ aborted(timeout/stop)
 ```
 
-`node.yaml` 记录 `ai.attempt`、`completed_round`、`active_attempt_id`；attempt 的完整元数据（含解析后的 runtime、profile、在 `AgentRuntime` 的返回或 abort 结果）在 `attempts/<attemptId>/manifest.json`，事件记录开始/结束。服务重启后依据 node 状态与 active attempt 恢复到“有 AI 要跑”这一事实，而不是恢复半截会话。
+`agent.yaml` 记录 `ai.attempt`、`completed_round`、`active_attempt_id`；attempt 的完整元数据（含解析后的 runtime、profile、在 `AgentRuntime` 的返回或 abort 结果）在 `attempts/<attemptId>/manifest.json`，事件记录开始/结束。服务重启后依据 agent 状态与 active attempt 恢复到“有 AI 要跑”这一事实，而不是恢复半截会话。
 
 ### 8.2 Attempt 材料与输出提交
 
@@ -804,7 +804,7 @@ attempt 开始（调用适配器 `start` 前）：
 
 1. 复制声明的输入（文件或目录）到 `attempts/<id>/inputs/`，作为只读快照。目录输入递归复制被声明的内容；不读取任何未声明路径。
 2. 复制当前已存在的声明输出到 `attempts/<id>/current/`，作为只读的“当前产物”；`staging/` 以空目录开始，只接收本 attempt 新写的输出。
-3. 记录 `manifest.json`：node、round、attempt、runtime/profile 解析结果、输入/输出白名单、快照摘要、状态、开始时间。
+3. 记录 `manifest.json`：agent、round、attempt、runtime/profile 解析结果、输入/输出白名单、快照摘要、状态、开始时间。
 4. 生成 runtime 无关的 `TaskPackage`，交给适配器渲染和绑定工具。
 
 结束时：
@@ -847,7 +847,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
  │                │◀───────────────────│                     │                    │
  │ 校验输出契约     │                    │                     │                    │
  │ 提交 artifacts   │                    │                     │                    │
- │ 更新 node/event  │                    │                     │                    │
+ │ 更新 agent/event  │                    │                     │                    │
  │◀───────────────│                    │                     │                    │
 ```
 
@@ -865,7 +865,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 | `agent_lost_on_restart` | Service 重启时发现运行中 attempt；按失败处理，进入重试/耗尽 |
 | `service_stopping` | 正常停机主动终止；恢复时视同 agent_lost_on_restart |
 
-适配器的具体错误码放在事件数据的 `detail` 中，不进入核心状态枚举。所有失败原因、attempt 编号和时间写入事件；`node.yaml` 只记录 active attempt 和最终 failure_reason。
+适配器的具体错误码放在事件数据的 `detail` 中，不进入核心状态枚举。所有失败原因、attempt 编号和时间写入事件；`agent.yaml` 只记录 active attempt 和最终 failure_reason。
 
 ### 8.6 幂等与晚到调用
 
@@ -900,7 +900,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 2. 计算结果：新的节点状态、评论/CR、事件、需要重建的投影。
 3. 写 `runtime/journal/<commandId>.json`（内容变换、事件的摘要，fsync）——命令日志是提交意图。
 4. 追加事件到 `events.jsonl`（按 commandId 去重，fsync）。
-5. 原子写 node/project/comment/CR 检查点（临时文件 + fsync + rename）。
+5. 原子写 agent/project/comment/CR 检查点（临时文件 + fsync + rename）。
 6. 删除 journal 条目。
 7. 更新内存状态，发送 SSE 失效，安排 AI/后续推进任务。
 
@@ -946,7 +946,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 { "error": { "code": "state_conflict", "message": "...", "details": {} } }
 ```
 
-- 状态变更请求带 `If-Match: "<node-revision>"`（项目级动作用 project revision，模板动作用 template revision）；不匹配返回 409。
+- 状态变更请求带 `If-Match: "<agent-revision>"`（项目级动作用 project revision，模板动作用 template revision）；不匹配返回 409。
 - 典型错误：400 格式错误、404 不存在、409 状态冲突/版本冲突、422 业务前置不满足（如缺 comment、缺 required output）、503 agent runtime/profile 不可用。
 - 动作是同步的：在 actor 持久化状态后返回；AI 执行异步进行，通过 SSE/轮询体现。所有动作服务端二次校验，不依赖 UI 禁用。
 
@@ -972,16 +972,16 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/projects/:id/nodes/:nodeId` | 定义 + 状态 + 输入可用性 + 输出 + open 评论/CR + attempt 信息 + 记录文件引用 |
-| POST | `/api/projects/:id/nodes/:nodeId/submit` | `{}`，If-Match |
-| POST | `/api/projects/:id/nodes/:nodeId/approve` | 可选 comment，If-Match |
-| POST | `/api/projects/:id/nodes/:nodeId/request-changes` | 必填 comment，If-Match |
-| POST | `/api/projects/:id/nodes/:nodeId/reject` | 可选 comment，If-Match |
-| POST | `/api/projects/:id/nodes/:nodeId/retry` | `{}`，If-Match |
-| GET | `/api/projects/:id/nodes/:nodeId/reopen-impact` | 受影响节点、将增加的轮次 |
-| POST | `/api/projects/:id/nodes/:nodeId/reopen` | 带确认影响 token，If-Match |
-| POST | `/api/projects/:id/nodes/:nodeId/comments` | `{body}`，追加评论 |
-| PATCH | `/api/projects/:id/nodes/:nodeId/comments/:commentId` | `{status: open|resolved}` |
+| GET | `/api/projects/:id/agents/:agentId` | 定义 + 状态 + 输入可用性 + 输出 + open 评论/CR + attempt 信息 + 记录文件引用 |
+| POST | `/api/projects/:id/agents/:agentId/submit` | `{}`，If-Match |
+| POST | `/api/projects/:id/agents/:agentId/approve` | 可选 comment，If-Match |
+| POST | `/api/projects/:id/agents/:agentId/request-changes` | 必填 comment，If-Match |
+| POST | `/api/projects/:id/agents/:agentId/reject` | 可选 comment，If-Match |
+| POST | `/api/projects/:id/agents/:agentId/retry` | `{}`，If-Match |
+| GET | `/api/projects/:id/agents/:agentId/reopen-impact` | 受影响节点、将增加的轮次 |
+| POST | `/api/projects/:id/agents/:agentId/reopen` | 带确认影响 token，If-Match |
+| POST | `/api/projects/:id/agents/:agentId/comments` | `{body}`，追加评论 |
+| PATCH | `/api/projects/:id/agents/:agentId/comments/:commentId` | `{status: open|resolved}` |
 
 ### 10.4 文件与收件箱
 
@@ -999,7 +999,7 @@ Actor          Scheduler        AgentRuntime adapter        Agent/runtime       
 
 `POST /internal/attempts/:attemptId/tool`，仅本机，`Authorization: Bearer <per-attempt-token>`，带 `X-Agent-Protocol-Version`；请求 `{tool, args}`，响应工具结果/错误。该接口与 runtime 无关：DSH 插件、MCP server 或其他 out-of-process 适配器都通过它访问 attempt 材料。Service 校验 attempt active、token、路径白名单、attempt 的 round 与节点状态；所有错误只回给调用方，不泄露未声明文件内容。in-process 适配器可直接使用 `AttemptHost.tools`。
 
-SSE 事件只做失效通知（`project.changed`、`node.changed`、`inbox.changed`、`workspace.changed`、`attempt.changed`、`template.changed`），不承担可靠事件流；断线后客户端重新拉取。项目事件审计以 `/events` 为准。
+SSE 事件只做失效通知（`project.changed`、`agent.changed`、`inbox.changed`、`workspace.changed`、`attempt.changed`、`template.changed`），不承担可靠事件流；断线后客户端重新拉取。项目事件审计以 `/events` 为准。
 
 ---
 
@@ -1011,7 +1011,7 @@ SSE 事件只做失效通知（`project.changed`、`node.changed`、`inbox.chang
 |---|---|
 | `/projects` | Projects：列表、模板来源、派生状态、当前节点摘要；新建项目 |
 | `/projects/:id` | Project：只读流程节点图 + 每节点 `status/round/phase` + owner + Start |
-| `/projects/:id/nodes/:nodeId` | Node / Review：输入、必需输出、AI 状态、通过方式、动作、评论、CR、记录文件 |
+| `/projects/:id/agents/:agentId` | Agent / Review：输入、必需输出、AI 状态、通过方式、动作、评论、CR、记录文件 |
 | `/projects/:id/files` | Artifacts / Files：workspace 树、文本查看/编辑、输入上传、记录文件只读 |
 | `/inbox` | Inbox：所有项目待办聚合 |
 | `/templates`、`/templates/:id` | Template Library / 模版编辑器 |
@@ -1057,7 +1057,7 @@ UI 禁用只是提示；Service 仍校验。动作返回 409 时提示并刷新�
 
 ### 11.6 模板校验规则（服务端）
 
-1. schema/字段类型正确；node id 唯一且匹配安全字符集；路径规范且不越界。
+1. schema/字段类型正确；agent id 唯一且匹配安全字符集；路径规范且不越界。
 2. 至少一个入口节点、至少一个终止节点；所有节点从入口可达。
 3. `edges` 无环、目标存在。
 4. AI 节点有非空 prompt 和非空 `agent` profile id；`ai_ready` 必须有 AI 配置且至少一个 required output；有 AI 配置的节点至少有一个 output。
@@ -1149,8 +1149,8 @@ UI 禁用只是提示；Service 仍校验。动作返回 409 时提示并刷新�
 ## 16. 实施阶段
 
 1. **契约与骨架**：monorepo、contracts（schema/API/事件/错误码）、`AgentRuntime` SPI、fake agent adapter、fixture 项目/模板。UI 可用 fake API 先行。
-2. **核心服务**：模板库与校验、项目创建/复制、ProjectActor、状态机全部动作、node/comment/CR/events、文件 API、记录/收件箱/项目状态投影、journal/恢复。
-3. **UI 主流程**：Projects、Project 图、Node/Review、Files、Inbox，接真实 Service + fake agent adapter。
+2. **核心服务**：模板库与校验、项目创建/复制、ProjectActor、状态机全部动作、agent/comment/CR/events、文件 API、记录/收件箱/项目状态投影、journal/恢复。
+3. **UI 主流程**：Projects、Project 图、Agent/Review、Files、Inbox，接真实 Service + fake agent adapter。
 4. **DSH 适配器（首个适配器）**：实现 SPI；DSH worker profile/插件、进程与 JSON-RPC、launch patch/会话 root、attempt 材料与输出提交、超时终止、健康检查、Worker Tool API、恢复语义。
 5. **模板编辑器与设置**：画布、校验反馈、Agent Profiles/Runtimes 管理及健康状态界面。
 6. **验收与加固**：真实 DSH 端到端、崩溃/超时/并发测试、适配器 conformance、安全边界、AC 逐项校验。

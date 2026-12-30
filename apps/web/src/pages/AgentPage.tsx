@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { askUserLevelLabels, type AgentQuestion } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentRuntimeIdLabel } from '../agent-labels';
-import { useNodeDetail, useProject } from '../hooks';
+import { useAgentDetail, useProject } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -12,13 +12,13 @@ import {
   InfoBanner,
   Loading,
   Modal,
-  NodeStatusBadge,
+  AgentStatusBadge,
   PageHeader,
   PassMethodLabel,
 } from '../components';
-import type { IoAvailability, NodeDetail, ProjectResponse } from '../types';
+import type { IoAvailability, AgentDetail, ProjectResponse } from '../types';
 
-type NodeAction =
+type AgentAction =
   | 'submit'
   | 'approve'
   | 'reject'
@@ -28,7 +28,7 @@ type NodeAction =
   | 'cancel-waiting';
 
 interface ActionVariables {
-  action: NodeAction;
+  action: AgentAction;
   body: Record<string, unknown>;
   revision: number;
 }
@@ -103,7 +103,7 @@ function IoTable({
         <span className="muted small">{hint}</span>
       </div>
       {items.length === 0 ? (
-        <p className="muted small">None declared for this node.</p>
+        <p className="muted small">None declared for this agent.</p>
       ) : (
         <table className="io-table responsive-table">
           <thead>
@@ -148,7 +148,7 @@ function StringParamsTable({
   params,
   projectId,
 }: {
-  params: NonNullable<NodeDetail['definition']['string_params']>;
+  params: NonNullable<AgentDetail['definition']['string_params']>;
   projectId: string;
 }) {
   const href = `/projects/${projectId}/files?path=${encodeURIComponent(params.path)}`;
@@ -190,7 +190,7 @@ function DeclaredOutputsTable({
   items,
   projectId,
 }: {
-  items: NodeDetail['definition']['outputs'];
+  items: AgentDetail['definition']['outputs'];
   projectId: string;
 }) {
   return (
@@ -200,7 +200,7 @@ function DeclaredOutputsTable({
         <span className="muted small">Workspace paths · checked after AI/script automation</span>
       </div>
       {items.length === 0 ? (
-        <p className="muted small">None declared for this node.</p>
+        <p className="muted small">None declared for this agent.</p>
       ) : (
         <table className="io-table responsive-table">
           <thead>
@@ -234,7 +234,7 @@ function DeclaredOutputsTable({
   );
 }
 
-function statusBanner(detail: NodeDetail) {
+function statusBanner(detail: AgentDetail) {
   const { state, definition, ai } = detail;
   if (state.status === 'running' && state.phase === 'ai_drafting') {
     const workerName =
@@ -281,12 +281,12 @@ function statusBanner(detail: NodeDetail) {
     );
   }
   if (state.status === 'passed') {
-    return <InfoBanner>This node passed in round {state.round}.</InfoBanner>;
+    return <InfoBanner>This agent passed in round {state.round}.</InfoBanner>;
   }
   if (state.status === 'not_run') {
     return (
       <InfoBanner>
-        This node will start automatically once the project starts and upstream nodes pass.
+        This agent will start automatically once the project starts and upstream agents pass.
       </InfoBanner>
     );
   }
@@ -296,10 +296,10 @@ function statusBanner(detail: NodeDetail) {
   return null;
 }
 
-export function NodePage() {
-  const { projectId = '', nodeId = '' } = useParams();
+export function AgentPage() {
+  const { projectId = '', agentId = '' } = useParams();
   const queryClient = useQueryClient();
-  const detail = useNodeDetail(projectId, nodeId);
+  const detail = useAgentDetail(projectId, agentId);
   const project = useProject(projectId);
   const [comment, setComment] = useState('');
   const [newComment, setNewComment] = useState('');
@@ -311,7 +311,7 @@ export function NodePage() {
   );
 
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: ['node', projectId, nodeId] });
+    void queryClient.invalidateQueries({ queryKey: ['agent', projectId, agentId] });
     void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
     void queryClient.invalidateQueries({ queryKey: ['events', projectId] });
@@ -321,7 +321,7 @@ export function NodePage() {
   const action = useMutation({
     mutationFn: (vars: ActionVariables) =>
       api<ProjectResponse>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/${vars.action}`,
+        `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/${vars.action}`,
         { method: 'POST', body: vars.body, ifMatch: vars.revision },
       ),
     onSuccess: () => {
@@ -340,8 +340,8 @@ export function NodePage() {
   const answerQuestion = useMutation({
     mutationFn: (vars: { questionId: string; answer: string; revision: number }) =>
       api<ProjectResponse>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(
-          nodeId,
+        `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(
+          agentId,
         )}/questions/${encodeURIComponent(vars.questionId)}/answer`,
         { method: 'POST', body: { answer: vars.answer }, ifMatch: vars.revision },
       ),
@@ -359,7 +359,7 @@ export function NodePage() {
   const addComment = useMutation({
     mutationFn: () =>
       api<{ comment: unknown }>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(nodeId)}/comments`,
+        `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/comments`,
         { method: 'POST', body: { body: newComment } },
       ),
     onSuccess: () => {
@@ -373,8 +373,8 @@ export function NodePage() {
   const updateComment = useMutation({
     mutationFn: (vars: { commentId: string; status: 'open' | 'resolved' }) =>
       api<unknown>(
-        `/api/projects/${encodeURIComponent(projectId)}/nodes/${encodeURIComponent(
-          nodeId,
+        `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(
+          agentId,
         )}/comments/${encodeURIComponent(vars.commentId)}`,
         { method: 'PATCH', body: { status: vars.status } },
       ),
@@ -385,17 +385,17 @@ export function NodePage() {
     onError: (err) => setLocalError(errorMessage(err)),
   });
 
-  if (detail.isLoading) return <Loading label="Loading node…" />;
+  if (detail.isLoading) return <Loading label="Loading agent…" />;
   if (detail.error) return <ErrorBanner message={errorMessage(detail.error)} />;
   if (!detail.data) return null;
-  const node = detail.data;
-  const { state, definition, ai, availableActions } = node;
-  const nodeTitles = new Map(
-    (project.data?.workflow.nodes ?? []).map((entry) => [entry.id, entry.title]),
+  const agent = detail.data;
+  const { state, definition, ai, availableActions } = agent;
+  const agentTitles = new Map(
+    (project.data?.workflow.agents ?? []).map((entry) => [entry.id, entry.title]),
   );
-  const nodeTitle = (id: string) => nodeTitles.get(id) ?? id;
+  const agentTitle = (id: string) => agentTitles.get(id) ?? id;
   const can = (name: string) => availableActions.includes(name);
-  const openQuestion = node.questions.find((question) => question.status === 'open') ?? null;
+  const openQuestion = agent.questions.find((question) => question.status === 'open') ?? null;
   const answerText =
     openQuestion && answerDraft?.questionId === openQuestion.id ? answerDraft.text : '';
   const error =
@@ -403,7 +403,7 @@ export function NodePage() {
     (action.error ? errorMessage(action.error) : null) ||
     (answerQuestion.error ? errorMessage(answerQuestion.error) : null);
 
-  const runAction = (actionName: NodeAction, body: Record<string, unknown>) => {
+  const runAction = (actionName: AgentAction, body: Record<string, unknown>) => {
     setLocalError(null);
     action.mutate({ action: actionName, body, revision: state.revision });
   };
@@ -440,7 +440,7 @@ export function NodePage() {
         breadcrumb={<Link to={`/projects/${projectId}`}>← Project</Link>}
         title={
           <span className="title-with-badge">
-            {definition.title} <NodeStatusBadge node={state} />
+            {definition.title} <AgentStatusBadge agent={state} />
           </span>
         }
         subtitle={
@@ -456,7 +456,7 @@ export function NodePage() {
         }
       />
       <ErrorBanner message={error} />
-      {!(openQuestion && state.phase === 'awaiting_answer') && statusBanner(node)}
+      {!(openQuestion && state.phase === 'awaiting_answer') && statusBanner(agent)}
       {openQuestion && state.phase === 'awaiting_answer' && (
         <div className="card question-card" id="agent-question">
           <div className="card-head">
@@ -468,7 +468,7 @@ export function NodePage() {
           <p className="question-text">{openQuestion.question}</p>
           <Field
             label="Your answer"
-            hint="Sent to the waiting attempt; answering does not pass the node."
+            hint="Sent to the waiting attempt; answering does not pass the agent."
           >
             <textarea
               rows={3}
@@ -500,8 +500,8 @@ export function NodePage() {
         </div>
       )}
 
-      <div className="node-layout">
-        <div className="node-main">
+      <div className="agent-layout">
+        <div className="agent-main">
           <div className="card">
             <div className="card-head">
               <h2>Owner actions</h2>
@@ -509,7 +509,7 @@ export function NodePage() {
             {can('cancel-waiting') && (
               <div className="action-panel">
                 <p className="muted small">
-                  This node has no active attempt yet. Cancelling marks the round failed and
+                  This agent has no active attempt yet. Cancelling marks the round failed and
                   leaves the target worker unchanged.
                 </p>
                 <div className="button-row">
@@ -571,7 +571,7 @@ export function NodePage() {
             )}
             {definition.pass_method === 'owner_submit' && (
               <div className="action-panel">
-                <p className="muted small">Submit passes the node when required inputs are ready.</p>
+                <p className="muted small">Submit passes the agent when required inputs are ready.</p>
                 <div className="button-row">
                   <button
                     type="button"
@@ -588,7 +588,7 @@ export function NodePage() {
             {can('retry') && (
               <div className="action-panel">
                 <p className="muted small">
-                  Retry resets this node and every reachable downstream node, including passed
+                  Retry resets this agent and every reachable downstream agent, including passed
                   review gates, then re-executes them in dependency order.
                 </p>
                 <div className="button-row">
@@ -598,7 +598,7 @@ export function NodePage() {
                     disabled={action.isPending}
                     onClick={() => setRetryOpen(true)}
                   >
-                    Retry from this node…
+                    Retry from this agent…
                   </button>
                 </div>
               </div>
@@ -607,74 +607,74 @@ export function NodePage() {
               state.status !== 'failed' &&
               state.status !== 'passed' && (
                 <p className="muted small">
-                  No action is available for this node right now.
+                  No action is available for this agent right now.
                 </p>
               )}
           </div>
 
-          {node.coordinator && (
+          {agent.coordinator && (
             <div className="card">
               <div className="card-head">
                 <h2>Coordinator</h2>
                 <span className="muted small">
-                  {node.coordinator.active
+                  {agent.coordinator.active
                     ? 'Evaluating failure…'
-                    : `${node.coordinator.calls} of ${node.coordinator.maxCalls} calls used`}
+                    : `${agent.coordinator.calls} of ${agent.coordinator.maxCalls} calls used`}
                 </span>
               </div>
               <p className="muted small">
-                Runs automatically when this node fails. It can retry one eligible node in this
+                Runs automatically when this agent fails. It can retry one eligible agent in this
                 workflow segment or take no action; it cannot edit the workflow.
               </p>
               <div className="attempt-grid">
                 <div>
                   <span className="stat-label">Calls</span>
                   <div>
-                    {node.coordinator.calls} / {node.coordinator.maxCalls}
+                    {agent.coordinator.calls} / {agent.coordinator.maxCalls}
                   </div>
                 </div>
                 <div>
                   <span className="stat-label">Human decision lock</span>
-                  <div>{node.coordinator.locked ? 'Locked' : 'None'}</div>
+                  <div>{agent.coordinator.locked ? 'Locked' : 'None'}</div>
                 </div>
-                {node.coordinator.maxTokens !== null && (
+                {agent.coordinator.maxTokens !== null && (
                   <div>
                     <span className="stat-label">Tokens</span>
                     <div>
-                      {node.coordinator.tokens} / {node.coordinator.maxTokens}
+                      {agent.coordinator.tokens} / {agent.coordinator.maxTokens}
                     </div>
                   </div>
                 )}
               </div>
-              {node.coordinator.locked && (
+              {agent.coordinator.locked && (
                 <p className="muted small">
-                  A human Reject, Stop, or Cancel waiting protects this node. The coordinator cannot
+                  A human Reject, Stop, or Cancel waiting protects this agent. The coordinator cannot
                   rerun it or an ancestor until you retry it manually.
                 </p>
               )}
-              {node.coordinator.lastDecision && (
+              {agent.coordinator.lastDecision && (
                 <div className="last-decision">
                   <div className="muted small">Last coordinator decision</div>
                   <div className="decision-line">
                     <strong>
-                      {node.coordinator.lastDecision.action === 'retry'
-                        ? `Retry ${node.coordinator.lastDecision.target_node_id ? nodeTitle(node.coordinator.lastDecision.target_node_id) : ''}`
+                      {agent.coordinator.lastDecision.action === 'retry'
+                        ? `Retry ${agent.coordinator.lastDecision.target_agent_id ? agentTitle(agent.coordinator.lastDecision.target_agent_id) : ''}`
                         : 'No action'}
                     </strong>{' '}
-                    · {formatDateTime(node.coordinator.lastDecision.at)}
+                    · {formatDateTime(agent.coordinator.lastDecision.at)}
                   </div>
-                  <p>{node.coordinator.lastDecision.reason}</p>
+                  <p>{agent.coordinator.lastDecision.reason}</p>
                 </div>
               )}
-              {node.coordinator.lastError && (
+              {agent.coordinator.lastError && (
                 <p className="muted small">
-                  Last coordinator error ({formatDateTime(node.coordinator.lastError.at)}):{' '}
-                  {node.coordinator.lastError.message}
+                  Last coordinator error ({formatDateTime(agent.coordinator.lastError.at)}):{' '}
+                  {agent.coordinator.lastError.message}
                 </p>
               )}
-              {node.retryNote && (
+              {agent.retryNote && (
                 <p className="muted small">
-                  <strong>Retry instruction:</strong> {node.retryNote}
+                  <strong>Retry instruction:</strong> {agent.retryNote}
                 </p>
               )}
               {can('trigger-coordinator') && (
@@ -696,7 +696,7 @@ export function NodePage() {
             <IoTable
               title="Declared inputs"
               hint="Workspace paths · read/write by automation"
-              items={node.inputs}
+              items={agent.inputs}
               projectId={projectId}
             />
             <div className="divider" />
@@ -789,7 +789,7 @@ export function NodePage() {
               </details>
             )}
             {definition.ai || definition.script || definition.push || definition.pull ? (
-              node.attempts.length === 0 ? (
+              agent.attempts.length === 0 ? (
                 <p className="muted small">No attempts recorded yet.</p>
               ) : (
                 <table className="io-table attempt-table responsive-table">
@@ -804,7 +804,7 @@ export function NodePage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {node.attempts.map((attempt) => (
+                    {agent.attempts.map((attempt) => (
                       <tr key={attempt.attemptId}>
                         <td data-label="Attempt">#{attempt.attempt ?? '—'}</td>
                         <td data-label="Round">{attempt.round ?? '—'}</td>
@@ -847,17 +847,17 @@ export function NodePage() {
             )}
           </div>
 
-          {(definition.ai || node.questions.length > 0) && (
+          {(definition.ai || agent.questions.length > 0) && (
           <div className="card">
             <div className="card-head">
               <h2>Agent questions</h2>
               <span className="muted small">{askUserLevelLabels[ai.askUserLevel]}</span>
             </div>
-            {node.questions.length === 0 ? (
+            {agent.questions.length === 0 ? (
               <p className="muted small">No agent questions yet.</p>
             ) : (
               <ul className="simple-list question-list">
-                {node.questions.map((question) => (
+                {agent.questions.map((question) => (
                   <li key={question.id}>
                     <div className="list-row-head">
                       <span className="muted small">
@@ -907,17 +907,17 @@ export function NodePage() {
           <div className="card">
             <div className="card-head">
               <h2>Comments</h2>
-              {node.comments.length > 0 && (
+              {agent.comments.length > 0 && (
                 <span className="muted small">
-                  {node.comments.length} comment{node.comments.length === 1 ? '' : 's'}
+                  {agent.comments.length} comment{agent.comments.length === 1 ? '' : 's'}
                 </span>
               )}
             </div>
-            {node.comments.length === 0 ? (
+            {agent.comments.length === 0 ? (
               <p className="muted small">No comments yet.</p>
             ) : (
               <ul className="comment-list">
-                {node.comments.map((item) => (
+                {agent.comments.map((item) => (
                   <li key={item.id} className={item.status === 'resolved' ? 'resolved' : undefined}>
                     <div className="list-row-head">
                       <span className="muted small">
@@ -948,7 +948,7 @@ export function NodePage() {
               </ul>
             )}
             <div className="action-panel comment-form">
-              <Field label="Add comment" hint="Feedback only; open comments are included in AI node attempts.">
+              <Field label="Add comment" hint="Feedback only; open comments are included in AI agent attempts.">
                 <textarea
                   rows={2}
                   value={newComment}
@@ -970,7 +970,7 @@ export function NodePage() {
           </div>
         </div>
 
-        <aside className="node-side">
+        <aside className="agent-side">
           <div className="card">
             <div className="card-head">
               <h2>State</h2>
@@ -992,8 +992,8 @@ export function NodePage() {
                 <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
                 <dt>Coordinator calls</dt>
                 <dd>
-                  {node.coordinator
-                    ? `${node.coordinator.calls} of ${node.coordinator.maxCalls}`
+                  {agent.coordinator
+                    ? `${agent.coordinator.calls} of ${agent.coordinator.maxCalls}`
                     : 'No coordinator'}
                 </dd>
               </dl>
@@ -1021,14 +1021,14 @@ export function NodePage() {
             )}
             <p className="muted small">
               Generated file:{' '}
-              {node.recordFile.exists ? (
-                <Link to={`/projects/${projectId}/files?path=${encodeURIComponent(node.recordFile.path)}`}>
-                  {node.recordFile.path}
+              {agent.recordFile.exists ? (
+                <Link to={`/projects/${projectId}/files?path=${encodeURIComponent(agent.recordFile.path)}`}>
+                  {agent.recordFile.path}
                 </Link>
               ) : (
-                <code>{node.recordFile.path}</code>
+                <code>{agent.recordFile.path}</code>
               )}
-              {node.recordFile.exists ? '' : ' (not generated yet)'}
+              {agent.recordFile.exists ? '' : ' (not generated yet)'}
             </p>
           </div>
         </aside>
@@ -1036,7 +1036,7 @@ export function NodePage() {
 
       {retryOpen && (
         <Modal
-          title="Retry from this node"
+          title="Retry from this agent"
           onClose={() => setRetryOpen(false)}
           footer={
             <>
@@ -1055,25 +1055,25 @@ export function NodePage() {
           }
         >
           <p>
-            Retrying <strong>{definition.title}</strong> resets this node and every reachable
-            downstream node, including passed review gates, then re-executes them in dependency
+            Retrying <strong>{definition.title}</strong> resets this agent and every reachable
+            downstream agent, including passed review gates, then re-executes them in dependency
             order.
           </p>
-          {node.coordinator?.locked && (
+          {agent.coordinator?.locked && (
             <p className="muted small">
-              This node is protected by a human Reject, Stop, or Cancel decision. A manual retry
-              clears that lock for the affected nodes.
+              This agent is protected by a human Reject, Stop, or Cancel decision. A manual retry
+              clears that lock for the affected agents.
             </p>
           )}
           <Field
             label="Retry instruction"
-            hint="Optional. It is injected into this node's next attempt prompt; it does not edit the workflow."
+            hint="Optional. It is injected into this agent's next attempt prompt; it does not edit the workflow."
           >
             <textarea
               rows={3}
               value={retryNote}
               onChange={(event) => setRetryNote(event.target.value)}
-              placeholder="Tell this node what to fix or do differently…"
+              placeholder="Tell this agent what to fix or do differently…"
             />
           </Field>
         </Modal>

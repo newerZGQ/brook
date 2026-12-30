@@ -32,7 +32,7 @@
 
 当前所有需要 owner 处理的事项都汇总到 Inbox。它的 UI 说明就是
 “Items that need your attention across projects.”（[InboxPage.tsx](../apps/web/src/pages/InboxPage.tsx)）。
-状态的事实来源是项目文件；Inbox、Node detail、节点卡片和 SSE 都是它的投影或失效通知。
+状态的事实来源是项目文件；Inbox、Agent detail、节点卡片和 SSE 都是它的投影或失效通知。
 
 | 入口 | 触发状态 | owner 可执行动作 | 说明 |
 |---|---|---|---|
@@ -99,7 +99,7 @@ workflow-first 的产品，没有通用聊天入口，也没有多用户上下�
 | Devin（SRE/网络场景） | 需要访问被阻止的网络目标时，可在 Slack 直接 Approve/Deny；环境配置建议带 diff 和 Apply 按钮 | 高风险动作应在有足够上下文时再做结构化审批 |
 
 参考：
-[Dify 人工介入](https://docs.dify.ai/zh/self-host/use-dify/nodes/human-input)、
+[Dify 人工介入](https://docs.dify.ai/zh/self-host/use-dify/agents/human-input)、
 [n8n Human-in-the-loop for tools](https://docs.n8n.io/build/integrate-ai/ai-examples/human-in-the-loop-for-tools)、
 [Copilot Studio HITL gates](https://learn.microsoft.com/zh-tw/microsoft-copilot-studio/guidance/workflows-human-in-the-loop)、
 [OpenAI SRE agent on Slack](https://developers.openai.com/cookbook/examples/agents_api/apps/sev_bot/readme)。
@@ -173,7 +173,7 @@ workflow-first 的产品，没有通用聊天入口，也没有多用户上下�
 具体规则建议：
 
 - **先从现有 Inbox 派生**，复用现有 item id（例如
-  `projectId:nodeId:question:questionId`），这样重试、回答、关闭后可以稳定地更新/关闭消息。
+  `projectId:agentId:question:questionId`），这样重试、回答、关闭后可以稳定地更新/关闭消息。
 - **补上 `waiting_for_worker`。** 当前 `buildInbox` 只产出 `agent_question`、`review_due`、
   `draft_ready`、`node_failed`；worker 等待不在其中。若要做完整的异常通知，需要把它纳入
   attention 视图（也建议后续补成 Inbox 类型，否则 UI 和 IM 的“需要你处理”不一致）。
@@ -192,7 +192,7 @@ workflow-first 的产品，没有通用聊天入口，也没有多用户上下�
 id            稳定 id（建议复用 Inbox item id）
 kind          agent_question / review_due / draft_ready / worker_unavailable / node_failed
 projectId
-nodeId
+agentId
 round
 reason/预览   问题原文、失败原因、等待原因等
 actions       允许的动作（由服务端按当前状态计算，不由 IM 客户端决定）
@@ -247,7 +247,7 @@ revision，然后调用与 UI 相同的 `ProductService` 方法。
 | `agent_question` | Stop agent | `stopAgent` | 中止 attempt，问题关闭；需要二次确认 |
 | `review_due` | Open | 深链 | 审批必须看到产物；第一版不建议在 IM 直接 Approve |
 | `draft_ready` | Open | 深链 | owner 需要编辑/检查后再提交 |
-| `node_failed` | Open / Retry | 深链 / `retryNode` | Retry 会重置下游已运行节点，先 Open；后续如支持必须有明确说明 |
+| `node_failed` | Open / Retry | 深链 / `retryAgent` | Retry 会重置下游已运行节点，先 Open；后续如支持必须有明确说明 |
 | `worker_unavailable` | Open / Cancel waiting | 深链 / `cancelWaiting` | 取消等待会影响 coordinator 锁，第一版至少提供 Open |
 
 身份、并发和过期语义：
@@ -333,13 +333,13 @@ notifications:
 |---|---|---|---|
 | Slack | Socket Mode | 否 | Block Kit、interactive/modal、消息更新；需要 app-level token 和 bot token |
 | 飞书 | 企业自建应用 + 长连接 | 否 | 交互卡片回传；长连接需在 3 秒内响应，否则会重推；仅支持企业自建应用 |
-| 企业微信 | 智能机器人 + 长连接 | 否 | 官方 Node SDK、模板卡片事件；单会话有频率限制（30 条/分钟、1000 条/小时） |
+| 企业微信 | 智能机器人 + 长连接 | 否 | 官方 Agent SDK、模板卡片事件；单会话有频率限制（30 条/分钟、1000 条/小时） |
 | 钉钉 | Stream 模式（官方推荐） | 否 | ActionCard/机器人事件；不需要注册回调地址和加解密密钥 |
 | Telegram | Bot API long polling | 否 | inline keyboard 最简单；通常不作为企业主通道 |
 | Microsoft Teams | Bot Framework endpoint | 通常需要 | Adaptive Cards/Approvals 很强，但公网/租户配置成本更高 |
 
 参考：
-[Slack Socket Mode](https://docs.slack.dev/tools/node-slack-sdk/socket-mode)、
+[Slack Socket Mode](https://docs.slack.dev/tools/agent-slack-sdk/socket-mode)、
 [飞书长连接](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case)、
 [飞书卡片回调](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/handle-card-callbacks)、
 [企业微信智能机器人长连接](https://developer.work.weixin.qq.com/document/path/101833)、
@@ -479,7 +479,7 @@ conversation channel，不是 owner attention 通知。
 - [Devin Bots in Slack](https://docs.devin.ai/work-with-devin/bots/slack)
 - [Devin release notes](https://docs.devin.ai/release-notes/overview)
 - [GitHub Copilot cloud agent with Slack](https://docs.github.com/en/copilot/how-tos/copilot-integrations/integrate-cloud-agent-with-slack)
-- [Dify 人工介入](https://docs.dify.ai/zh/self-host/use-dify/nodes/human-input)
+- [Dify 人工介入](https://docs.dify.ai/zh/self-host/use-dify/agents/human-input)
 - [n8n Human-in-the-loop for tools](https://docs.n8n.io/build/integrate-ai/ai-examples/human-in-the-loop-for-tools)
 - [Microsoft Copilot Studio HITL gates](https://learn.microsoft.com/zh-tw/microsoft-copilot-studio/guidance/workflows-human-in-the-loop)
 - [OpenAI Cookbook: SRE agent on Slack](https://developers.openai.com/cookbook/examples/agents_api/apps/sev_bot/readme)
@@ -490,7 +490,7 @@ conversation channel，不是 owner attention 通知。
 
 ### 渠道接入
 
-- [Slack Socket Mode](https://docs.slack.dev/tools/node-slack-sdk/socket-mode)
+- [Slack Socket Mode](https://docs.slack.dev/tools/agent-slack-sdk/socket-mode)
 - [飞书长连接接收事件](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case)
 - [飞书卡片回调](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/handle-card-callbacks)
 - [企业微信智能机器人长连接](https://developer.work.weixin.qq.com/document/path/101833)

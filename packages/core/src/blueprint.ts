@@ -42,20 +42,20 @@ export function sourceFromWorkflow(workflow: WorkflowDefinition): ProjectSource 
   };
 }
 
-export function projectWorkflowKey(input: { segmentIndex: number; nodeId: string }): string {
-  return `seg-${input.segmentIndex + 1}-${input.nodeId}`;
+export function projectWorkflowKey(input: { segmentIndex: number; agentId: string }): string {
+  return `seg-${input.segmentIndex + 1}-${input.agentId}`;
 }
 
 function error(
   errors: ValidationIssue[],
   code: string,
   message: string,
-  nodeId?: string,
+  agentId?: string,
 ): void {
   errors.push({
     code,
     message,
-    ...(nodeId ? { nodeId } : {}),
+    ...(agentId ? { agentId } : {}),
     severity: 'error',
   });
 }
@@ -63,7 +63,7 @@ function error(
 /**
  * Validate a blueprint and compile its referenced workflow segments into one
  * project workflow. The caller resolves each `workflow_id` against the live
- * workflow and node libraries before calling this function.
+ * workflow and agent libraries before calling this function.
  */
 export function compileBlueprint(
   input: Blueprint,
@@ -103,7 +103,7 @@ export function compileBlueprint(
   const blueprint = parsed.data;
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
-  const compiledNodes = [];
+  const compiledAgents = [];
   const compiledEdges = [];
   const compiledCoordinators: ProjectCoordinator[] = [];
   const compiledLoops: ProjectLoop[] = [];
@@ -111,8 +111,8 @@ export function compileBlueprint(
   const resolvedByKey = new Map(segments.map((segment) => [segment.key, segment]));
   const workflowLabel = (key: string): string =>
     resolvedByKey.get(key)?.workflow.name ?? key;
-  const nodeIds = new Map<string, string>();
-  const refKey = (endpoint: BlueprintEndpoint): string => `${endpoint.segment}\0${endpoint.node}`;
+  const agentIds = new Map<string, string>();
+  const refKey = (endpoint: BlueprintEndpoint): string => `${endpoint.segment}\0${endpoint.agent}`;
 
   for (const [index, segment] of blueprint.segments.entries()) {
     if (segmentIndexes.has(segment.key)) {
@@ -146,40 +146,40 @@ export function compileBlueprint(
       continue;
     }
 
-    for (const node of normalized.nodes) {
-      const compiledId = projectWorkflowKey({ segmentIndex: index, nodeId: node.id });
+    for (const agent of normalized.agents) {
+      const compiledId = projectWorkflowKey({ segmentIndex: index, agentId: agent.id });
       if (compiledId.length > 80) {
         error(
           errors,
-          'compiled_node_id_too_long',
-          `workflow "${resolved.workflow.name}" node "${node.id}" produces a node id longer than 80 characters`,
+          'compiled_agent_id_too_long',
+          `workflow "${resolved.workflow.name}" agent "${agent.id}" produces an agent id longer than 80 characters`,
         );
       }
-      const key = `${segment.key}\0${node.id}`;
-      if (nodeIds.has(key)) {
+      const key = `${segment.key}\0${agent.id}`;
+      if (agentIds.has(key)) {
         error(
           errors,
-          'duplicate_node_id',
-          `workflow "${resolved.workflow.name}" declares node "${node.id}" twice`,
+          'duplicate_agent_id',
+          `workflow "${resolved.workflow.name}" declares agent "${agent.id}" twice`,
         );
         continue;
       }
-      nodeIds.set(key, compiledId);
-      compiledNodes.push({
-        ...node,
+      agentIds.set(key, compiledId);
+      compiledAgents.push({
+        ...agent,
         id: compiledId,
         source_segment: segment.key,
-        source_node: node.id,
+        source_agent: agent.id,
       });
     }
     for (const edge of normalized.edges) {
-      const from = nodeIds.get(`${segment.key}\0${edge.from}`);
-      const to = nodeIds.get(`${segment.key}\0${edge.to}`);
+      const from = agentIds.get(`${segment.key}\0${edge.from}`);
+      const to = agentIds.get(`${segment.key}\0${edge.to}`);
       if (!from || !to) {
         error(
           errors,
           'edge_target_missing',
-          `workflow "${resolved.workflow.name}" edge ${edge.from} -> ${edge.to} references a missing node`,
+          `workflow "${resolved.workflow.name}" edge ${edge.from} -> ${edge.to} references a missing agent`,
         );
         continue;
       }
@@ -216,13 +216,13 @@ export function compileBlueprint(
   }
 
   for (const handoff of blueprint.handoffs) {
-    const from = nodeIds.get(refKey(handoff.from));
-    const to = nodeIds.get(refKey(handoff.to));
+    const from = agentIds.get(refKey(handoff.from));
+    const to = agentIds.get(refKey(handoff.to));
     if (!from || !to) {
       error(
         errors,
         'handoff_target_missing',
-        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.node} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.node} references a missing node`,
+        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.agent} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.agent} references a missing agent`,
       );
       continue;
     }
@@ -230,7 +230,7 @@ export function compileBlueprint(
       error(
         errors,
         'handoff_within_segment',
-        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.node} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.node} must cross workflows`,
+        `handoff ${workflowLabel(handoff.from.segment)}/${handoff.from.agent} -> ${workflowLabel(handoff.to.segment)}/${handoff.to.agent} must cross workflows`,
       );
       continue;
     }
@@ -274,7 +274,7 @@ export function compileBlueprint(
     name: blueprint.name,
     revision: 1,
     ...(blueprint.description ? { description: blueprint.description } : {}),
-    nodes: compiledNodes,
+    agents: compiledAgents,
     edges: compiledEdges,
   };
   const validation = validateWorkflowDefinition(combined, options);
@@ -293,7 +293,7 @@ export function compileBlueprint(
       schema: 'workflow/v1',
       name: blueprint.name,
       ...(blueprint.description ? { description: blueprint.description } : {}),
-      nodes: validation.workflow.nodes,
+      agents: validation.workflow.agents,
       edges: validation.workflow.edges,
       coordinators: compiledCoordinators,
       loops: compiledLoops,

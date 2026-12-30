@@ -13,8 +13,8 @@ function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
   return {
     projectId: 'prj',
     projectName: 'Project',
-    nodeId: 'node',
-    nodeTitle: 'Node',
+    agentId: 'agent',
+    agentTitle: 'Agent',
     round: 1,
     attempt: 1,
     passMethod: 'ai_ready',

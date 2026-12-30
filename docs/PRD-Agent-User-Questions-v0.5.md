@@ -78,12 +78,12 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 | 默认与兼容 | 新建 AI 卡片（或新启用 AI Worker）时默认 `medium`；已有卡片/模板/项目节点缺少该字段时按 `off` 处理，保持 v0.4 行为。项目流程创建后固定，已有项目不需要数据迁移。 |
 | 等级上限 | `off` 不允许提问；`low` / `medium` / `high` 每节点每轮最多创建 1 / 3 / 6 个问题。计数在 round 内跨 attempt 累计，新 round 重置；已创建的问题无论 `answered` 还是 `closed` 都计入。 |
 | 提问方式 | agent 通过 runtime 提供的内部工具向 owner 提一个自由文本问题；每次只允许一个待回答的问题；同一 attempt 内可顺序多次提问。 |
-| 回答方式 | owner 在 Node detail 或 Inbox 打开问题后提交自由文本答案；答案非空且长度受限；每个问题只接受一次回答，提交后不可修改、不可删除。 |
+| 回答方式 | owner 在 Agent detail 或 Inbox 打开问题后提交自由文本答案；答案非空且长度受限；每个问题只接受一次回答，提交后不可修改、不可删除。 |
 | 节点状态 | 节点保持 `running`；等待期间 `phase = awaiting_answer`；回答后回到 `ai_drafting`。问答不改变 status / round，不单独产生 attempt。 |
 | 等待与超时 | 等待回答期间**暂停**该 attempt 的 AI 执行超时计时；回答后从剩余时间继续计时。等待回答本身不做自动过期，owner 可以随时 `Stop agent` 退出。 |
 | Stop agent | 新增 owner 动作，只在节点等待回答时可用：中止当前 attempt，节点变为 `failed` 且 `failure_reason = aborted_by_owner`，待回答问题关闭且无人回答；不自动重试，owner 可按 v0.4 规则手动 Retry。 |
 | 存储位置 | 问答记录保存在项目 `progress/` 下的结构化文件（见 6.1），是唯一权威记录；同一次变更同时写入 `progress/events.jsonl` 审计。不写入 `workspace/`，不进入产物。 |
-| 展示范围 | Node detail 展示该节点全部历史问答、当前等级和本轮已用/上限；Node card 展示待回答提示和问题摘要；Inbox 展示待回答条目。已通过、失败、重开的节点仍可查看历史。 |
+| 展示范围 | Agent detail 展示该节点全部历史问答、当前等级和本轮已用/上限；Agent card 展示待回答提示和问题摘要；Inbox 展示待回答条目。已通过、失败、重开的节点仍可查看历史。 |
 | 上下文复用 | 已回答的问答作为该节点后续 attempt 的输入上下文提供给 agent；未回答或已关闭的问答不当作已确认信息注入。 |
 | 权限 | 只有项目 owner 可以回答；回答记录 owner id。agent 不能回答自己的问题，也不能借回答获得额外权限。 |
 | 运行时能力 | 节点等级不为 `off` 时，Agent Runtime 描述符必须声明问答能力；内置 DSH、Codex 适配器必须实现所有等级。未声明该能力的 adapter 不能运行非 `off` 等级的 AI Worker 节点；`off` 等级节点不受此限制。 |
@@ -119,7 +119,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 | 字段 | 说明 |
 |---|---|
 | `id` | 稳定 id，如 `q_...` |
-| `node_id` | 所属节点 |
+| `agent_id` | 所属节点 |
 | `round` | 节点轮次 |
 | `attempt_id` / `attempt` | 所属 attempt 及其序号 |
 | `seq` | 该节点内的提问顺序号，保证展示顺序稳定 |
@@ -138,7 +138,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 {
   "schema": "agent-question/v1",
   "id": "q_01j...",
-  "node_id": "prd",
+  "agent_id": "prd",
   "round": 2,
   "attempt_id": "att_01j...",
   "attempt": 1,
@@ -183,7 +183,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 
 ### 5.2 owner 回答
 
-- owner 在 Node detail 的待回答问题处或 Inbox 中提交答案；UI 只对 `open` 且 attempt 仍活跃的问题提供输入框。
+- owner 在 Agent detail 的待回答问题处或 Inbox 中提交答案；UI 只对 `open` 且 attempt 仍活跃的问题提供输入框。
 - 服务端校验：问题为 `open`、attempt 仍活跃且节点/round 匹配、owner 提交的是非空自由文本。校验通过后原子写入回答，问题变为 `answered`，节点 phase 回到 `ai_drafting`。
 - 回答原文传给**同一个**仍在等待的 attempt 工具调用；不新建 attempt，不增加 round，不重新启动 runtime。
 - 同一问题只接受第一次有效回答；之后再次提交返回冲突错误，不修改已保存回答。UI 在冲突后刷新数据并说明问题已被回答或已关闭。
@@ -240,8 +240,8 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 
 ```text
 <project>/progress/
-├── nodes/<node-id>/node.yaml       # 含 phase 等节点状态
-├── questions/<node-id>.json        # 该节点的 Q&A Record 列表（权威记录）
+├── agents/<agent-id>/agent.yaml       # 含 phase 等节点状态
+├── questions/<agent-id>.json        # 该节点的 Q&A Record 列表（权威记录）
 └── events.jsonl                    # 问答生命周期事件
 ```
 
@@ -252,7 +252,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 
 ### 6.2 展示要求
 
-**Node detail（主要展示位置）**
+**Agent detail（主要展示位置）**
 
 - 展示该节点全部历史 Q&A Record，按 `seq`/时间顺序排列；每条显示 round、attempt、状态、提问时间、owner 回答（如有）及回答时间。
 - 当前 `open` 问题时，把问题显示为待回答区块并提供文本输入框、`Submit answer` 和 `Stop agent`；提交前禁止空答案，提交后不能再编辑。
@@ -260,26 +260,26 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 - 节点处于 running 时展示当前 `ask_user_level` 等级和当前 round 已创建的问题数/上限（例如 `Agent questions: Medium · 2/3 used this round`）；等级为 `off` 时显示 `Off`。
 - 没有问答时显示空状态，不占用显著空间。
 
-**Node card（项目流程视图）**
+**Agent card（项目流程视图）**
 
-- 节点处于 `awaiting_answer` 时显示 `Awaiting answer` 标签和待回答问题摘要（过长的文本截断，完整内容在 Node detail 查看）。
-- 卡片显示该节点的问答数量或历史入口；历史详情在 Node detail 完整展开，不在卡片上铺开全部问答。
+- 节点处于 `awaiting_answer` 时显示 `Awaiting answer` 标签和待回答问题摘要（过长的文本截断，完整内容在 Agent detail 查看）。
+- 卡片显示该节点的问答数量或历史入口；历史详情在 Agent detail 完整展开，不在卡片上铺开全部问答。
 
 **Inbox**
 
-- 每个 `open` 问题生成一个 owner 待办，类型为 `agent_question`，包含项目、节点、round 和问题摘要，点击进入 Node detail。
+- 每个 `open` 问题生成一个 owner 待办，类型为 `agent_question`，包含项目、节点、round 和问题摘要，点击进入 Agent detail。
 - owner 回答或问题关闭后，该待办消失。
 - 不改变现有 `review_due`、`draft_ready`、`node_failed`、`missing_input` 待办的行为。
 
 **Card editor / Template editor（配置入口）**
 
-- Node card editor 的 AI Worker 区域提供 `Agent questions` 下拉框，选项为 `Off` / `Low` / `Medium` / `High`，并显示各档的每轮上限和适用倾向；保存为 `ai.ask_user_level`。
+- Agent card editor 的 AI Worker 区域提供 `Agent questions` 下拉框，选项为 `Off` / `Low` / `Medium` / `High`，并显示各档的每轮上限和适用倾向；保存为 `ai.ask_user_level`。
 - Template editor 的节点 AI 区域显示同一字段，允许按节点覆盖卡片带来的等级；新建节点时复制卡片的值（缺省按 4.5 的规则处理）。
-- Card list / node card summary 在 AI 卡片上显示当前等级；非 AI 卡片不显示该字段。
+- Card list / agent card summary 在 AI 卡片上显示当前等级；非 AI 卡片不显示该字段。
 
 **实时性与文案**
 
-- 新问题、回答、关闭通过现有 SSE 机制推送到打开的页面；Node card、Node detail 和 Inbox 不需要手动刷新即可更新。
+- 新问题、回答、关闭通过现有 SSE 机制推送到打开的页面；Agent card、Agent detail 和 Inbox 不需要手动刷新即可更新。
 - UI 为 English-first；建议文案：
   - `Agent questions`
   - `Awaiting answer`
@@ -296,7 +296,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 ### 6.3 与评论、评审记录的关系
 
 - Q&A 是独立对象，不显示为 Comment，不接受 owner 新建或编辑；评论和变更请求的现有语义不变。
-- Q&A 不自动写入评审记录文件；Node detail 的问答历史是查看入口。
+- Q&A 不自动写入评审记录文件；Agent detail 的问答历史是查看入口。
 - 问答本身不改变节点状态；节点通过或失败仍由 v0.4 的 AI 输出契约、通过方式和 owner 评审动作决定。
 
 ## 7. Agent Runtime 与适配器要求
@@ -343,7 +343,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 
 ### 8.1 数据与操作要求
 
-- Node detail 响应包含该节点的 Q&A Record 列表（完整历史、状态和归属）、当前 `ask_user_level` 以及本轮已用/上限；Node card/项目快照包含当前是否有 `open` 问题及摘要。
+- Agent detail 响应包含该节点的 Q&A Record 列表（完整历史、状态和归属）、当前 `ask_user_level` 以及本轮已用/上限；Agent card/项目快照包含当前是否有 `open` 问题及摘要。
 - 新增 owner 操作：回答某个 `open` 问题；Stop agent。两者都遵循现有的并发校验约定（`If-Match`/revision 或等价机制），过期视图返回冲突而不是覆盖新状态。
 - Inbox 数据新增 `agent_question` 类型，并随回答/关闭自动移除。
 - 对 UI 提供问题变更的实时通知，至少覆盖：新问题、问题已回答、问题关闭、节点恢复 `ai_drafting`。
@@ -351,7 +351,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 
 ### 8.2 事件审计
 
-- 在 `progress/events.jsonl` 中记录问答生命周期事件，例如 `node.ai.question_asked`、`node.ai.question_answered`、`node.ai.question_closed`、`node.ai.attempt_aborted_by_owner`；事件带 attempt id、question id、round 和必要的时间/归属信息。
+- 在 `progress/events.jsonl` 中记录问答生命周期事件，例如 `agent.ai.question_asked`、`agent.ai.question_answered`、`agent.ai.question_closed`、`agent.ai.attempt_aborted_by_owner`；事件带 attempt id、question id、round 和必要的时间/归属信息。
 - 事件与 Q&A 记录共同构成审计来源，但 Q&A 记录是 UI 展示和后续上下文使用的权威状态。
 
 ### 8.3 兼容性与迁移
@@ -368,7 +368,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 - **配置一致性：** `ai.ask_user_level` 在卡片、模板节点和项目流程副本中的语义一致；模板节点可覆盖卡片值；项目创建后固定。等级上限由服务端强制执行；UI 不提供任意数字上限编辑。
 - **等级生效时机：** 等级随节点定义写入项目流程；升级旧项目不会因缺少字段而启用提问；修改卡片或模板不会改变已创建项目的流程副本。
 - **单机与本地：** 不增加外部服务、数据库或外部通知；所有记录在项目目录内，符合 v0.4 的本地可信模型。
-- **性能：** 支持数十节点、每节点数百条问答的本地项目；Node detail 按需读取该节点历史，不把全部项目问答一次性加载到流程卡片。问题/回答长度设置合理上限（建议 question 4,000 字符、answer 20,000 字符），超限在 API 校验并提示。
+- **性能：** 支持数十节点、每节点数百条问答的本地项目；Agent detail 按需读取该节点历史，不把全部项目问答一次性加载到流程卡片。问题/回答长度设置合理上限（建议 question 4,000 字符、answer 20,000 字符），超限在 API 校验并提示。
 - **可读性：** 问答 UI 使用英文标签，问题/回答内容保留用户原始语言；时间戳显示包含时区信息，存储使用 ISO 8601。
 - **可测试性：** 问答服务、并发/冲突、重启恢复、提问关闭和上下文注入必须有自动化测试；DSH 和 Codex 两个内置适配器都要有真实或 stub 的提问/回答集成测试，不能用 fake adapter 代替最终验收。
 
@@ -381,12 +381,12 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 | AC-21 | 节点卡片和流程节点的 AI 配置包含 `ai.ask_user_level`，枚举为 `off` / `low` / `medium` / `high`；卡片编辑器可选择等级并显示每档上限和倾向；模板节点编辑器可覆盖该值；新建 AI 卡片/节点默认 `medium`；已有卡片/模板/项目节点缺少字段时按 `off` 处理；卡片实例化到模板节点时复制等级；项目创建后流程固定。 |
 | AC-22 | 等级规则生效：`off` 不提供提问工具且提示词说明没有可交互 owner；`low` / `medium` / `high` 分别允许每节点每 round 最多 1 / 3 / 6 个问题；人工/评审节点没有该配置且行为不变。 |
 | AC-23 | 提问上限由服务端强制：同一 round 跨 attempt 累计，成功创建的问题无论后来 `answered` 还是 `closed` 都计入；超限返回 `question_limit_reached` 且不创建记录；同一 round 内关闭已有问题或重复调用不会恢复额度；进入新 round（Retry/返工/Reopen 等）时按规则重置。 |
-| AC-24 | Node detail 显示当前等级和本轮已用/上限（如 `Medium · 2/3 used this round`）；卡片/模板编辑器有配置入口；卡列表/摘要展示 AI 卡片的等级；UI 标签为 English-first（`Agent questions`、`Off`、`Low`、`Medium`、`High` 等）。 |
+| AC-24 | Agent detail 显示当前等级和本轮已用/上限（如 `Medium · 2/3 used this round`）；卡片/模板编辑器有配置入口；卡列表/摘要展示 AI 卡片的等级；UI 标签为 English-first（`Agent questions`、`Off`、`Low`、`Medium`、`High` 等）。 |
 | AC-25 | 活跃 attempt 中的 agent 可在等级允许且预算内发起提问；问题先持久化再进入等待；节点保持 `running`、round 不变，phase 变为 `awaiting_answer`；等待期间 AI 执行超时暂停，回答后恢复剩余超时。 |
 | AC-26 | 同一节点同一时刻最多一个 `open` 问题；多次提问按顺序生成独立记录，并受等级上限约束；并发/重复提问被拒绝且不破坏已有记录。 |
-| AC-27 | 待回答问题在 Node card、Node detail 和 Inbox 可见，包含问题摘要、节点、round、attempt 和时间；通过 SSE 自动更新；Node detail 可输入并提交答案。 |
+| AC-27 | 待回答问题在 Agent card、Agent detail 和 Inbox 可见，包含问题摘要、节点、round、attempt 和时间；通过 SSE 自动更新；Agent detail 可输入并提交答案。 |
 | AC-28 | 只有 owner 能回答；空答案被拒绝；每个问题只接受一次回答且不可修改；回答后 phase 回到 `ai_drafting`，回答原文送达同一个活跃 attempt，agent 继续执行，不新建 attempt/round。 |
-| AC-29 | 每次提问、回答、关闭都持久化在项目 `progress/` 且保留历史；服务重启、重试、返工、重开、Reopen 后仍可在 Node detail 查看完整有序记录，包括状态和时间。 |
+| AC-29 | 每次提问、回答、关闭都持久化在项目 `progress/` 且保留历史；服务重启、重试、返工、重开、Reopen 后仍可在 Agent detail 查看完整有序记录，包括状态和时间。 |
 | AC-30 | attempt 成功、失败、超时、被中止或服务重启时，所有未回答的 `open` 问题自动变为 `closed`，不能再回答；迟到的回答请求被拒绝且不改变记录；已回答记录保持 `answered`。 |
 | AC-31 | 等待回答时 owner 可以执行 `Stop agent`；当前 attempt 被中止，节点变为 `failed`，`failure_reason = aborted_by_owner`，问题关闭为 `stopped_by_owner`，不自动重试；owner 可手动 Retry 开启新一轮。 |
 | AC-32 | 已回答的 Q&A 作为该节点后续 attempt 的上下文输入；未回答和 `closed` 的问题不作为已确认信息注入；问答不改变声明输入/输出边界。 |
@@ -420,7 +420,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 2. `Stop agent` 使节点直接 `failed`（`aborted_by_owner`）且不自动重试；owner 可手动 Retry。
 3. 已回答问答注入同一节点的后续 attempt；未回答/已关闭问答不注入。
 4. v0.5 只支持自由文本问题和回答；选择题、表单和附件放到后续版本。
-5. 问答历史在 Node detail 完整展示，Node card 只显示待回答摘要；Inbox 只显示待回答条目。
+5. 问答历史在 Agent detail 完整展示，Agent card 只显示待回答摘要；Inbox 只显示待回答条目。
 6. 提问分级：`off` / `low` / `medium` / `high` 对应每节点每 round 最多 0 / 1 / 3 / 6 个问题；新建 AI 卡片/节点默认 `medium`，已有定义缺少字段时按 `off` 处理。
 
 ### 12.2 建议实现顺序
@@ -428,7 +428,7 @@ v0.5 增加 **Agent 问答（Agent questions）**：
 1. 扩展项目状态/契约：Q&A Record、`ask_user_level` 枚举与等级上限、`awaiting_answer` phase、`aborted_by_owner` failure reason、`agent_question` inbox kind、节点详情和 API 校验。
 2. 在项目命令边界内实现问题持久化、等待/回答/关闭状态迁移、事件审计、重启恢复和旧数据兼容。
 3. 扩展 Agent Runtime 能力声明；实现 DSH worker 提问工具与 Codex 适配器提问通道，按等级启用/禁用并加入取消/超时/失败语义。
-4. 实现卡片/模板编辑器的等级配置、Node detail 问答区块与等级/预算展示、Node card 待回答提示、Inbox 待办和 SSE 更新；处理并发冲突与错误提示。
+4. 实现卡片/模板编辑器的等级配置、Agent detail 问答区块与等级/预算展示、Agent card 待回答提示、Inbox 待办和 SSE 更新；处理并发冲突与错误提示。
 5. 增加服务层等级上限/并发/重启测试、DSH 与 Codex 适配器集成测试，以及 UI 验收测试；确保 fake adapter 仅用于开发和普通测试，不作为最终适配器验收的替代。
 
 ### 12.3 后续可能方向（不在本版范围）

@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { nextCopyName, type NodeDefinition } from '@brook/contracts';
+import { nextCopyName, type AgentDefinition } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useNodes } from '../hooks';
+import { useAgents } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -12,11 +12,11 @@ import {
   Modal,
   PageHeader,
 } from '../components';
-import type { NodeSummary } from '../types';
+import type { AgentSummary } from '../types';
 
-function starterNode(name: string): Omit<NodeDefinition, 'id'> {
+function starterAgent(name: string): Omit<AgentDefinition, 'id'> {
   return {
-    schema: 'node/v1',
+    schema: 'agent/v1',
     name,
     revision: 1,
     description: '',
@@ -32,54 +32,54 @@ const passMethodLabels: Record<string, string> = {
   review: 'Review',
 };
 
-export function NodesPage() {
-  const nodes = useNodes();
+export function AgentsPage() {
+  const agents = useAgents();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
-  const [showDuplicate, setShowDuplicate] = useState<NodeSummary | null>(null);
+  const [showDuplicate, setShowDuplicate] = useState<AgentSummary | null>(null);
   const [newName, setNewName] = useState('');
   const [duplicateName, setDuplicateName] = useState('');
-  const [showDelete, setShowDelete] = useState<NodeSummary | null>(null);
+  const [showDelete, setShowDelete] = useState<AgentSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
     mutationFn: () =>
-      api<NodeDefinition>('/api/nodes', {
+      api<AgentDefinition>('/api/agents', {
         method: 'POST',
-        body: { node: starterNode(newName.trim()) },
+        body: { agent: starterAgent(newName.trim()) },
       }),
-    onSuccess: (node) => {
-      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+    onSuccess: (agent) => {
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
       setShowCreate(false);
-      navigate(`/nodes/${node.id}`);
+      navigate(`/agents/${agent.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const duplicate = useMutation({
     mutationFn: () =>
-      api<NodeDefinition>(`/api/nodes/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
+      api<AgentDefinition>(`/api/agents/${encodeURIComponent(showDuplicate?.id ?? '')}/duplicate`, {
         method: 'POST',
         body: { name: duplicateName.trim() },
       }),
-    onSuccess: (node) => {
-      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+    onSuccess: (agent) => {
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
       setShowDuplicate(null);
-      navigate(`/nodes/${node.id}`);
+      navigate(`/agents/${agent.id}`);
     },
     onError: (err) => setError(errorMessage(err)),
   });
 
   const remove = useMutation({
     mutationFn: () =>
-      api<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(showDelete?.id ?? '')}`, {
+      api<{ ok: boolean }>(`/api/agents/${encodeURIComponent(showDelete?.id ?? '')}`, {
         method: 'DELETE',
         body: {},
         ifMatch: showDelete?.revision,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
       setShowDelete(null);
     },
     onError: (err) => setError(errorMessage(err)),
@@ -88,8 +88,8 @@ export function NodesPage() {
   return (
     <div>
       <PageHeader
-        title="Node Library"
-        subtitle="Reusable nodes for workflows."
+        title="Agent Library"
+        subtitle="Reusable agents for workflows."
         actions={
           <button
             type="button"
@@ -100,52 +100,52 @@ export function NodesPage() {
               setShowCreate(true);
             }}
           >
-            New node
+            New agent
           </button>
         }
       />
-      <ErrorBanner message={nodes.error ? errorMessage(nodes.error) : null} />
-      {nodes.isLoading ? (
-        <Loading label="Loading nodes…" />
-      ) : (nodes.data ?? []).length === 0 ? (
-        <EmptyState title="No nodes">
-          <p>Create a node to reuse it while assembling workflows.</p>
+      <ErrorBanner message={agents.error ? errorMessage(agents.error) : null} />
+      {agents.isLoading ? (
+        <Loading label="Loading agents…" />
+      ) : (agents.data ?? []).length === 0 ? (
+        <EmptyState title="No agents">
+          <p>Create an agent to reuse it while assembling workflows.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
-          {(nodes.data ?? []).map((node) => (
-            <div className="card node-item" key={node.id}>
+          {(agents.data ?? []).map((agent) => (
+            <div className="card agent-item" key={agent.id}>
               <div className="project-card-head">
                 <div>
-                  <Link to={`/nodes/${node.id}`} className="card-title">
-                    {node.name}
+                  <Link to={`/agents/${agent.id}`} className="card-title">
+                    {agent.name}
                   </Link>
                   <div className="muted small">
-                    {passMethodLabels[node.pass_method] ?? node.pass_method}
-                    {node.hasAi
-                      ? ` · AI automation${node.ai?.model ? ` / ${node.ai.model}` : ''}`
-                      : node.script
+                    {passMethodLabels[agent.pass_method] ?? agent.pass_method}
+                    {agent.hasAi
+                      ? ` · AI automation${agent.ai?.model ? ` / ${agent.ai.model}` : ''}`
+                      : agent.script
                         ? ' · Script automation'
-                        : node.push
+                        : agent.push
                           ? ' · Push to coordinator'
-                          : node.pull
+                          : agent.pull
                             ? ' · Pull from coordinator'
                             : ' · Manual'}
                   </div>
                 </div>
-                {!node.validation.valid && <span className="pill bad">Invalid</span>}
+                {!agent.validation.valid && <span className="pill bad">Invalid</span>}
               </div>
-              {node.description && <p className="muted small">{node.description}</p>}
-              {!node.validation.valid && (
+              {agent.description && <p className="muted small">{agent.description}</p>}
+              {!agent.validation.valid && (
                 <div className="banner error">
-                  {node.validation.errors.slice(0, 3).map((issue) => (
+                  {agent.validation.errors.slice(0, 3).map((issue) => (
                     <div key={issue.code + issue.message}>{issue.message}</div>
                   ))}
                 </div>
               )}
               <div className="button-row">
-                <Link className="button" to={`/nodes/${node.id}`}>
-                  Edit node
+                <Link className="button" to={`/agents/${agent.id}`}>
+                  Edit agent
                 </Link>
                 <button
                   type="button"
@@ -154,11 +154,11 @@ export function NodesPage() {
                     setError(null);
                     setDuplicateName(
                       nextCopyName(
-                        node.name,
-                        (nodes.data ?? []).map((item) => item.name),
+                        agent.name,
+                        (agents.data ?? []).map((item) => item.name),
                       ),
                     );
-                    setShowDuplicate(node);
+                    setShowDuplicate(agent);
                   }}
                 >
                   Duplicate
@@ -168,7 +168,7 @@ export function NodesPage() {
                   className="button danger"
                   onClick={() => {
                     setError(null);
-                    setShowDelete(node);
+                    setShowDelete(agent);
                   }}
                 >
                   Delete
@@ -181,7 +181,7 @@ export function NodesPage() {
 
       {showCreate && (
         <Modal
-          title="New node"
+          title="New agent"
           onClose={() => setShowCreate(false)}
           footer={
             <>
@@ -194,16 +194,16 @@ export function NodesPage() {
                 disabled={!newName.trim() || create.isPending}
                 onClick={() => create.mutate()}
               >
-                {create.isPending ? 'Creating…' : 'Create node'}
+                {create.isPending ? 'Creating…' : 'Create agent'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Name" hint="Names must be unique in the node library.">
+          <Field label="Name" hint="Names must be unique in the agent library.">
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="AI Draft" autoFocus />
           </Field>
-          <p className="muted small">Starts as an owner-submit node.</p>
+          <p className="muted small">Starts as an owner-submit agent.</p>
         </Modal>
       )}
 
@@ -222,13 +222,13 @@ export function NodesPage() {
                 disabled={!duplicateName.trim() || duplicate.isPending}
                 onClick={() => duplicate.mutate()}
               >
-                {duplicate.isPending ? 'Duplicating…' : 'Duplicate node'}
+                {duplicate.isPending ? 'Duplicating…' : 'Duplicate agent'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <Field label="Name" hint="Names must be unique in the node library.">
+          <Field label="Name" hint="Names must be unique in the agent library.">
             <input
               value={duplicateName}
               onChange={(event) => setDuplicateName(event.target.value)}
@@ -254,13 +254,13 @@ export function NodesPage() {
                 disabled={remove.isPending}
                 onClick={() => remove.mutate()}
               >
-                {remove.isPending ? 'Deleting…' : 'Delete node'}
+                {remove.isPending ? 'Deleting…' : 'Delete agent'}
               </button>
             </>
           }
         >
           <ErrorBanner message={error} />
-          <p>Nodes already instantiated from this node keep their configuration.</p>
+          <p>Agents already instantiated from this agent keep their configuration.</p>
           <p className="muted small">This cannot be undone.</p>
         </Modal>
       )}

@@ -169,7 +169,7 @@ async function setup(): Promise<{
   const request: AttemptRequest = {
     attemptId: 'att_test_1',
     projectId: 'prj_test',
-    nodeId: 'prd-draft',
+    agentId: 'prd-draft',
     round: 1,
     attempt: 1,
     profile: {
@@ -180,8 +180,8 @@ async function setup(): Promise<{
     task: {
       projectId: 'prj_test',
       projectName: 'Payments PRD',
-      nodeId: 'prd-draft',
-      nodeTitle: 'PRD Draft',
+      agentId: 'prd-draft',
+      agentTitle: 'PRD Draft',
       round: 1,
       attempt: 1,
       passMethod: 'ai_ready',
@@ -385,7 +385,7 @@ describe('DshAgentRuntime', () => {
       task: {
         ...request.task,
         role: 'coordinator',
-        nodeTitle: 'Draft failure',
+        agentTitle: 'Draft failure',
         passMethod: 'coordinator',
         prompt: 'Diagnose the failed draft and decide whether to retry it.',
         inputs: [],
@@ -416,7 +416,7 @@ describe('DshAgentRuntime', () => {
     const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
     expect(prompt).toContain('You are the workflow coordinator for Brook.');
     expect(prompt).toContain('workflow_coordinator_decide');
-    expect(prompt).not.toContain('You are executing one workflow node attempt');
+    expect(prompt).not.toContain('You are executing one workflow agent attempt');
     const launchPatch = await readFile(
       path.join(attemptDir, 'dsh-launch.patch.yml'),
       'utf8',
@@ -425,7 +425,7 @@ describe('DshAgentRuntime', () => {
     expect(launchPatch).toContain('write: false');
   });
 
-  it('adds node writable roots to the sandbox patch and prompt', async () => {
+  it('adds agent writable roots to the sandbox patch and prompt', async () => {
     const { request, dir, attemptDir, executable, home } = await setup();
     const root = path.join(dir, 'external-repo');
     await mkdir(root, { recursive: true });
@@ -440,7 +440,7 @@ describe('DshAgentRuntime', () => {
     });
     const rootsRequest: AttemptRequest = {
       ...request,
-      writableRoots: [{ path: root, desc: 'External repository' }],
+      contextPaths: [{ path: root, desc: 'External repository', access: 'write' }],
     };
     const result = await runtime.start(
       rootsRequest,
@@ -460,7 +460,7 @@ describe('DshAgentRuntime', () => {
     expect(launchPatch).toContain('additionalWritableRoots:');
     expect(launchPatch).toContain(JSON.stringify(root));
     const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
-    expect(prompt).toContain('Additional writable directories');
+    expect(prompt).toContain('Additional paths available through the shared agent Context');
     expect(prompt).toContain(root);
     expect(prompt).toContain('External repository');
   });

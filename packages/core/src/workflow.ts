@@ -3,8 +3,8 @@ import {
   workflowLibraryEntrySchema,
   workflowDefinitionSchema,
   type EdgeDefinition,
-  type WorkflowNode,
-  type NodeDefinition,
+  type WorkflowAgent,
+  type AgentDefinition,
   type IoSpec,
   type StringParameters,
   type ValidationIssue,
@@ -16,7 +16,7 @@ import {
   type WorkflowDefinition,
 } from '@brook/contracts';
 import path from 'node:path';
-import { workflowNodeFromNode } from './node-definition.js';
+import { workflowAgentFromAgent } from './agent-definition.js';
 
 export interface ValidateWorkflowOptions {
   runtimeIds?: string[];
@@ -33,73 +33,73 @@ export interface WorkflowValidationOutcome {
 }
 
 export interface WorkflowGraphInfo {
-  nodeIds: string[];
+  agentIds: string[];
   entryIds: string[];
   terminalIds: string[];
   preds: Map<string, string[]>;
   succs: Map<string, string[]>;
-  /** Nodes reachable downstream from each node (including itself). */
+  /** Agents reachable downstream from each agent (including itself). */
   downstream: Map<string, string[]>;
-  /** Nodes that can reach each node (including itself). */
+  /** Agents that can reach each agent (including itself). */
   ancestors: Map<string, string[]>;
   /** Topological order. */
   topo: string[];
 }
 
-/** A workflow segment key for a node. A single-workflow project uses `main`. */
-export function segmentOfNode(def: Pick<WorkflowNode, 'source_segment'>): string {
+/** A workflow segment key for an agent. A single-workflow project uses `main`. */
+export function segmentOfAgent(def: Pick<WorkflowAgent, 'source_segment'>): string {
   return def.source_segment ?? 'main';
 }
 
 export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): ProjectWorkflow {
-  const nodes: WorkflowNode[] = workflow.nodes.map((node) => ({
-    ...node,
-    inputs: node.inputs.map((io) => ({ ...io, required: io.required ?? false })),
-    outputs: (node.outputs ?? []).map((output) => ({ ...output })),
-    worker: node.worker ?? workflow.worker ?? 'local',
-    ...(node.ai
+  const agents: WorkflowAgent[] = workflow.agents.map((agent) => ({
+    ...agent,
+    inputs: agent.inputs.map((io) => ({ ...io, required: io.required ?? false })),
+    outputs: (agent.outputs ?? []).map((output) => ({ ...output })),
+    worker: agent.worker ?? workflow.worker ?? 'local',
+    ...(agent.ai
       ? {
           ai: {
-            agent: node.ai.agent,
-            ...(node.ai.model ? { model: node.ai.model } : {}),
-            ...(node.ai.provider ? { provider: node.ai.provider } : {}),
-            ...(node.ai.reasoningEffort
-              ? { reasoningEffort: node.ai.reasoningEffort }
+            agent: agent.ai.agent,
+            ...(agent.ai.model ? { model: agent.ai.model } : {}),
+            ...(agent.ai.provider ? { provider: agent.ai.provider } : {}),
+            ...(agent.ai.reasoningEffort
+              ? { reasoningEffort: agent.ai.reasoningEffort }
               : {}),
-            ...(node.ai.maxTokens ? { maxTokens: node.ai.maxTokens } : {}),
-            prompt: node.ai.prompt,
-            timeout_seconds: node.ai.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
-            ...(node.ai.ask_user_level
-              ? { ask_user_level: node.ai.ask_user_level }
+            ...(agent.ai.maxTokens ? { maxTokens: agent.ai.maxTokens } : {}),
+            prompt: agent.ai.prompt,
+            timeout_seconds: agent.ai.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
+            ...(agent.ai.ask_user_level
+              ? { ask_user_level: agent.ai.ask_user_level }
               : {}),
-            skills: [...(node.ai.skills ?? [])],
+            skills: [...(agent.ai.skills ?? [])],
           },
         }
       : {}),
-    ...(node.script
+    ...(agent.script
       ? {
           script: {
             language: 'typescript' as const,
-            source: node.script.source,
-            timeout_seconds: node.script.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
+            source: agent.script.source,
+            timeout_seconds: agent.script.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
-    ...(node.push
+    ...(agent.push
       ? {
           push: {
-            source: node.push.source,
-            target: node.push.target,
-            timeout_seconds: node.push.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
+            source: agent.push.source,
+            target: agent.push.target,
+            timeout_seconds: agent.push.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
-    ...(node.pull
+    ...(agent.pull
       ? {
           pull: {
-            source: node.pull.source,
-            target: node.pull.target,
-            timeout_seconds: node.pull.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
+            source: agent.pull.source,
+            target: agent.pull.target,
+            timeout_seconds: agent.pull.timeout_seconds ?? DEFAULT_AI_TIMEOUT_SECONDS,
           },
         }
       : {}),
@@ -108,7 +108,7 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
     schema: 'workflow/v1',
     name: workflow.name,
     ...(workflow.description ? { description: workflow.description } : {}),
-    nodes,
+    agents,
     edges: workflow.edges,
     coordinators: workflow.coordinator
       ? [
@@ -134,13 +134,13 @@ export function projectWorkflowFromWorkflow(workflow: WorkflowDefinition): Proje
 }
 
 /**
- * Expand a workflow-library entry by resolving its node references. This is
+ * Expand a workflow-library entry by resolving its agent references. This is
  * the only place where the authoring workflow shape becomes a full workflow
  * definition; project creation and validation use this resolved result.
  */
 export function resolveWorkflowEntry(
   input: unknown,
-  nodes: Map<string, NodeDefinition>,
+  agents: Map<string, AgentDefinition>,
   options: ValidateWorkflowOptions = {},
 ): WorkflowValidationOutcome {
   const errors: ValidationIssue[] = [];
@@ -158,29 +158,29 @@ export function resolveWorkflowEntry(
   }
   const entry: WorkflowLibraryEntry = parsed.data;
   const seen = new Set<string>();
-  const resolvedNodes: WorkflowNode[] = [];
-  for (const id of entry.nodes) {
+  const resolvedAgents: WorkflowAgent[] = [];
+  for (const id of entry.agents) {
     if (seen.has(id)) {
       errors.push({
-        code: 'duplicate_node_ref',
-        message: `node "${id}" is referenced more than once`,
-        nodeId: id,
+        code: 'duplicate_agent_ref',
+        message: `agent "${id}" is referenced more than once`,
+        agentId: id,
         severity: 'error',
       });
       continue;
     }
     seen.add(id);
-    const node = nodes.get(id);
-    if (!node) {
+    const agent = agents.get(id);
+    if (!agent) {
       errors.push({
-        code: 'node_ref_missing',
-        message: `node "${id}" does not exist in the node library`,
-        nodeId: id,
+        code: 'agent_ref_missing',
+        message: `agent "${id}" does not exist in the agent library`,
+        agentId: id,
         severity: 'error',
       });
       continue;
     }
-    resolvedNodes.push(workflowNodeFromNode(node));
+    resolvedAgents.push(workflowAgentFromAgent(agent));
   }
   if (errors.length > 0) {
     return { result: { valid: false, errors, warnings: [] } };
@@ -193,7 +193,7 @@ export function resolveWorkflowEntry(
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.worker ? { worker: entry.worker } : {}),
     ...(entry.loop ? { loop: entry.loop } : {}),
-    nodes: resolvedNodes,
+    agents: resolvedAgents,
     edges: entry.edges,
     coordinator: entry.coordinator,
   };
@@ -205,13 +205,13 @@ export function resolveWorkflowEntry(
  * graph has cycles or invalid edge targets (the caller already reported those).
  */
 export function analyzeGraph(
-  nodeIds: string[],
+  agentIds: string[],
   edges: EdgeDefinition[],
 ): WorkflowGraphInfo | undefined {
-  const idSet = new Set(nodeIds);
+  const idSet = new Set(agentIds);
   const preds = new Map<string, string[]>();
   const succs = new Map<string, string[]>();
-  for (const id of nodeIds) {
+  for (const id of agentIds) {
     preds.set(id, []);
     succs.set(id, []);
   }
@@ -221,9 +221,9 @@ export function analyzeGraph(
     succs.get(edge.from)!.push(edge.to);
   }
   // Kahn topological sort, tie-broken by definition order for determinism.
-  const orderIndex = new Map(nodeIds.map((id, i) => [id, i]));
-  const indegree = new Map(nodeIds.map((id) => [id, preds.get(id)!.length]));
-  const ready = nodeIds.filter((id) => indegree.get(id) === 0);
+  const orderIndex = new Map(agentIds.map((id, i) => [id, i]));
+  const indegree = new Map(agentIds.map((id) => [id, preds.get(id)!.length]));
+  const ready = agentIds.filter((id) => indegree.get(id) === 0);
   ready.sort((a, b) => orderIndex.get(a)! - orderIndex.get(b)!);
   const topo: string[] = [];
   while (ready.length > 0) {
@@ -238,7 +238,7 @@ export function analyzeGraph(
       }
     }
   }
-  if (topo.length !== nodeIds.length) return undefined;
+  if (topo.length !== agentIds.length) return undefined;
 
   const downstream = new Map<string, string[]>();
   const ancestors = new Map<string, string[]>();
@@ -257,14 +257,14 @@ export function analyzeGraph(
     // Return in topological order for deterministic processing.
     return topo.filter((id) => seen.has(id));
   };
-  for (const id of nodeIds) {
+  for (const id of agentIds) {
     downstream.set(id, collect(id, succs));
     ancestors.set(id, collect(id, preds));
   }
   return {
-    nodeIds,
-    entryIds: nodeIds.filter((id) => preds.get(id)!.length === 0),
-    terminalIds: nodeIds.filter((id) => succs.get(id)!.length === 0),
+    agentIds,
+    entryIds: agentIds.filter((id) => preds.get(id)!.length === 0),
+    terminalIds: agentIds.filter((id) => succs.get(id)!.length === 0),
     preds,
     succs,
     downstream,
@@ -303,7 +303,7 @@ export function isReservedWorkspacePath(p: string): boolean {
 }
 
 export function validateOutputSpecs(
-  nodeId: string,
+  agentId: string,
   outputs: Array<{ path: string }>,
   hasAutomation: boolean,
 ): ValidationIssue[] {
@@ -313,8 +313,8 @@ export function validateOutputSpecs(
     if (problem) {
       errors.push({
         code: 'invalid_output_path',
-        message: `node "${nodeId}" output #${i + 1} (${output.path}): ${problem}`,
-        nodeId,
+        message: `agent "${agentId}" output #${i + 1} (${output.path}): ${problem}`,
+        agentId,
         path: `outputs.${i}.path`,
         severity: 'error',
       });
@@ -323,8 +323,8 @@ export function validateOutputSpecs(
   if (outputs.length > 0 && !hasAutomation) {
     errors.push({
       code: 'outputs_without_automation',
-      message: `node "${nodeId}" declares outputs but has no ai or script automation`,
-      nodeId,
+      message: `agent "${agentId}" declares outputs but has no ai or script automation`,
+      agentId,
       path: 'outputs',
       severity: 'error',
     });
@@ -333,7 +333,7 @@ export function validateOutputSpecs(
 }
 
 export function validateStringParams(
-  nodeId: string,
+  agentId: string,
   params: StringParameters,
 ): ValidationIssue[] {
   const errors: ValidationIssue[] = [];
@@ -341,24 +341,24 @@ export function validateStringParams(
   if (pathProblem) {
     errors.push({
       code: 'invalid_string_params_path',
-      message: `node "${nodeId}" string parameters file (${params.path}): ${pathProblem}`,
-      nodeId,
+      message: `agent "${agentId}" string parameters file (${params.path}): ${pathProblem}`,
+      agentId,
       path: 'string_params.path',
       severity: 'error',
     });
   } else if (params.path.endsWith('/')) {
     errors.push({
       code: 'invalid_string_params_path',
-      message: `node "${nodeId}" string parameters path must be a file: ${params.path}`,
-      nodeId,
+      message: `agent "${agentId}" string parameters path must be a file: ${params.path}`,
+      agentId,
       path: 'string_params.path',
       severity: 'error',
     });
   } else if (isReservedWorkspacePath(params.path)) {
     errors.push({
       code: 'invalid_string_params_path',
-      message: `node "${nodeId}" string parameters file cannot be under records/`,
-      nodeId,
+      message: `agent "${agentId}" string parameters file cannot be under records/`,
+      agentId,
       path: 'string_params.path',
       severity: 'error',
     });
@@ -368,8 +368,8 @@ export function validateStringParams(
     if (/[\s{}]/.test(entry.name)) {
       errors.push({
         code: 'invalid_string_params_name',
-        message: `node "${nodeId}" string parameter name must not contain spaces or braces: ${entry.name}`,
-        nodeId,
+        message: `agent "${agentId}" string parameter name must not contain spaces or braces: ${entry.name}`,
+        agentId,
         path: `string_params.entries.${i}.name`,
         severity: 'error',
       });
@@ -377,8 +377,8 @@ export function validateStringParams(
     if (seen.has(entry.name)) {
       errors.push({
         code: 'duplicate_string_params_name',
-        message: `node "${nodeId}" declares string parameter "${entry.name}" more than once`,
-        nodeId,
+        message: `agent "${agentId}" declares string parameter "${entry.name}" more than once`,
+        agentId,
         path: `string_params.entries.${i}.name`,
         severity: 'error',
       });
@@ -407,15 +407,15 @@ export function validateWorkflowDefinition(
     return { result: { valid: false, errors, warnings } };
   }
   const workflow = parsed.data;
-  const nodeIds = workflow.nodes.map((n) => n.id);
-  const nodeMap = new Map<string, WorkflowNode>();
+  const agentIds = workflow.agents.map((n) => n.id);
+  const agentMap = new Map<string, WorkflowAgent>();
 
-  if (new Set(nodeIds).size !== nodeIds.length) {
-    errors.push({ code: 'duplicate_node_id', message: 'node ids must be unique', severity: 'error' });
+  if (new Set(agentIds).size !== agentIds.length) {
+    errors.push({ code: 'duplicate_agent_id', message: 'agent ids must be unique', severity: 'error' });
   }
-  for (const node of workflow.nodes) {
-    if (nodeMap.has(node.id)) continue;
-    nodeMap.set(node.id, node);
+  for (const agent of workflow.agents) {
+    if (agentMap.has(agent.id)) continue;
+    agentMap.set(agent.id, agent);
   }
 
   if (workflow.coordinator) {
@@ -448,31 +448,31 @@ export function validateWorkflowDefinition(
       });
     }
   }
-  if (workflow.nodes.length === 0) {
-    errors.push({ code: 'no_nodes', message: 'workflow must define at least one node', severity: 'error' });
+  if (workflow.agents.length === 0) {
+    errors.push({ code: 'no_nodes', message: 'workflow must define at least one agent', severity: 'error' });
   }
 
   const seenEdges = new Set<string>();
   for (const [i, edge] of workflow.edges.entries()) {
-    if (!nodeMap.has(edge.from)) {
+    if (!agentMap.has(edge.from)) {
       errors.push({
         code: 'edge_source_missing',
-        message: `edge #${i + 1} references missing source node "${edge.from}"`,
+        message: `edge #${i + 1} references missing source agent "${edge.from}"`,
         severity: 'error',
       });
     }
-    if (!nodeMap.has(edge.to)) {
+    if (!agentMap.has(edge.to)) {
       errors.push({
         code: 'edge_target_missing',
-        message: `edge #${i + 1} references missing target node "${edge.to}"`,
+        message: `edge #${i + 1} references missing target agent "${edge.to}"`,
         severity: 'error',
       });
     }
     if (edge.from === edge.to) {
       errors.push({
         code: 'self_edge',
-        message: `node "${edge.from}" cannot be its own successor`,
-        nodeId: edge.from,
+        message: `agent "${edge.from}" cannot be its own successor`,
+        agentId: edge.from,
         severity: 'error',
       });
     }
@@ -487,7 +487,7 @@ export function validateWorkflowDefinition(
     seenEdges.add(key);
   }
 
-  const graph = analyzeGraph(nodeIds, workflow.edges);
+  const graph = analyzeGraph(agentIds, workflow.edges);
   if (!graph) {
     errors.push({
       code: 'cycle_or_invalid_graph',
@@ -498,10 +498,10 @@ export function validateWorkflowDefinition(
 
   if (graph) {
     if (graph.entryIds.length === 0) {
-      errors.push({ code: 'no_entry', message: 'workflow must have at least one entry node', severity: 'error' });
+      errors.push({ code: 'no_entry', message: 'workflow must have at least one entry agent', severity: 'error' });
     }
     if (graph.terminalIds.length === 0) {
-      errors.push({ code: 'no_terminal', message: 'workflow must have at least one terminal node', severity: 'error' });
+      errors.push({ code: 'no_terminal', message: 'workflow must have at least one terminal agent', severity: 'error' });
     }
     const reachable = new Set<string>();
     const stack = [...graph.entryIds];
@@ -511,12 +511,12 @@ export function validateWorkflowDefinition(
       reachable.add(id);
       for (const next of graph.succs.get(id) ?? []) stack.push(next);
     }
-    for (const node of workflow.nodes) {
-      if (!reachable.has(node.id)) {
+    for (const agent of workflow.agents) {
+      if (!reachable.has(agent.id)) {
         errors.push({
           code: 'unreachable_node',
-          message: `node "${node.id}" is not reachable from any entry node`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" is not reachable from any entry agent`,
+          agentId: agent.id,
           severity: 'error',
         });
       }
@@ -524,87 +524,87 @@ export function validateWorkflowDefinition(
   }
 
   const stringParamsByPath = new Map<string, string>();
-  for (const node of workflow.nodes) {
+  for (const agent of workflow.agents) {
     errors.push(
-      ...validateOutputSpecs(node.id, node.outputs, Boolean(node.ai || node.script)),
+      ...validateOutputSpecs(agent.id, agent.outputs, Boolean(agent.ai || agent.script)),
     );
-    for (const [i, io] of node.inputs.entries()) {
+    for (const [i, io] of agent.inputs.entries()) {
       const problem = checkIoPath(io.path, 'input');
       if (problem) {
         errors.push({
           code: 'invalid_input_path',
-          message: `node "${node.id}" input #${i + 1} (${io.path}): ${problem}`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" input #${i + 1} (${io.path}): ${problem}`,
+          agentId: agent.id,
           severity: 'error',
         });
         continue;
       }
     }
-    if (node.string_params) {
-      errors.push(...validateStringParams(node.id, node.string_params));
-      const signature = JSON.stringify(node.string_params.entries);
-      const other = stringParamsByPath.get(node.string_params.path);
+    if (agent.string_params) {
+      errors.push(...validateStringParams(agent.id, agent.string_params));
+      const signature = JSON.stringify(agent.string_params.entries);
+      const other = stringParamsByPath.get(agent.string_params.path);
       if (other !== undefined && other !== signature) {
         errors.push({
           code: 'string_params_conflict',
-          message: `string parameters file "${node.string_params.path}" is declared with different parameters by another node`,
-          nodeId: node.id,
+          message: `string parameters file "${agent.string_params.path}" is declared with different parameters by another agent`,
+          agentId: agent.id,
           severity: 'error',
         });
       } else {
-        stringParamsByPath.set(node.string_params.path, signature);
+        stringParamsByPath.set(agent.string_params.path, signature);
       }
     }
   }
 
   // Worker and pass-method rules.
-  for (const node of workflow.nodes) {
-    const automationCount = [node.ai, node.script, node.push, node.pull].filter(Boolean).length;
+  for (const agent of workflow.agents) {
+    const automationCount = [agent.ai, agent.script, agent.push, agent.pull].filter(Boolean).length;
     if (automationCount > 1) {
       errors.push({
         code: 'multiple_workers',
-        message: `node "${node.id}" cannot combine AI, script, push, and pull automation`,
-        nodeId: node.id,
+        message: `agent "${agent.id}" cannot combine AI, script, push, and pull automation`,
+        agentId: agent.id,
         severity: 'error',
       });
     }
-    if (node.script) {
-      if (!node.script.source.trim()) {
+    if (agent.script) {
+      if (!agent.script.source.trim()) {
         errors.push({
           code: 'script_source_missing',
-          message: `node "${node.id}" script source must not be empty`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" script source must not be empty`,
+          agentId: agent.id,
           severity: 'error',
         });
       }
     }
-    if (node.ai) {
-      if (!node.ai.prompt.trim()) {
-        errors.push({ code: 'ai_prompt_missing', message: `node "${node.id}" AI prompt must not be empty`, nodeId: node.id, severity: 'error' });
+    if (agent.ai) {
+      if (!agent.ai.prompt.trim()) {
+        errors.push({ code: 'ai_prompt_missing', message: `agent "${agent.id}" AI prompt must not be empty`, agentId: agent.id, severity: 'error' });
       }
-      if (!node.ai.agent.trim()) {
-        errors.push({ code: 'ai_agent_missing', message: `node "${node.id}" AI agent runtime must not be empty`, nodeId: node.id, severity: 'error' });
+      if (!agent.ai.agent.trim()) {
+        errors.push({ code: 'ai_agent_missing', message: `agent "${agent.id}" AI agent runtime must not be empty`, agentId: agent.id, severity: 'error' });
       }
       const knownAgents = new Set([
         ...(options.runtimeIds ?? []),
         ...(options.profileIds ?? []),
       ]);
-      if (knownAgents.size > 0 && !knownAgents.has(node.ai.agent)) {
+      if (knownAgents.size > 0 && !knownAgents.has(agent.ai.agent)) {
         warnings.push({
           code: 'unknown_agent',
-          message: `node "${node.id}" references unknown agent runtime "${node.ai.agent}"`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" references unknown agent runtime "${agent.ai.agent}"`,
+          agentId: agent.id,
           severity: 'warning',
         });
       }
-      const skillIds = node.ai.skills;
+      const skillIds = agent.ai.skills;
       const seenSkills = new Set<string>();
       for (const skillId of skillIds) {
         if (seenSkills.has(skillId)) {
           errors.push({
             code: 'duplicate_skill',
-            message: `node "${node.id}" selects skill "${skillId}" more than once`,
-            nodeId: node.id,
+            message: `agent "${agent.id}" selects skill "${skillId}" more than once`,
+            agentId: agent.id,
             severity: 'error',
           });
         }
@@ -612,18 +612,18 @@ export function validateWorkflowDefinition(
         if (options.skillIds && !options.skillIds.includes(skillId)) {
           errors.push({
             code: 'unknown_skill',
-            message: `node "${node.id}" references unknown skill "${skillId}"`,
-            nodeId: node.id,
+            message: `agent "${agent.id}" references unknown skill "${skillId}"`,
+            agentId: agent.id,
             severity: 'error',
           });
         }
       }
     }
     for (const [field, spec, side] of [
-      ['push', node.push, 'source'],
-      ['push', node.push, 'target'],
-      ['pull', node.pull, 'source'],
-      ['pull', node.pull, 'target'],
+      ['push', agent.push, 'source'],
+      ['push', agent.push, 'target'],
+      ['pull', agent.pull, 'source'],
+      ['pull', agent.pull, 'target'],
     ] as const) {
       if (!spec) continue;
       const value = spec[side];
@@ -632,38 +632,38 @@ export function validateWorkflowDefinition(
         errors.push({
           code: `invalid_${field}_path`,
           message:
-            `node "${node.id}" ${field} ${side} (${value}): ` +
+            `agent "${agent.id}" ${field} ${side} (${value}): ` +
             (problem ?? 'paths cannot use the system-managed records/ folder'),
-          nodeId: node.id,
+          agentId: agent.id,
           severity: 'error',
         });
       }
     }
     for (const [field, spec] of [
-      ['push', node.push],
-      ['pull', node.pull],
+      ['push', agent.push],
+      ['pull', agent.pull],
     ] as const) {
       if (!spec) continue;
       if (spec.source.endsWith('/') !== spec.target.endsWith('/')) {
         errors.push({
           code: 'transfer_kind_mismatch',
-          message: `node "${node.id}" ${field} source and target must both be files or both be directories (use a trailing slash for directories)`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" ${field} source and target must both be files or both be directories (use a trailing slash for directories)`,
+          agentId: agent.id,
           severity: 'error',
         });
       }
-      if (node.pass_method !== 'ai_ready') {
+      if (agent.pass_method !== 'ai_ready') {
         errors.push({
           code: 'transfer_pass_method',
-          message: `node "${node.id}" ${field} automation must use pass method "Automation ready"`,
-          nodeId: node.id,
+          message: `agent "${agent.id}" ${field} automation must use pass method "Automation ready"`,
+          agentId: agent.id,
           severity: 'error',
         });
       }
     }
-    if (node.pass_method === 'ai_ready') {
-      if (!node.ai && !node.script && !node.push && !node.pull) {
-        errors.push({ code: 'ai_ready_without_ai', message: `node "${node.id}" uses ai_ready but has no automation`, nodeId: node.id, severity: 'error' });
+    if (agent.pass_method === 'ai_ready') {
+      if (!agent.ai && !agent.script && !agent.push && !agent.pull) {
+        errors.push({ code: 'ai_ready_without_ai', message: `agent "${agent.id}" uses ai_ready but has no automation`, agentId: agent.id, severity: 'error' });
       }
     }
   }

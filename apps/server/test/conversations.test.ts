@@ -310,72 +310,63 @@ describe('Agent conversations', () => {
     expect(missing.statusCode).toBe(400);
   });
 
-  it('saves node writable roots with descriptions and rejects invalid ones', async () => {
+  it('saves Context paths with descriptions and rejects invalid ones', async () => {
     const { app, service, appDataDir } = await setup();
     const allowed = path.join(appDataDir, 'repo');
     await fs.mkdir(allowed, { recursive: true });
     const saved = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
-        nodeWritableRoots: [{ path: allowed, desc: 'Payments repo' }],
+        paths: [{ path: allowed, access: 'write', desc: 'Payments repo' }],
       },
     });
     expect(saved.statusCode).toBe(200);
     const settings = saved.json() as {
-      nodeWritableRoots: Array<{ path: string; desc: string }>;
+      paths: Array<{ path: string; desc: string; access: string }>;
     };
-    const expected = { path: realpathSync(allowed), desc: 'Payments repo' };
-    expect(settings.nodeWritableRoots).toEqual([expected]);
-    expect(service.getConfig().nodeWritableRoots).toEqual([expected]);
+    const expected = { path: realpathSync(allowed), desc: 'Payments repo', access: 'write' };
+    expect(settings.paths).toEqual([expected]);
+    expect(service.getConfig().context.paths).toEqual([expected]);
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
       realpathSync(allowed),
     );
 
     const relative = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
-      payload: {
-        runtimes: [],
-        profiles: [],
-        nodeWritableRoots: [{ path: 'relative/path', desc: '' }],
-      },
+      url: '/api/context',
+      payload: { paths: [{ path: 'relative/path', access: 'write', desc: '' }] },
     });
     expect(relative.statusCode).toBe(400);
 
     const missing = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
-        nodeWritableRoots: [{ path: path.join(appDataDir, 'does-not-exist'), desc: '' }],
+        paths: [{ path: path.join(appDataDir, 'does-not-exist'), access: 'write', desc: '' }],
       },
     });
     expect(missing.statusCode).toBe(400);
 
     const cleared = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
-      payload: { runtimes: [], profiles: [], nodeWritableRoots: [] },
+      url: '/api/context',
+      payload: { paths: [] },
     });
     expect(cleared.statusCode).toBe(200);
     expect(
-      (cleared.json() as { nodeWritableRoots: Array<{ path: string; desc: string }> })
-        .nodeWritableRoots,
+      (cleared.json() as { paths: Array<{ path: string; desc: string }> }).paths,
     ).toEqual([]);
-    expect(service.getConfig().nodeWritableRoots).toEqual([]);
+    expect(service.getConfig().context.paths).toEqual([]);
   });
 
-  it('covers Node, Workflow and Blueprint CRUD through the generic library tools', async () => {
+  it('covers Agent, Workflow and Blueprint CRUD through the generic library tools', async () => {
     const { conversations } = await setup();
-    const createdNode = (await conversations.executeTool('brook_create', {
-      kind: 'nodes',
+    const createdAgent = (await conversations.executeTool('brook_create', {
+      kind: 'agents',
       value: {
-        schema: 'node/v1',
-        name: 'Agent Created Node',
+        schema: 'agent/v1',
+        name: 'Agent Created Agent',
         pass_method: 'ai_ready',
         inputs: [],
         outputs: [{ path: 'artifacts/agent.md', description: 'Agent draft' }],
@@ -387,32 +378,32 @@ describe('Agent conversations', () => {
       ai: { prompt: string };
       outputs: Array<{ path: string; description: string }>;
     };
-    expect(createdNode.id).toBe('agent-created-node');
-    expect(createdNode.revision).toBe(1);
-    expect(createdNode.outputs).toEqual([
+    expect(createdAgent.id).toBe('agent-created-agent');
+    expect(createdAgent.revision).toBe(1);
+    expect(createdAgent.outputs).toEqual([
       { path: 'artifacts/agent.md', description: 'Agent draft' },
     ]);
 
     const validated = (await conversations.executeTool('brook_validate', {
-      kind: 'nodes',
-      value: createdNode,
+      kind: 'agents',
+      value: createdAgent,
     })) as { valid: boolean };
     expect(validated.valid).toBe(true);
 
-    const updatedNode = (await conversations.executeTool('brook_update', {
-      kind: 'nodes',
-      id: createdNode.id,
-      revision: createdNode.revision,
-      value: { ...createdNode, ai: { ...createdNode.ai, prompt: 'Updated prompt.' } },
+    const updatedAgent = (await conversations.executeTool('brook_update', {
+      kind: 'agents',
+      id: createdAgent.id,
+      revision: createdAgent.revision,
+      value: { ...createdAgent, ai: { ...createdAgent.ai, prompt: 'Updated prompt.' } },
     })) as { revision: number; ai: { prompt: string } };
-    expect(updatedNode.revision).toBe(2);
-    expect(updatedNode.ai.prompt).toBe('Updated prompt.');
+    expect(updatedAgent.revision).toBe(2);
+    expect(updatedAgent.ai.prompt).toBe('Updated prompt.');
     await expect(
       conversations.executeTool('brook_update', {
-        kind: 'nodes',
-        id: createdNode.id,
+        kind: 'agents',
+        id: createdAgent.id,
         revision: 1,
-        value: updatedNode,
+        value: updatedAgent,
       }),
     ).rejects.toMatchObject({ code: 'revision_conflict' });
 
@@ -422,11 +413,11 @@ describe('Agent conversations', () => {
         schema: 'workflow-definition/v2',
         name: 'Agent Created Workflow',
         revision: 1,
-        nodes: [createdNode.id],
+        agents: [createdAgent.id],
         edges: [],
         coordinator: {
           agent: 'fake',
-          prompt: 'Diagnose failures and decide whether to retry one node.',
+          prompt: 'Diagnose failures and decide whether to retry one agent.',
           timeout_seconds: 30,
           budget: { max_calls: 3 },
         },
@@ -471,7 +462,7 @@ describe('Agent conversations', () => {
     expect(updatedBlueprint.revision).toBe(2);
 
     await expect(
-      conversations.executeTool('brook_delete', { kind: 'nodes', id: createdNode.id, revision: 2 }),
+      conversations.executeTool('brook_delete', { kind: 'agents', id: createdAgent.id, revision: 2 }),
     ).rejects.toMatchObject({ code: 'business_precondition' });
   });
 

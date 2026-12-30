@@ -20,12 +20,24 @@ export const agentProfileConfigSchema = z.object({
 });
 export type AgentProfileConfig = z.infer<typeof agentProfileConfigSchema>;
 
-/** One additional directory that AI node attempts may write to. */
-export const nodeWritableRootSchema = z.object({
+/**
+ * One path an agent may access outside or inside the project workspace.
+ * `write` paths are exposed to the runtime sandbox; `read` paths are shared as
+ * context references without granting additional write access.
+ */
+export const contextPathSchema = z.object({
   path: z.string().trim().min(1),
+  access: z.enum(['read', 'write']).default('write'),
   desc: z.string().trim().default(''),
 });
-export type NodeWritableRoot = z.infer<typeof nodeWritableRootSchema>;
+export type ContextPath = z.infer<typeof contextPathSchema>;
+
+/** Every resource an agent may access: environment, external paths, files. */
+export const contextConfigSchema = z.object({
+  env: environmentVariablesSchema.default({}),
+  paths: z.array(contextPathSchema).max(64).default([]),
+});
+export type ContextConfig = z.infer<typeof contextConfigSchema>;
 
 export const appConfigSchema = z.object({
   schema: z.literal('app-config/v1').default('app-config/v1'),
@@ -37,20 +49,13 @@ export const appConfigSchema = z.object({
     .default({}),
   agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
   agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
-  /** Owner-managed variables exposed to script workers and AI prompts. */
-  env: environmentVariablesSchema.default({}),
-  /**
-   * Existing physical absolute directories outside the project workspace that
-   * AI node attempts executed on this machine may also write to. Reads are
-   * already unrestricted. Remote workers keep their own list in config.yaml;
-   * script nodes are unsandboxed and do not consult this list.
-   */
-  nodeWritableRoots: z.array(nodeWritableRootSchema).max(64).default([]),
+  /** Shared agent context: environment variables and accessible paths. */
+  context: contextConfigSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({
       workflows: z.string().optional(),
-      nodes: z.string().optional(),
+      agents: z.string().optional(),
       blueprints: z.string().optional(),
       skills: z.string().optional(),
       projects: z.string().optional(),

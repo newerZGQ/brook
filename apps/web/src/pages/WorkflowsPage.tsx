@@ -20,12 +20,12 @@ function starterWorkflow(name: string): Omit<WorkflowLibraryEntry, 'id'> {
     name,
     revision: 1,
     description: '',
-    nodes: ['owner-submit'],
+    agents: ['owner-submit'],
     edges: [],
     coordinator: {
       agent: 'fake',
       prompt:
-        'You are the workflow coordinator. Diagnose the failed node and choose one eligible node to retry or take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
+        'You are the workflow coordinator. Diagnose the failed agent and choose one eligible agent to retry or take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
       timeout_seconds: 1800,
       budget: { max_calls: 3 },
     },
@@ -109,7 +109,7 @@ export function WorkflowsPage() {
         <Loading label="Loading workflows…" />
       ) : (workflows.data ?? []).length === 0 ? (
         <EmptyState title="No workflows">
-          <p>Create a workflow from shared nodes before creating projects.</p>
+          <p>Create a workflow from shared agents before creating projects.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
@@ -121,7 +121,7 @@ export function WorkflowsPage() {
                     {workflow.name}
                   </Link>
                   <div className="muted small">
-                    {workflow.nodeCount} node{workflow.nodeCount === 1 ? '' : 's'}
+                    {workflow.agentCount} agent{workflow.agentCount === 1 ? '' : 's'}
                     {workflow.loopCount > 1 ? ` · loop ×${workflow.loopCount}` : ''}
                     {workflow.usedByBlueprints > 0
                       ? ` · used by ${workflow.usedByBlueprints} blueprint${workflow.usedByBlueprints === 1 ? '' : 's'}`
@@ -199,7 +199,7 @@ export function WorkflowsPage() {
             <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="My Workflow" autoFocus />
           </Field>
           <p className="muted small">
-            Starts with the shared “Owner Submit” node. Add more nodes from the Node Library in
+            Starts with the shared “Owner Submit” agent. Add more agents from the Agent Library in
             the editor.
           </p>
         </Modal>

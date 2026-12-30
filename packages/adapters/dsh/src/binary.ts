@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { DshAgentRuntimeOptions } from './config.js';
 
-export function isNodeEntry(file: string): boolean {
+export function isAgentEntry(file: string): boolean {
   try {
     const st = statSync(file);
     if (!st.isFile()) return false;
@@ -13,7 +13,7 @@ export function isNodeEntry(file: string): boolean {
   if (/\.(?:mjs|cjs|js)$/i.test(file)) return true;
   try {
     const head = readFileSync(file, 'utf8').slice(0, 128);
-    return head.startsWith('#!') && /\bnode\b/.test(head.split('\n')[0] ?? '');
+    return head.startsWith('#!') && /\bagent\b/.test(head.split('\n')[0] ?? '');
   } catch {
     return false;
   }
@@ -53,7 +53,7 @@ export function bundledDshBin(): string {
 }
 
 /**
- * Resolve the DSH Node entry used by the SDK client. `explicit` means the
+ * Resolve the DSH Agent entry used by the SDK client. `explicit` means the
  * deployment configured a path/executable that must exist.
  */
 export function resolveDshBin(
@@ -62,17 +62,17 @@ export function resolveDshBin(
   if (options.dshBin !== undefined && options.dshBin !== '') {
     const bin = path.resolve(options.dshBin);
     if (!existsSync(bin)) throw new Error(`dshBin not found: ${bin}`);
-    if (!isNodeEntry(bin)) {
-      throw new Error(`dshBin is not a Node entry: ${bin}`);
+    if (!isAgentEntry(bin)) {
+      throw new Error(`dshBin is not an Agent entry: ${bin}`);
     }
     return { bin, explicit: true };
   }
   if (options.executable !== undefined && options.executable !== '') {
     const resolved = resolveExecutable(options.executable);
     if (!resolved) throw new Error(`cannot execute ${options.executable}`);
-    if (!isNodeEntry(resolved)) {
+    if (!isAgentEntry(resolved)) {
       throw new Error(
-        `DSH executable "${options.executable}" is not a Node entry; configure dshBin with the DSH CLI module (for example .../node_modules/@deepseek-ai/dsh/lib/bin.js)`,
+        `DSH executable "${options.executable}" is not an Agent entry; configure dshBin with the DSH CLI module (for example .../node_modules/@deepseek-ai/dsh/lib/bin.js)`,
       );
     }
     return { bin: resolved, explicit: true };

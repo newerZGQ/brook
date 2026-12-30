@@ -54,7 +54,7 @@ export function SkillsPage() {
     onSuccess: () => {
       setEditor(null);
       void queryClient.invalidateQueries({ queryKey: ['skills'] });
-      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
     },
     onError: (err) => setError(errorMessage(err)),
   });
@@ -96,7 +96,7 @@ export function SkillsPage() {
     <div>
       <PageHeader
         title="Skill Library"
-        subtitle="Shared instruction blocks that AI nodes can select. Nodes reference skills; existing projects keep the snapshot they were created with."
+        subtitle="Shared instruction blocks that AI agents can select. Agents reference skills; existing projects keep the snapshot they were created with."
         actions={
           <button
             type="button"
@@ -115,7 +115,7 @@ export function SkillsPage() {
         <Loading label="Loading skills…" />
       ) : (skillsQuery.data ?? []).length === 0 ? (
         <EmptyState title="No skills">
-          <p>Create a skill to reuse instructions across AI nodes.</p>
+          <p>Create a skill to reuse instructions across AI agents.</p>
         </EmptyState>
       ) : (
         <div className="card-list">
@@ -126,8 +126,8 @@ export function SkillsPage() {
                   <span className="card-title">{skill.name}</span>
                   <div className="muted small">
                     {skill.id} · rev {skill.revision} · {skill.instructionsBytes} bytes
-                    {skill.usedByNodes > 0
-                      ? ` · used by ${skill.usedByNodes} node${skill.usedByNodes === 1 ? '' : 's'}`
+                    {skill.usedByAgents > 0
+                      ? ` · used by ${skill.usedByAgents} agent${skill.usedByAgents === 1 ? '' : 's'}`
                       : ''}
                   </div>
                 </div>
@@ -209,7 +209,7 @@ export function SkillsPage() {
           </Field>
           <Field
             label="Instructions"
-            hint="Injected into every AI node that selects this skill. Changes apply to workflows and future projects; existing projects keep their snapshot."
+            hint="Injected into every AI agent that selects this skill. Changes apply to workflows and future projects; existing projects keep their snapshot."
           >
             <textarea
               rows={18}
@@ -252,7 +252,7 @@ export function SkillsPage() {
         >
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
           <p>
-            A skill that is still selected by a node cannot be deleted. Existing projects keep
+            A skill that is still selected by an agent cannot be deleted. Existing projects keep
             their own skill snapshots.
           </p>
         </Modal>

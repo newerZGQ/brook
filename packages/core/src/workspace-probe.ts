@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { StringParameters, WorkflowNode } from '@brook/contracts';
+import type { StringParameters, WorkflowAgent } from '@brook/contracts';
 import { dirNonEmptySync, fileExistsSync } from './fs.js';
 import type { WorkspaceProbe } from './state-machine.js';
 
@@ -55,11 +55,11 @@ export function parametersSatisfied(
 export class FsWorkspaceProbe implements WorkspaceProbe {
   constructor(private readonly workspaceDir: string) {}
 
-  inputsSatisfied(node: WorkflowNode): boolean {
-    return inputsSatisfied(this.workspaceDir, node.inputs);
+  inputsSatisfied(agent: WorkflowAgent): boolean {
+    return inputsSatisfied(this.workspaceDir, agent.inputs);
   }
 
-  parametersSatisfied(node: WorkflowNode): boolean {
-    return parametersSatisfied(this.workspaceDir, node.string_params);
+  parametersSatisfied(agent: WorkflowAgent): boolean {
+    return parametersSatisfied(this.workspaceDir, agent.string_params);
   }
 }

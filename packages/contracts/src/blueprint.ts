@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   validationResultSchema,
-  workflowNodeIdSchema,
+  workflowAgentIdSchema,
 } from './workflow.js';
 
 export const blueprintIdSchema = z
@@ -30,7 +30,7 @@ export type BlueprintSegment = z.infer<typeof blueprintSegmentSchema>;
 
 export const blueprintEndpointSchema = z.object({
   segment: z.string().min(1),
-  node: workflowNodeIdSchema,
+  agent: workflowAgentIdSchema,
 });
 export type BlueprintEndpoint = z.infer<typeof blueprintEndpointSchema>;
 

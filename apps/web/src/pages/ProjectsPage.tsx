@@ -223,7 +223,7 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
           {project.startedAt ? `Started ${relativeTime(project.startedAt)}` : 'Not started yet'}
         </span>
         <span>
-          {project.runningNodes.length} running · {project.failedNodes.length} failed
+          {project.runningAgents.length} running · {project.failedAgents.length} failed
         </span>
       </div>
       <div className="project-card-actions">

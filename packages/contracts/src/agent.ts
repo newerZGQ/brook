@@ -1,16 +1,16 @@
 import { z } from 'zod';
 
-export const nodeStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
-export type NodeStatus = z.infer<typeof nodeStatusSchema>;
+export const agentStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
+export type AgentStatus = z.infer<typeof agentStatusSchema>;
 
-export const nodePhaseSchema = z.enum([
+export const agentPhaseSchema = z.enum([
   'ai_drafting',
   'waiting_for_worker',
   'awaiting_answer',
   'human_work',
   'awaiting_review',
 ]);
-export type NodePhase = z.infer<typeof nodePhaseSchema>;
+export type AgentPhase = z.infer<typeof agentPhaseSchema>;
 
 export const waitingReasonSchema = z.enum([
   'worker_unavailable',
@@ -46,22 +46,22 @@ export const lastDecisionSchema = z.object({
 });
 export type LastDecision = z.infer<typeof lastDecisionSchema>;
 
-export const nodeAiStateSchema = z.object({
+export const agentAiStateSchema = z.object({
   attempt: z.number().int().nonnegative().default(0),
   completed_round: z.number().int().nonnegative().default(0),
   active_attempt_id: z.string().nullable().default(null),
 });
-export type NodeAiState = z.infer<typeof nodeAiStateSchema>;
+export type AgentAiState = z.infer<typeof agentAiStateSchema>;
 
 export const coordinatorDecisionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('retry'),
-    target_node_id: z.string().min(1),
+    target_agent_id: z.string().min(1),
     reason: z.string().trim().min(1),
   }),
   z.object({
     action: z.literal('noop'),
-    target_node_id: z.string().nullable().optional(),
+    target_agent_id: z.string().nullable().optional(),
     reason: z.string().trim().min(1),
   }),
 ]);
@@ -69,15 +69,15 @@ export type CoordinatorDecision = z.infer<typeof coordinatorDecisionSchema>;
 
 export const coordinatorDecisionRecordSchema = z.object({
   action: z.enum(['retry', 'noop']),
-  target_node_id: z.string().min(1).nullable().default(null),
+  target_agent_id: z.string().min(1).nullable().default(null),
   reason: z.string(),
   at: z.string(),
   attempt_id: z.string().optional(),
 });
 export type CoordinatorDecisionRecord = z.infer<typeof coordinatorDecisionRecordSchema>;
 
-export const coordinatorNodeStateSchema = z.object({
-  /** Coordinator invocations consumed by the current failure episode of this node. */
+export const coordinatorAgentStateSchema = z.object({
+  /** Coordinator invocations consumed by the current failure episode of this agent. */
   calls: z.number().int().nonnegative().default(0),
   /** Coordinator tokens consumed by that same failure episode, when reported. */
   tokens: z.number().int().nonnegative().default(0),
@@ -93,34 +93,34 @@ export const coordinatorNodeStateSchema = z.object({
     .nullable()
     .optional(),
 });
-export type CoordinatorNodeState = z.infer<typeof coordinatorNodeStateSchema>;
+export type CoordinatorAgentState = z.infer<typeof coordinatorAgentStateSchema>;
 
-export const nodeStateSchema = z.object({
-  schema: z.literal('node-state/v1'),
-  node_id: z.string(),
-  status: nodeStatusSchema,
+export const agentStateSchema = z.object({
+  schema: z.literal('agent-state/v1'),
+  agent_id: z.string(),
+  status: agentStatusSchema,
   round: z.number().int().nonnegative(),
-  phase: nodePhaseSchema.nullable().optional(),
+  phase: agentPhaseSchema.nullable().optional(),
   revision: z.number().int().nonnegative().default(0),
   waiting_reason: waitingReasonSchema.nullable().default(null),
   failure_reason: failureReasonSchema.nullable().default(null),
-  ai: nodeAiStateSchema.default({}),
-  coordinator: coordinatorNodeStateSchema.default({}),
+  ai: agentAiStateSchema.default({}),
+  coordinator: coordinatorAgentStateSchema.default({}),
   /** Optional runtime note for the target of the next retry attempt. */
   retry_note: z.string().nullable().default(null),
   last_decision: lastDecisionSchema.nullable().optional(),
   updated_at: z.string(),
 });
-export type NodeState = z.infer<typeof nodeStateSchema>;
+export type AgentState = z.infer<typeof agentStateSchema>;
 
-export const nodeStatusLabels: Record<NodeStatus, string> = {
+export const agentStatusLabels: Record<AgentStatus, string> = {
   not_run: 'Not run',
   running: 'Running',
   passed: 'Passed',
   failed: 'Failed',
 };
 
-export const phaseLabels: Record<NodePhase, string> = {
+export const phaseLabels: Record<AgentPhase, string> = {
   ai_drafting: 'AI drafting',
   waiting_for_worker: 'Waiting for worker',
   awaiting_answer: 'Awaiting answer',
@@ -128,10 +128,10 @@ export const phaseLabels: Record<NodePhase, string> = {
   awaiting_review: 'Awaiting review',
 };
 
-export function formatNodeStatus(node: Pick<NodeState, 'status' | 'round' | 'phase'>): string {
-  const base = nodeStatusLabels[node.status];
-  if (node.status === 'not_run') return base;
-  const parts = [base, `Round ${node.round}`];
-  if (node.status === 'running' && node.phase) parts.push(phaseLabels[node.phase]);
+export function formatAgentStatus(agent: Pick<AgentState, 'status' | 'round' | 'phase'>): string {
+  const base = agentStatusLabels[agent.status];
+  if (agent.status === 'not_run') return base;
+  const parts = [base, `Round ${agent.round}`];
+  if (agent.status === 'running' && agent.phase) parts.push(phaseLabels[agent.phase]);
   return parts.join(' · ');
 }

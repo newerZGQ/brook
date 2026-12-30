@@ -12,10 +12,10 @@ import { missingOutputs } from './workspace-probe.js';
 import type { WorkerManager, WorkerReservation } from './worker-manager.js';
 
 export interface AttemptJob {
-  role: 'node' | 'coordinator';
+  role: 'agent' | 'coordinator';
   attemptId: string;
   projectId: string;
-  nodeId: string;
+  agentId: string;
   round: number;
   token: string;
   request: AttemptRequest;
@@ -25,8 +25,8 @@ export interface AttemptJob {
 }
 
 export interface AttemptEnqueuer {
-  enqueue(projectId: string, nodeId: string, round: number): void;
-  enqueueCoordinator(projectId: string, nodeId: string): void;
+  enqueue(projectId: string, agentId: string, round: number): void;
+  enqueueCoordinator(projectId: string, agentId: string): void;
   pauseTimeout?(attemptId: string): void;
   resumeTimeout?(attemptId: string): void;
   abortAttempt?(attemptId: string): void;
@@ -44,9 +44,9 @@ export interface SchedulerOptions {
 
 interface QueueItem {
   key: string;
-  role: 'node' | 'coordinator';
+  role: 'agent' | 'coordinator';
   projectId: string;
-  nodeId: string;
+  agentId: string;
   round: number;
 }
 
@@ -82,21 +82,21 @@ export class AttemptScheduler implements AttemptEnqueuer {
     this.pump();
   }
 
-  enqueue(projectId: string, nodeId: string, round: number): void {
+  enqueue(projectId: string, agentId: string, round: number): void {
     if (this.stopping) return;
-    const key = `${projectId}:${nodeId}:${round}`;
+    const key = `${projectId}:${agentId}:${round}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
-    this.queue.push({ key, role: 'node', projectId, nodeId, round });
+    this.queue.push({ key, role: 'agent', projectId, agentId, round });
     this.pump();
   }
 
-  enqueueCoordinator(projectId: string, nodeId: string): void {
+  enqueueCoordinator(projectId: string, agentId: string): void {
     if (this.stopping) return;
-    const key = `${projectId}:coordinator:${nodeId}`;
+    const key = `${projectId}:coordinator:${agentId}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
-    this.queue.push({ key, role: 'coordinator', projectId, nodeId, round: 0 });
+    this.queue.push({ key, role: 'coordinator', projectId, agentId, round: 0 });
     this.pump();
   }
 
@@ -120,7 +120,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
   private pump(): void {
     if (this.paused) return;
     while (!this.stopping && this.running < this.options.concurrency) {
-      // Pick the earliest queued node whose project has no active attempt.
+      // Pick the earliest queued agent whose project has no active attempt.
       // A project's own queue stays in FIFO order because the earlier item for
       // that project is always chosen before its later items.
       const index = this.queue.findIndex((item) => !this.busyProjects.has(item.projectId));
@@ -146,20 +146,20 @@ export class AttemptScheduler implements AttemptEnqueuer {
   private async startJob(item: QueueItem): Promise<void> {
     const actor = this.options.getActor(item.projectId);
     if (!actor) return;
-    const target = item.role === 'coordinator' ? 'local' : actor.workerTarget(item.nodeId);
+    const target = item.role === 'coordinator' ? 'local' : actor.workerTarget(item.agentId);
     let reservation: WorkerReservation | undefined;
     if (target !== 'local' && this.options.workers) {
       reservation = this.options.workers.reserve(target) ?? undefined;
       if (!reservation) {
-        await actor.parkForWorker(item.nodeId, item.round);
+        await actor.parkForWorker(item.agentId, item.round);
         return;
       }
     }
     try {
       const job =
         item.role === 'coordinator'
-          ? await actor.prepareCoordinatorAttempt(item.nodeId)
-          : await actor.prepareAttempt(item.nodeId, item.round);
+          ? await actor.prepareCoordinatorAttempt(item.agentId)
+          : await actor.prepareAttempt(item.agentId, item.round);
       if (!job) return;
       const finishAttempt = (attemptId: string, result: AttemptResult) =>
         job.role === 'coordinator'
@@ -314,7 +314,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
     if (
       result.status === 'succeeded' &&
-      job.role === 'node' &&
+      job.role === 'agent' &&
       !job.request.task.transfer &&
       job.request.task.outputs.length > 0
     ) {

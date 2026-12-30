@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ENV_SECRET_MASK, type AgentSettings } from '@brook/contracts';
+import { ENV_SECRET_MASK, type AgentSettings, type ContextView } from '@brook/contracts';
 import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
 import {
   TRANSFER_RUNTIME_ID,
@@ -30,7 +30,7 @@ const harnesses: Harness[] = [];
 
 const TEST_COORDINATOR = {
   agent: 'fake',
-  prompt: 'Diagnose the failed node and either retry one node or take no action.',
+  prompt: 'Diagnose the failed agent and either retry one agent or take no action.',
   timeout_seconds: 30,
   budget: { max_calls: 3 },
 };
@@ -88,14 +88,14 @@ async function createProject(app: FastifyInstance, name = 'Payments PRD') {
 
 /**
  * Existing tests were written against the pre-reference workflow format.
- * Materialize their inline nodes in the node library, then create a v2
+ * Materialize their inline agents in the agent library, then create a v2
  * workflow that references them.
  */
 async function createWorkflowFromLegacy(
   app: FastifyInstance,
   definition: {
     schema?: string;
-    nodes?: Array<Record<string, any>>;
+    agents?: Array<Record<string, any>>;
     [key: string]: any;
   },
 ) {
@@ -106,16 +106,16 @@ async function createWorkflowFromLegacy(
       payload: { workflow: definition },
     });
   }
-  const nodes = definition.nodes ?? [];
-  for (const node of nodes) {
-    await ensureTestNode(app, node);
+  const agents = definition.agents ?? [];
+  for (const agent of agents) {
+    await ensureTestAgent(app, agent);
   }
-  const { nodes: _nodes, ...rest } = definition;
+  const { agents: _nodes, ...rest } = definition;
   const v2 = {
     ...rest,
     coordinator: (rest as { coordinator?: unknown }).coordinator ?? TEST_COORDINATOR,
     schema: 'workflow-definition/v2',
-    nodes: nodes.map((node) => node.id),
+    agents: agents.map((agent) => agent.id),
   };
   return app.inject({
     method: 'POST',
@@ -124,45 +124,45 @@ async function createWorkflowFromLegacy(
   });
 }
 
-async function ensureTestNode(
+async function ensureTestAgent(
   app: FastifyInstance,
-  node: Record<string, any>,
+  agent: Record<string, any>,
 ): Promise<void> {
-  const ai = node.ai
+  const ai = agent.ai
     ? {
-        ...node.ai,
-        skills: node.ai.skills ?? [],
+        ...agent.ai,
+        skills: agent.ai.skills ?? [],
       }
     : undefined;
   const nd: Record<string, unknown> = {
-    schema: 'node/v1',
-    id: node.id,
-    name: node.title ?? node.name ?? node.id,
+    schema: 'agent/v1',
+    id: agent.id,
+    name: agent.title ?? agent.name ?? agent.id,
     revision: 1,
-    ...(node.description ? { description: node.description } : {}),
-    pass_method: node.pass_method,
-    inputs: node.inputs ?? [],
-    outputs: node.outputs ?? [],
-    ...(node.string_params ? { string_params: node.string_params } : {}),
+    ...(agent.description ? { description: agent.description } : {}),
+    pass_method: agent.pass_method,
+    inputs: agent.inputs ?? [],
+    outputs: agent.outputs ?? [],
+    ...(agent.string_params ? { string_params: agent.string_params } : {}),
     ...(ai ? { ai } : {}),
-    ...(node.script ? { script: node.script } : {}),
-    ...(node.push ? { push: node.push } : {}),
-    ...(node.pull ? { pull: node.pull } : {}),
-    ...(node.worker ? { worker: node.worker } : {}),
+    ...(agent.script ? { script: agent.script } : {}),
+    ...(agent.push ? { push: agent.push } : {}),
+    ...(agent.pull ? { pull: agent.pull } : {}),
+    ...(agent.worker ? { worker: agent.worker } : {}),
   };
   const existing = await app.inject({
     method: 'GET',
-    url: `/api/nodes/${encodeURIComponent(String(node.id))}`,
+    url: `/api/agents/${encodeURIComponent(String(agent.id))}`,
   });
   if (existing.statusCode === 200) return;
-  const createdNode = await app.inject({
+  const createdAgent = await app.inject({
     method: 'POST',
-    url: '/api/nodes',
-    payload: { node: nd },
+    url: '/api/agents',
+    payload: { agent: nd },
   });
-  if (createdNode.statusCode !== 200) {
+  if (createdAgent.statusCode !== 200) {
     throw new Error(
-      `failed to materialize test node ${String(node.id)}: ${createdNode.statusCode} ${createdNode.body}`,
+      `failed to materialize test agent ${String(agent.id)}: ${createdAgent.statusCode} ${createdAgent.body}`,
     );
   }
 }
@@ -181,10 +181,10 @@ async function createFile(
   expect(res.statusCode).toBe(200);
 }
 
-async function getNode(app: FastifyInstance, projectId: string, nodeId: string) {
+async function getAgent(app: FastifyInstance, projectId: string, agentId: string) {
   const res = await app.inject({
     method: 'GET',
-    url: `/api/projects/${projectId}/nodes/${nodeId}`,
+    url: `/api/projects/${projectId}/agents/${agentId}`,
   });
   expect(res.statusCode).toBe(200);
   return res.json() as {
@@ -195,14 +195,14 @@ async function getNode(app: FastifyInstance, projectId: string, nodeId: string) 
 async function action(
   app: FastifyInstance,
   projectId: string,
-  nodeId: string,
+  agentId: string,
   actionName: string,
   revision: number,
   payload: Record<string, unknown> = {},
 ) {
   const res = await app.inject({
     method: 'POST',
-    url: `/api/projects/${projectId}/nodes/${nodeId}/${actionName}`,
+    url: `/api/projects/${projectId}/agents/${agentId}/${actionName}`,
     headers: header(revision),
     payload,
   });
@@ -223,9 +223,9 @@ async function waitFor(
   }
   const snapshot = service.getProjectSnapshot(projectId);
   throw new Error(
-    `timed out waiting for state; nodes=${JSON.stringify(
-      Object.values(snapshot.nodes).map((n) => ({
-        id: n.node_id,
+    `timed out waiting for state; agents=${JSON.stringify(
+      Object.values(snapshot.agents).map((n) => ({
+        id: n.agent_id,
         status: n.status,
         round: n.round,
         phase: n.phase,
@@ -252,7 +252,7 @@ async function startAndSubmitIntake(app: FastifyInstance, projectId: string) {
     'artifacts/requirement-brief.md',
     '# Requirement Brief\nShort brief.',
   );
-  let detail = await getNode(app, projectId, 'requirement-intake');
+  let detail = await getAgent(app, projectId, 'requirement-intake');
   expect(detail.state.phase).toBe('human_work');
   const submitRes = await action(
     app,
@@ -284,53 +284,53 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       'artifacts/requirement-brief.md',
       '# Requirement Brief\nShort brief.',
     );
-    const intake = await getNode(app, projectId, 'requirement-intake');
+    const intake = await getAgent(app, projectId, 'requirement-intake');
     expect(intake.state.phase).toBe('human_work');
     let res = await action(app, projectId, 'requirement-intake', 'submit', intake.state.revision);
     expect(res.statusCode).toBe(200);
 
     // AI drafts the PRD automatically after the intake is submitted.
-    await waitFor(service, projectId, (s) => s.nodes['prd-draft']?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents['prd-draft']?.status === 'passed');
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes['prd-review']?.status === 'running' &&
-        s.nodes['prd-review']?.phase === 'awaiting_review',
+        s.agents['prd-review']?.status === 'running' &&
+        s.agents['prd-review']?.phase === 'awaiting_review',
     );
 
-    const review = await getNode(app, projectId, 'prd-review');
+    const review = await getAgent(app, projectId, 'prd-review');
     res = await action(app, projectId, 'prd-review', 'approve', review.state.revision, {
       comment: 'PRD looks good.',
     });
     expect(res.statusCode).toBe(200);
 
-    await waitFor(service, projectId, (s) => s.nodes['technical-design']?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents['technical-design']?.status === 'passed');
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes['technical-review']?.status === 'running' &&
-        s.nodes['technical-review']?.phase === 'awaiting_review',
+        s.agents['technical-review']?.status === 'running' &&
+        s.agents['technical-review']?.phase === 'awaiting_review',
     );
 
-    const techReview = await getNode(app, projectId, 'technical-review');
+    const techReview = await getAgent(app, projectId, 'technical-review');
     res = await action(app, projectId, 'technical-review', 'approve', techReview.state.revision, {});
     expect(res.statusCode).toBe(200);
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes['final-approval']?.status === 'running' &&
-        s.nodes['final-approval']?.phase === 'awaiting_review',
+        s.agents['final-approval']?.status === 'running' &&
+        s.agents['final-approval']?.phase === 'awaiting_review',
     );
-    const finalApproval = await getNode(app, projectId, 'final-approval');
+    const finalApproval = await getAgent(app, projectId, 'final-approval');
     res = await action(app, projectId, 'final-approval', 'approve', finalApproval.state.revision, {});
     expect(res.statusCode).toBe(200);
     await waitFor(service, projectId, (s) => s.status === 'passed');
 
     const snapshot = service.getProjectSnapshot(projectId);
-    expect(Object.values(snapshot.nodes).every((n) => n.status === 'passed')).toBe(true);
+    expect(Object.values(snapshot.agents).every((n) => n.status === 'passed')).toBe(true);
     expect(snapshot.inbox.items).toHaveLength(0);
 
     // Review records are generated into workspace/records and are read-only.
@@ -361,9 +361,9 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const types = (eventsRes.json().events as Array<{ type: string }>).map((e) => e.type);
     expect(types).toContain('project.created');
     expect(types).toContain('project.started');
-    expect(types).toContain('node.ai.attempt_started');
+    expect(types).toContain('agent.ai.attempt_started');
     expect(types).toContain('review.approved');
-    expect(types).toContain('node.passed');
+    expect(types).toContain('agent.passed');
     expect(types).not.toContain('change_request.created');
 
     // AI sessions/runtime state stays inside the project, under progress/runtime.
@@ -371,7 +371,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(runtimeExists).toContain('attempts');
   });
 
-  it('passes a node when its declared output exists', async () => {
+  it('passes an agent when its declared output exists', async () => {
     const { app, service } = await setup();
     const workflowId = 'declared-output-ok';
     const assembled = await createWorkflowFromLegacy(app, {
@@ -379,7 +379,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: workflowId,
       name: 'Declared Output OK',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'output-ok',
           title: 'Output OK',
@@ -407,10 +407,10 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: {},
     });
     expect(start.statusCode).toBe(200);
-    await waitFor(service, project.project.id, (s) => s.nodes['output-ok']?.status === 'passed');
+    await waitFor(service, project.project.id, (s) => s.agents['output-ok']?.status === 'passed');
   });
 
-  it('fails a node with missing_outputs when a declared output is absent', async () => {
+  it('fails an agent with missing_outputs when a declared output is absent', async () => {
     const { app, service } = await setup();
     const workflowId = 'declared-output-missing';
     const assembled = await createWorkflowFromLegacy(app, {
@@ -418,7 +418,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: workflowId,
       name: 'Declared Output Missing',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'output-missing',
           title: 'Output Missing',
@@ -450,12 +450,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       service,
       project.project.id,
       (s) =>
-        s.nodes['output-missing']?.status === 'failed' &&
-        s.nodes['output-missing']?.failure_reason === 'missing_outputs',
+        s.agents['output-missing']?.status === 'failed' &&
+        s.agents['output-missing']?.failure_reason === 'missing_outputs',
     );
   });
 
-  it('times out an AI attempt and fails the node after one attempt', async () => {
+  it('times out an AI attempt and fails the agent after one attempt', async () => {
     const { app, service } = await setup((config) => {
       const profile = config.agentProfiles['product-writer'];
       if (profile) profile.options.fakeDelayMs = 3000;
@@ -465,7 +465,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: 'timeout-smoke',
       name: 'Timeout Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'smoke',
           title: 'Smoke',
@@ -499,12 +499,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     const failed = await waitFor(
       service,
       snapshot.project.id,
-      (s) => s.nodes.smoke?.status === 'failed',
+      (s) => s.agents.smoke?.status === 'failed',
       15000,
     );
-    expect(failed.nodes.smoke.failure_reason).toBe('agent_failed');
-    expect(failed.nodes.smoke.round).toBe(1);
-    expect(failed.nodes.smoke.ai.attempt).toBe(1);
+    expect(failed.agents.smoke.failure_reason).toBe('agent_failed');
+    expect(failed.agents.smoke.round).toBe(1);
+    expect(failed.agents.smoke.ai.attempt).toBe(1);
     expect(failed.status).toBe('failed');
     const events = await app.inject({
       method: 'GET',
@@ -514,14 +514,14 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(
       types.some(
         (event) =>
-          event.type === 'node.ai.attempt_finished' &&
+          event.type === 'agent.ai.attempt_finished' &&
           event.data?.status === 'failed' &&
           event.data?.code === 'timeout',
       ),
     ).toBe(true);
   });
 
-  it('rejects and manually retries a review node without advancing downstream', async () => {
+  it('rejects and manually retries a review agent without advancing downstream', async () => {
     const { app, service } = await setup();
     const created = await createProject(app);
     const projectId = created.project.id;
@@ -533,39 +533,39 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: {},
     });
     await createFile(app, projectId, 'artifacts/requirement-brief.md', '# Brief');
-    const intake = await getNode(app, projectId, 'requirement-intake');
+    const intake = await getAgent(app, projectId, 'requirement-intake');
     await action(app, projectId, 'requirement-intake', 'submit', intake.state.revision);
-    await waitFor(service, projectId, (s) => s.nodes['prd-review']?.phase === 'awaiting_review');
+    await waitFor(service, projectId, (s) => s.agents['prd-review']?.phase === 'awaiting_review');
 
-    let review = await getNode(app, projectId, 'prd-review');
+    let review = await getAgent(app, projectId, 'prd-review');
     let res = await action(app, projectId, 'prd-review', 'reject', review.state.revision, {
       comment: 'Not acceptable.',
     });
     expect(res.statusCode).toBe(200);
     let snapshot = service.getProjectSnapshot(projectId);
-    expect(snapshot.nodes['prd-review'].status).toBe('failed');
-    expect(snapshot.nodes['prd-review'].failure_reason).toBe('rejected');
-    expect(snapshot.nodes['technical-design'].status).toBe('not_run');
+    expect(snapshot.agents['prd-review'].status).toBe('failed');
+    expect(snapshot.agents['prd-review'].failure_reason).toBe('rejected');
+    expect(snapshot.agents['technical-design'].status).toBe('not_run');
     expect(snapshot.status).toBe('failed');
-    expect(snapshot.inbox.items.some((i) => i.kind === 'node_failed')).toBe(true);
+    expect(snapshot.inbox.items.some((i) => i.kind === 'agent_failed')).toBe(true);
 
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes['prd-review']?.coordinator.calls === 1 &&
-        s.nodes['prd-review'].coordinator.active_attempt_id === null &&
-        s.nodes['prd-review'].coordinator.last_decision != null,
+        s.agents['prd-review']?.coordinator.calls === 1 &&
+        s.agents['prd-review'].coordinator.active_attempt_id === null &&
+        s.agents['prd-review'].coordinator.last_decision != null,
     );
-    review = await getNode(app, projectId, 'prd-review');
+    review = await getAgent(app, projectId, 'prd-review');
     res = await action(app, projectId, 'prd-review', 'retry', review.state.revision);
     expect(res.statusCode).toBe(200);
     snapshot = service.getProjectSnapshot(projectId);
-    expect(snapshot.nodes['prd-review'].status).toBe('running');
-    expect(snapshot.nodes['prd-review'].round).toBe(2);
-    expect(snapshot.nodes['prd-review'].phase).toBe('awaiting_review');
-    expect(snapshot.nodes['prd-review'].failure_reason).toBeNull();
-    expect(snapshot.nodes['technical-design'].status).toBe('not_run');
+    expect(snapshot.agents['prd-review'].status).toBe('running');
+    expect(snapshot.agents['prd-review'].round).toBe(2);
+    expect(snapshot.agents['prd-review'].phase).toBe('awaiting_review');
+    expect(snapshot.agents['prd-review'].failure_reason).toBeNull();
+    expect(snapshot.agents['technical-design'].status).toBe('not_run');
   });
 
   it('allows workspace edits while AI is drafting and accepts direct input uploads', async () => {
@@ -583,10 +583,10 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       payload: {},
     });
     await createFile(app, projectId, 'artifacts/requirement-brief.md', '# Brief');
-    const intake = await getNode(app, projectId, 'requirement-intake');
+    const intake = await getAgent(app, projectId, 'requirement-intake');
     await action(app, projectId, 'requirement-intake', 'submit', intake.state.revision);
-    const drafting = await waitFor(service, projectId, (s) => s.nodes['prd-draft']?.phase === 'ai_drafting');
-    expect(drafting.nodes['prd-draft'].status).toBe('running');
+    const drafting = await waitFor(service, projectId, (s) => s.agents['prd-draft']?.phase === 'ai_drafting');
+    expect(drafting.agents['prd-draft'].status).toBe('running');
 
     const manual = await app.inject({
       method: 'PUT',
@@ -602,7 +602,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     });
     expect(input.statusCode).toBe(200);
 
-    await waitFor(service, projectId, (s) => s.nodes['prd-draft']?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents['prd-draft']?.status === 'passed');
     const prd = await readFile(
       path.join(
         (await getProjectPath(service, projectId)),
@@ -643,20 +643,20 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(dev.statusCode).toBe(200);
   });
 
-  it('manages nodes and assembles them into a workflow', async () => {
+  it('manages agents and assembles them into a workflow', async () => {
     const { app } = await setup();
-    const builtins = await app.inject({ method: 'GET', url: '/api/nodes' });
+    const builtins = await app.inject({ method: 'GET', url: '/api/agents' });
     expect(builtins.statusCode).toBe(200);
-    expect(builtins.json().nodes.map((node: { id: string }) => node.id)).toEqual(
+    expect(builtins.json().agents.map((agent: { id: string }) => agent.id)).toEqual(
       expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
     );
 
     const create = await app.inject({
       method: 'POST',
-      url: '/api/nodes',
+      url: '/api/agents',
       payload: {
-        node: {
-          schema: 'node/v1',
+        agent: {
+          schema: 'agent/v1',
           id: 'analysis-draft',
           name: 'Analysis Draft',
           revision: 1,
@@ -670,17 +670,28 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(create.statusCode).toBe(200);
     expect(create.json().id).toBe('analysis-draft');
 
-    const nodes = await app.inject({ method: 'GET', url: '/api/nodes' });
-    const summary = nodes.json().nodes.find((node: { id: string }) => node.id === 'analysis-draft');
+    const agents = await app.inject({ method: 'GET', url: '/api/agents' });
+    const summary = agents.json().agents.find((agent: { id: string }) => agent.id === 'analysis-draft');
     expect(summary.defaultAgent).toBe('engineering');
     expect(summary.inputs).toEqual([]);
     expect(summary.outputs).toEqual([
       { path: 'artifacts/analysis.md', description: 'Analysis result' },
     ]);
 
+    const context = await app.inject({ method: 'GET', url: '/api/context' });
+    expect(context.statusCode).toBe(200);
+    const contextAgent = context
+      .json()
+      .agents.find((agent: { id: string }) => agent.id === 'analysis-draft');
+    expect(contextAgent.files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'output', path: 'artifacts/analysis.md' }),
+      ]),
+    );
+
     const updated = await app.inject({
       method: 'PUT',
-      url: '/api/nodes/analysis-draft',
+      url: '/api/agents/analysis-draft',
       headers: header(1),
       payload: {
         ...create.json(),
@@ -693,7 +704,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const stale = await app.inject({
       method: 'PUT',
-      url: '/api/nodes/analysis-draft',
+      url: '/api/agents/analysis-draft',
       headers: header(1),
       payload: { ...updated.json(), description: 'stale' },
     });
@@ -701,11 +712,11 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const invalid = await app.inject({
       method: 'POST',
-      url: '/api/nodes/validate',
+      url: '/api/agents/validate',
       payload: {
-        node: {
-          schema: 'node/v1',
-          id: 'bad-node',
+        agent: {
+          schema: 'agent/v1',
+          id: 'bad-agent',
           name: 'Bad',
           pass_method: 'ai_ready',
           inputs: [],
@@ -716,10 +727,10 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const assembled = await createWorkflowFromLegacy(app, {
           schema: 'workflow-definition/v1',
-          id: 'node-assembled',
-          name: 'Node Assembled',
+          id: 'agent-assembled',
+          name: 'Agent Assembled',
           revision: 1,
-          nodes: [
+          agents: [
             {
               id: 'analysis-draft',
               title: 'Analysis Draft',
@@ -729,24 +740,24 @@ describe('Requirements Development end-to-end with the fake agent', () => {
                 agent: 'product-writer',
                 prompt: 'Write the analysis to artifacts/analysis.md.',
               },
-              node_ref: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
+              agent_ref: { id: 'analysis-draft', name: 'Analysis Draft', revision: 2 },
             },
             {
               id: 'review',
               title: 'Review',
               pass_method: 'review',
               inputs: [{ path: 'artifacts/analysis.md', required: true }],
-              node_ref: { id: 'review', name: 'Review', revision: 1 },
+              agent_ref: { id: 'review', name: 'Review', revision: 1 },
             },
           ],
           edges: [{ from: 'analysis-draft', to: 'review' }],
     });
     expect(assembled.statusCode).toBe(200);
     const assembledDetail = (
-      await app.inject({ method: 'GET', url: '/api/workflows/node-assembled' })
+      await app.inject({ method: 'GET', url: '/api/workflows/agent-assembled' })
     ).json();
-    expect(assembledDetail.workflow.nodes[0]).toBe('analysis-draft');
-    expect(assembledDetail.nodes[0].ai.agent).toBe('product-writer');
+    expect(assembledDetail.workflow.agents[0]).toBe('analysis-draft');
+    expect(assembledDetail.agents[0].ai.agent).toBe('product-writer');
   });
 
   it('validates workflows and enforces optimistic concurrency', async () => {
@@ -757,12 +768,12 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     );
     const invalid = await app.inject({
       method: 'POST',
-      url: '/api/nodes/validate',
+      url: '/api/agents/validate',
       payload: {
-        node: {
-          schema: 'node/v1',
-          id: 'invalid-node',
-          name: 'Invalid Node',
+        agent: {
+          schema: 'agent/v1',
+          id: 'invalid-agent',
+          name: 'Invalid Agent',
           revision: 1,
           pass_method: 'ai_ready',
           inputs: [{ path: 'inputs/a.md', required: true }],
@@ -802,7 +813,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
   it('does not copy workflow-level initial inputs into new projects', async () => {
     const { app, service } = await setup();
-    await ensureTestNode(app, {
+    await ensureTestAgent(app, {
       id: 'stage',
       title: 'Stage',
       pass_method: 'owner_submit',
@@ -814,7 +825,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       name: 'Legacy Initial Inputs',
       revision: 1,
       initial_inputs: [{ path: 'inputs/notes.md', content: '# Notes' }],
-      nodes: ['stage'],
+      agents: ['stage'],
       edges: [],
       coordinator: TEST_COORDINATOR,
     };
@@ -854,8 +865,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       service,
       project.project.id,
       (s) =>
-        s.nodes.stage?.status === 'failed' &&
-        s.nodes.stage.failure_reason === 'missing_inputs',
+        s.agents.stage?.status === 'failed' &&
+        s.agents.stage.failure_reason === 'missing_inputs',
     );
   });
 
@@ -866,7 +877,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       id: 'arbitrary-paths',
       name: 'Arbitrary Paths',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -881,7 +892,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       edges: [],
     };
 
-    await ensureTestNode(app, workflow.nodes[0]);
+    await ensureTestAgent(app, workflow.agents[0]);
 
     const workflowRes = await createWorkflowFromLegacy(app, workflow);
     expect(workflowRes.statusCode).toBe(200);
@@ -918,7 +929,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     });
     expect(startRes.statusCode).toBe(200);
 
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
 
     const report = await app.inject({
       method: 'GET',
@@ -928,7 +939,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(report.json().content).toContain('Draft generated by the fake agent');
   });
 
-  it('writes node string parameters to one JSON file and interpolates them into prompts', async () => {
+  it('writes agent string parameters to one JSON file and interpolates them into prompts', async () => {
     const { app, service } = await setup();
     const string_params = {
       path: 'inputs/params.json',
@@ -942,7 +953,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
         { name: 'audience', value: 'developers', description: 'Primary reader', required: true },
       ],
     };
-    const node = {
+    const agent = {
       id: 'params-draft',
       title: 'Params Draft',
       pass_method: 'ai_ready' as const,
@@ -954,22 +965,22 @@ describe('Requirements Development end-to-end with the fake agent', () => {
           'tone={{tone}}; audience={{audience}}; missing={{missing}}. Write artifacts/params.md.',
       },
     };
-    await ensureTestNode(app, node);
+    await ensureTestAgent(app, agent);
     const workflow = await createWorkflowFromLegacy(app, {
       schema: 'workflow-definition/v1',
       id: 'params-workflow',
       name: 'Params Workflow',
       revision: 1,
-      nodes: [node],
+      agents: [agent],
       edges: [],
     });
     expect(workflow.statusCode).toBe(200);
-    const nodeResponse = await app.inject({ method: 'GET', url: '/api/nodes/params-draft' });
-    expect(nodeResponse.statusCode).toBe(200);
-    expect(nodeResponse.json().string_params.entries[0].description).toBe(
+    const agentResponse = await app.inject({ method: 'GET', url: '/api/agents/params-draft' });
+    expect(agentResponse.statusCode).toBe(200);
+    expect(agentResponse.json().string_params.entries[0].description).toBe(
       'Tone of voice for the document',
     );
-    expect(nodeResponse.json().string_params.entries[0].required).toBe(true);
+    expect(agentResponse.json().string_params.entries[0].required).toBe(true);
 
     const created = await app.inject({
       method: 'POST',
@@ -1009,8 +1020,8 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       service,
       projectId,
       (s) =>
-        s.nodes['params-draft']?.status === 'failed' &&
-        s.nodes['params-draft'].failure_reason === 'missing_inputs',
+        s.agents['params-draft']?.status === 'failed' &&
+        s.agents['params-draft'].failure_reason === 'missing_inputs',
     );
     const restore = await app.inject({
       method: 'PUT',
@@ -1025,20 +1036,20 @@ describe('Requirements Development end-to-end with the fake agent', () => {
       service,
       projectId,
       (s) =>
-        s.nodes['params-draft']?.coordinator.calls === 1 &&
-        s.nodes['params-draft'].coordinator.active_attempt_id === null &&
-        s.nodes['params-draft'].coordinator.last_decision != null,
+        s.agents['params-draft']?.coordinator.calls === 1 &&
+        s.agents['params-draft'].coordinator.active_attempt_id === null &&
+        s.agents['params-draft'].coordinator.last_decision != null,
     );
-    const failedNode = await getNode(app, projectId, 'params-draft');
+    const failedAgent = await getAgent(app, projectId, 'params-draft');
     const retry = await action(
       app,
       projectId,
       'params-draft',
       'retry',
-      failedNode.state.revision,
+      failedAgent.state.revision,
     );
     expect(retry.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes['params-draft']?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents['params-draft']?.status === 'passed');
     const output = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/params.md`,
@@ -1050,14 +1061,14 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     expect(text).toContain('missing={{missing}}');
   });
 
-  it('deletes workflows and nodes with revision checks', async () => {
+  it('deletes workflows and agents with revision checks', async () => {
     const { app } = await setup();
     const workflow = {
       schema: 'workflow-definition/v1',
       id: 'delete-workflow',
       name: 'Delete Workflow',
       revision: 1,
-      nodes: [
+      agents: [
         { id: 'stage', title: 'Stage', pass_method: 'owner_submit', inputs: [] },
       ],
       edges: [],
@@ -1084,37 +1095,37 @@ describe('Requirements Development end-to-end with the fake agent', () => {
     });
     expect(missingWorkflow.statusCode).toBe(404);
 
-    const node = {
-      schema: 'node/v1',
-      id: 'delete-node',
-      name: 'Delete Node',
+    const agent = {
+      schema: 'agent/v1',
+      id: 'delete-agent',
+      name: 'Delete Agent',
       revision: 1,
       pass_method: 'owner_submit',
       inputs: [],
     };
     const createdCard = await app.inject({
       method: 'POST',
-      url: '/api/nodes',
-      payload: { node },
+      url: '/api/agents',
+      payload: { agent },
     });
     expect(createdCard.statusCode).toBe(200);
     const staleCardDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/nodes/delete-node',
+      url: '/api/agents/delete-agent',
       headers: { 'if-match': '0', 'content-type': 'application/json' },
       payload: {},
     });
     expect(staleCardDelete.statusCode).toBe(409);
     const cardDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/nodes/delete-node',
+      url: '/api/agents/delete-agent',
       headers: { 'if-match': '1', 'content-type': 'application/json' },
       payload: {},
     });
     expect(cardDelete.statusCode).toBe(200);
     const missingCard = await app.inject({
       method: 'GET',
-      url: '/api/nodes/delete-node',
+      url: '/api/agents/delete-agent',
     });
     expect(missingCard.statusCode).toBe(404);
   });
@@ -1130,7 +1141,7 @@ describe('agent owner questions', () => {
     };
   }
 
-  function singleNodeWorkflow(
+  function singleAgentWorkflow(
     id: string,
     askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
     timeoutSeconds = 30,
@@ -1140,7 +1151,7 @@ describe('agent owner questions', () => {
       id,
       name: 'Question Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -1158,7 +1169,7 @@ describe('agent owner questions', () => {
     };
   }
 
-  async function startSingleNodeProject(
+  async function startSingleAgentProject(
     app: FastifyInstance,
     workflowId: string,
     askUserLevel: 'off' | 'low' | 'medium' | 'high' | undefined,
@@ -1166,7 +1177,7 @@ describe('agent owner questions', () => {
   ): Promise<string> {
     const workflowRes = await createWorkflowFromLegacy(
       app,
-      singleNodeWorkflow(workflowId, askUserLevel, timeoutSeconds),
+      singleAgentWorkflow(workflowId, askUserLevel, timeoutSeconds),
     );
     expect(workflowRes.statusCode).toBe(200);
     const created = await app.inject({
@@ -1189,7 +1200,7 @@ describe('agent owner questions', () => {
   async function getDraftDetail(app: FastifyInstance, projectId: string) {
     const res = await app.inject({
       method: 'GET',
-      url: `/api/projects/${projectId}/nodes/draft`,
+      url: `/api/projects/${projectId}/agents/draft`,
     });
     expect(res.statusCode).toBe(200);
     return res.json() as {
@@ -1221,7 +1232,7 @@ describe('agent owner questions', () => {
     const detail = await getDraftDetail(app, projectId);
     return app.inject({
       method: 'POST',
-      url: `/api/projects/${projectId}/nodes/draft/questions/${questionId}/answer`,
+      url: `/api/projects/${projectId}/agents/draft/questions/${questionId}/answer`,
       headers: header(detail.state.revision),
       payload: { answer },
     });
@@ -1231,8 +1242,8 @@ describe('agent owner questions', () => {
     const question = 'Should the PRD cover offline mode?';
     const answer = 'Yes. Include offline cache and conflict handling.';
     const { app, service } = await setup(configureQuestions([question]));
-    const projectId = await startSingleNodeProject(app, 'question-happy', 'medium');
-    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const projectId = await startSingleAgentProject(app, 'question-happy', 'medium');
+    await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
 
     const snapshot = service.getProjectSnapshot(projectId);
     const record = snapshot.questions.draft?.find((entry) => entry.status === 'open');
@@ -1266,7 +1277,7 @@ describe('agent owner questions', () => {
 
     const answerRes = await answerDraft(app, projectId, record!.id, answer);
     expect(answerRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
 
     const passed = service.getProjectSnapshot(projectId);
     const answered = passed.questions.draft?.find((entry) => entry.id === record!.id);
@@ -1274,7 +1285,7 @@ describe('agent owner questions', () => {
     expect(answered?.answer).toBe(answer);
     expect(answered?.answered_by).toBe('local-owner');
     expect(answered?.answered_at).toBeTruthy();
-    expect(passed.nodes.draft.ai.attempt).toBe(1);
+    expect(passed.agents.draft.ai.attempt).toBe(1);
     expect(passed.inbox.items.some((item) => item.kind === 'agent_question')).toBe(false);
 
     const draftContent = await app.inject({
@@ -1291,8 +1302,8 @@ describe('agent owner questions', () => {
     const eventTypes = (eventsRes.json().events as Array<{ type: string }>).map(
       (event) => event.type,
     );
-    expect(eventTypes).toContain('node.ai.question_asked');
-    expect(eventTypes).toContain('node.ai.question_answered');
+    expect(eventTypes).toContain('agent.ai.question_asked');
+    expect(eventTypes).toContain('agent.ai.question_answered');
 
     const progressQuestions = await readFile(
       path.join(await getProjectPath(service, projectId), 'progress', 'questions', 'draft.json'),
@@ -1306,27 +1317,27 @@ describe('agent owner questions', () => {
 
   it('pauses the attempt timeout while waiting for an answer', async () => {
     const { app, service } = await setup(configureQuestions(['A quick question?']));
-    const projectId = await startSingleNodeProject(app, 'question-timeout', 'medium', 2);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const projectId = await startSingleAgentProject(app, 'question-timeout', 'medium', 2);
+    await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
     await new Promise((resolve) => setTimeout(resolve, 2500));
     const waiting = service.getProjectSnapshot(projectId);
-    expect(waiting.nodes.draft.status).toBe('running');
-    expect(waiting.nodes.draft.phase).toBe('awaiting_answer');
-    expect(waiting.nodes.draft.failure_reason).toBeNull();
+    expect(waiting.agents.draft.status).toBe('running');
+    expect(waiting.agents.draft.phase).toBe('awaiting_answer');
+    expect(waiting.agents.draft.failure_reason).toBeNull();
     const detail = await getDraftDetail(app, projectId);
     const answerRes = await answerDraft(app, projectId, detail.questions[0]!.id, 'Answered in time.');
     expect(answerRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
   });
 
   it('enforces the low-level per-round question cap', async () => {
     const { app, service } = await setup(configureQuestions(['First question?', 'Second question?']));
-    const projectId = await startSingleNodeProject(app, 'question-cap', 'low');
-    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const projectId = await startSingleAgentProject(app, 'question-cap', 'low');
+    await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
     const detail = await getDraftDetail(app, projectId);
     const answerRes = await answerDraft(app, projectId, detail.questions[0]!.id, 'First answer.');
     expect(answerRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
     const passed = service.getProjectSnapshot(projectId);
     expect(passed.questions.draft).toHaveLength(1);
     const draftContent = await app.inject({
@@ -1338,8 +1349,8 @@ describe('agent owner questions', () => {
 
   it('treats a legacy ai config without ask_user_level as off', async () => {
     const { app, service } = await setup(configureQuestions(['Should not be allowed?']));
-    const projectId = await startSingleNodeProject(app, 'question-legacy', undefined);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    const projectId = await startSingleAgentProject(app, 'question-legacy', undefined);
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
     const passed = service.getProjectSnapshot(projectId);
     expect(passed.questions.draft ?? []).toHaveLength(0);
     const detail = await getDraftDetail(app, projectId);
@@ -1360,8 +1371,8 @@ describe('agent owner questions', () => {
         };
       }
     });
-    const projectId = await startSingleNodeProject(app, 'question-context', 'medium', 30);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const projectId = await startSingleAgentProject(app, 'question-context', 'medium', 30);
+    await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
     const detail = await getDraftDetail(app, projectId);
     const answerRes = await answerDraft(
       app,
@@ -1370,25 +1381,25 @@ describe('agent owner questions', () => {
       'Cover EU and US regions.',
     );
     expect(answerRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'failed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'failed');
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes.draft?.coordinator.calls === 1 &&
-        s.nodes.draft.coordinator.active_attempt_id === null &&
-        s.nodes.draft.coordinator.last_decision != null,
+        s.agents.draft?.coordinator.calls === 1 &&
+        s.agents.draft.coordinator.active_attempt_id === null &&
+        s.agents.draft.coordinator.last_decision != null,
     );
 
     // The retry attempt succeeds without asking the question again.
     if (configRef) configRef.agentProfiles['product-writer']!.options.fake = {};
-    const failed = await getNode(app, projectId, 'draft');
+    const failed = await getAgent(app, projectId, 'draft');
     const retryRes = await action(app, projectId, 'draft', 'retry', failed.state.revision);
     expect(retryRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
     const passed = service.getProjectSnapshot(projectId);
-    expect(passed.nodes.draft.round).toBe(2);
-    expect(passed.nodes.draft.ai.attempt).toBe(1);
+    expect(passed.agents.draft.round).toBe(2);
+    expect(passed.agents.draft.ai.attempt).toBe(1);
     expect(passed.questions.draft).toHaveLength(1);
     const draftContent = await app.inject({
       method: 'GET',
@@ -1404,27 +1415,27 @@ describe('agent owner questions', () => {
     const finished = (eventsRes.json().events as Array<{
       type: string;
       data?: Record<string, unknown>;
-    }>).filter((event) => event.type === 'node.ai.attempt_finished');
+    }>).filter((event) => event.type === 'agent.ai.attempt_finished');
     expect(finished.some((event) => event.data?.status === 'failed')).toBe(true);
     expect(finished.some((event) => event.data?.status === 'succeeded')).toBe(true);
   });
 
   it('stops a waiting attempt, closes the question, and rejects late answers', async () => {
     const { app, service } = await setup(configureQuestions(['Please answer or stop me.']));
-    const projectId = await startSingleNodeProject(app, 'question-stop', 'medium');
-    await waitFor(service, projectId, (s) => s.nodes.draft?.phase === 'awaiting_answer');
+    const projectId = await startSingleAgentProject(app, 'question-stop', 'medium');
+    await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
     const detail = await getDraftDetail(app, projectId);
     const stopRes = await app.inject({
       method: 'POST',
-      url: `/api/projects/${projectId}/nodes/draft/stop-agent`,
+      url: `/api/projects/${projectId}/agents/draft/stop-agent`,
       headers: header(detail.state.revision),
       payload: {},
     });
     expect(stopRes.statusCode).toBe(200);
     const stopped = service.getProjectSnapshot(projectId);
-    expect(stopped.nodes.draft.status).toBe('failed');
-    expect(stopped.nodes.draft.failure_reason).toBe('aborted_by_owner');
-    expect(stopped.nodes.draft.phase).toBeNull();
+    expect(stopped.agents.draft.status).toBe('failed');
+    expect(stopped.agents.draft.failure_reason).toBe('aborted_by_owner');
+    expect(stopped.agents.draft.phase).toBeNull();
     const closed = stopped.questions.draft?.[0];
     expect(closed?.status).toBe('closed');
     expect(closed?.close_reason).toBe('stopped_by_owner');
@@ -1441,8 +1452,8 @@ describe('agent owner questions', () => {
     const eventTypes = (eventsRes.json().events as Array<{ type: string }>).map(
       (event) => event.type,
     );
-    expect(eventTypes).toContain('node.ai.attempt_aborted_by_owner');
-    expect(eventTypes).toContain('node.ai.question_closed');
+    expect(eventTypes).toContain('agent.ai.attempt_aborted_by_owner');
+    expect(eventTypes).toContain('agent.ai.question_closed');
   });
 
   it('closes an open question when the service restarts and recovers the attempt', async () => {
@@ -1460,22 +1471,22 @@ describe('agent owner questions', () => {
           deferScheduling: true,
         })
       ).service;
-      const legacyWorkflow = singleNodeWorkflow('question-restart', 'medium', 30);
-      for (const node of legacyWorkflow.nodes) {
-        await first.createNode({
-          schema: 'node/v1',
-          id: node.id,
-          name: node.title,
+      const legacyWorkflow = singleAgentWorkflow('question-restart', 'medium', 30);
+      for (const agent of legacyWorkflow.agents) {
+        await first.createAgent({
+          schema: 'agent/v1',
+          id: agent.id,
+          name: agent.title,
           revision: 1,
-          pass_method: node.pass_method,
-          inputs: node.inputs,
-          ai: { ...node.ai, skills: [] },
+          pass_method: agent.pass_method,
+          inputs: agent.inputs,
+          ai: { ...agent.ai, skills: [] },
         });
       }
       await first.createWorkflow({
         ...legacyWorkflow,
         schema: 'workflow-definition/v2',
-        nodes: legacyWorkflow.nodes.map((node) => node.id),
+        agents: legacyWorkflow.agents.map((agent) => agent.id),
         coordinator: TEST_COORDINATOR,
       });
       const created = await first.createProject({
@@ -1485,16 +1496,16 @@ describe('agent owner questions', () => {
       const projectPath = (await first.listProjects()).find(
         (project) => project.id === created.project.id,
       )!.path;
-      const node = created.nodes.draft;
+      const agent = created.agents.draft;
       const now = new Date().toISOString();
       await writeFile(
-        path.join(projectPath, 'progress', 'nodes', 'draft', 'node.yaml'),
+        path.join(projectPath, 'progress', 'agents', 'draft', 'agent.yaml'),
         toYaml({
-          ...node,
+          ...agent,
           status: 'running',
           round: 1,
           phase: 'awaiting_answer',
-          revision: node.revision + 1,
+          revision: agent.revision + 1,
           ai: { attempt: 1, completed_round: 0, active_attempt_id: 'att_restart' },
           updated_at: now,
         }),
@@ -1507,7 +1518,7 @@ describe('agent owner questions', () => {
             {
               schema: 'agent-question/v1',
               id: 'q_restart',
-              node_id: 'draft',
+              agent_id: 'draft',
               round: 1,
               attempt_id: 'att_restart',
               attempt: 1,
@@ -1542,10 +1553,10 @@ describe('agent owner questions', () => {
       const recovered = second.getProjectSnapshot(created.project.id);
       expect(recovered.questions.draft?.[0]?.status).toBe('closed');
       expect(recovered.questions.draft?.[0]?.close_reason).toBe('service_restart');
-      expect(recovered.nodes.draft.status).toBe('failed');
-      expect(recovered.nodes.draft.failure_reason).toBe('agent_failed');
-      expect(recovered.nodes.draft.phase).toBeNull();
-      expect(recovered.nodes.draft.ai.active_attempt_id).toBeNull();
+      expect(recovered.agents.draft.status).toBe('failed');
+      expect(recovered.agents.draft.failure_reason).toBe('agent_failed');
+      expect(recovered.agents.draft.phase).toBeNull();
+      expect(recovered.agents.draft.ai.active_attempt_id).toBeNull();
       expect(recovered.inbox.items.some((item) => item.kind === 'agent_question')).toBe(false);
     } finally {
       await second?.shutdown().catch(() => undefined);
@@ -1556,14 +1567,14 @@ describe('agent owner questions', () => {
 });
 
 describe('manual retry and coordinator', () => {
-  it('retries from any node and reruns its downstream nodes', async () => {
+  it('retries from any agent and reruns its downstream agents', async () => {
     const { app, service } = await setup();
     const workflow = {
       schema: 'workflow-definition/v1',
       id: 'retry-demo',
       name: 'Retry Demo',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'intake',
           title: 'Intake',
@@ -1617,28 +1628,28 @@ describe('manual retry and coordinator', () => {
     });
     expect(res.statusCode).toBe(200);
     await createFile(app, projectId, 'artifacts/requirements.md', '# Requirements\nInitial scope.');
-    const intake = await getNode(app, projectId, 'intake');
+    const intake = await getAgent(app, projectId, 'intake');
     res = await action(app, projectId, 'intake', 'submit', intake.state.revision);
     expect(res.statusCode).toBe(200);
 
-    await waitFor(service, projectId, (s) => s.nodes.server?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.server?.status === 'passed');
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes.client?.status === 'running' &&
-        s.nodes.client?.phase === 'awaiting_review' &&
-        s.nodes.client?.round === 1,
+        s.agents.client?.status === 'running' &&
+        s.agents.client?.phase === 'awaiting_review' &&
+        s.agents.client?.round === 1,
     );
-    const client = await getNode(app, projectId, 'client');
+    const client = await getAgent(app, projectId, 'client');
     res = await action(app, projectId, 'client', 'approve', client.state.revision, {});
     expect(res.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.client?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.client?.status === 'passed');
 
-    // Retry the passed AI node itself. It and the downstream review node reset.
+    // Retry the passed AI agent itself. It and the downstream review agent reset.
     const serverDetailRes = await app.inject({
       method: 'GET',
-      url: `/api/projects/${projectId}/nodes/server`,
+      url: `/api/projects/${projectId}/agents/server`,
     });
     const serverDetail = serverDetailRes.json() as {
       state: { revision: number };
@@ -1652,19 +1663,19 @@ describe('manual retry and coordinator', () => {
     });
     expect(res.statusCode).toBe(200);
     const retried = service.getProjectSnapshot(projectId);
-    expect(retried.nodes.server.status).toBe('running');
-    expect(retried.nodes.server.round).toBe(2);
-    expect(retried.nodes.server.retry_note).toBe('Rerun with the corrected policy.');
-    expect(retried.nodes.client.status).toBe('not_run');
+    expect(retried.agents.server.status).toBe('running');
+    expect(retried.agents.server.round).toBe(2);
+    expect(retried.agents.server.retry_note).toBe('Rerun with the corrected policy.');
+    expect(retried.agents.client.status).toBe('not_run');
 
     await waitFor(
       service,
       projectId,
       (s) =>
-        s.nodes.server?.status === 'passed' &&
-        s.nodes.server?.round === 2 &&
-        s.nodes.client?.round === 2 &&
-        s.nodes.client?.phase === 'awaiting_review',
+        s.agents.server?.status === 'passed' &&
+        s.agents.server?.round === 2 &&
+        s.agents.client?.round === 2 &&
+        s.agents.client?.phase === 'awaiting_review',
     );
     const designContent = await app.inject({
       method: 'GET',
@@ -1672,7 +1683,7 @@ describe('manual retry and coordinator', () => {
     });
     expect(designContent.statusCode).toBe(200);
     expect(designContent.json().content).toContain('Rerun with the corrected policy.');
-    expect(service.getProjectSnapshot(projectId).nodes.intake.round).toBe(1);
+    expect(service.getProjectSnapshot(projectId).agents.intake.round).toBe(1);
   });
 
   it('lets the coordinator retry a failure and injects its reason into the target prompt', async () => {
@@ -1684,7 +1695,7 @@ describe('manual retry and coordinator', () => {
           fake: {
             coordinatorDecision: {
               action: 'retry',
-              target_node_id: 'draft',
+              target_agent_id: 'draft',
               reason: 'Create the missing brief and retry.',
             },
           },
@@ -1696,7 +1707,7 @@ describe('manual retry and coordinator', () => {
       id: 'coordinator-retry',
       name: 'Coordinator Retry',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -1711,7 +1722,7 @@ describe('manual retry and coordinator', () => {
       edges: [],
       coordinator: {
         agent: 'coord-slow',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 3 },
       },
@@ -1733,21 +1744,21 @@ describe('manual retry and coordinator', () => {
       payload: {},
     });
     expect(startRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'failed');
-    expect(service.getProjectSnapshot(projectId).nodes.draft.failure_reason).toBe('missing_inputs');
+    await waitFor(service, projectId, (s) => s.agents.draft?.status === 'failed');
+    expect(service.getProjectSnapshot(projectId).agents.draft.failure_reason).toBe('missing_inputs');
 
     // Supply the missing input while the delayed coordinator is still evaluating.
     await createFile(app, projectId, 'inputs/notes.md', '# Notes\nShip it.');
     const passed = await waitFor(
       service,
       projectId,
-      (s) => s.nodes.draft?.status === 'passed',
+      (s) => s.agents.draft?.status === 'passed',
       15000,
     );
-    expect(passed.nodes.draft.round).toBe(2);
-    expect(passed.nodes.draft.coordinator.last_decision?.action).toBe('retry');
-    expect(passed.nodes.draft.coordinator.last_decision?.target_node_id).toBe('draft');
-    expect(passed.nodes.draft.coordinator.last_decision?.reason).toContain('missing brief');
+    expect(passed.agents.draft.round).toBe(2);
+    expect(passed.agents.draft.coordinator.last_decision?.action).toBe('retry');
+    expect(passed.agents.draft.coordinator.last_decision?.target_agent_id).toBe('draft');
+    expect(passed.agents.draft.coordinator.last_decision?.reason).toContain('missing brief');
     const eventsRes = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/events?after=0&limit=500`,
@@ -1757,7 +1768,7 @@ describe('manual retry and coordinator', () => {
         (event) =>
           event.type === 'coordinator.decided' &&
           event.data?.action === 'retry' &&
-          event.data?.target_node_id === 'draft',
+          event.data?.target_agent_id === 'draft',
       ),
     ).toBe(true);
     const draftContent = await app.inject({
@@ -1767,7 +1778,7 @@ describe('manual retry and coordinator', () => {
     expect(draftContent.json().content).toContain('Create the missing brief and retry.');
   });
 
-  it('protects a human-rejected node from the coordinator but allows an owner retry', async () => {
+  it('protects a human-rejected agent from the coordinator but allows an owner retry', async () => {
     const { app, service } = await setup((config) => {
       config.agentProfiles['coord-review'] = {
         runtime: 'fake',
@@ -1775,7 +1786,7 @@ describe('manual retry and coordinator', () => {
           fake: {
             coordinatorDecision: {
               action: 'retry',
-              target_node_id: 'review',
+              target_agent_id: 'review',
               reason: 'Retry the rejected review.',
             },
           },
@@ -1787,7 +1798,7 @@ describe('manual retry and coordinator', () => {
       id: 'coordinator-lock',
       name: 'Coordinator Lock',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -1808,7 +1819,7 @@ describe('manual retry and coordinator', () => {
       edges: [{ from: 'draft', to: 'review' }],
       coordinator: {
         agent: 'coord-review',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 3 },
       },
@@ -1829,8 +1840,8 @@ describe('manual retry and coordinator', () => {
       headers: header(created.project.revision),
       payload: {},
     });
-    await waitFor(service, projectId, (s) => s.nodes.review?.phase === 'awaiting_review');
-    let review = await getNode(app, projectId, 'review');
+    await waitFor(service, projectId, (s) => s.agents.review?.phase === 'awaiting_review');
+    let review = await getAgent(app, projectId, 'review');
     let res = await action(app, projectId, 'review', 'reject', review.state.revision, {
       comment: 'Not acceptable.',
     });
@@ -1839,25 +1850,25 @@ describe('manual retry and coordinator', () => {
       service,
       projectId,
       (s) =>
-        s.nodes.review?.coordinator.calls === 1 &&
-        s.nodes.review?.coordinator.last_error?.code === 'target_blocked_by_human_decision',
+        s.agents.review?.coordinator.calls === 1 &&
+        s.agents.review?.coordinator.last_error?.code === 'target_blocked_by_human_decision',
     );
-    expect(locked.nodes.review.status).toBe('failed');
-    expect(locked.nodes.review.coordinator.last_decision ?? null).toBeNull();
+    expect(locked.agents.review.status).toBe('failed');
+    expect(locked.agents.review.coordinator.last_decision ?? null).toBeNull();
 
-    review = await getNode(app, projectId, 'review');
+    review = await getAgent(app, projectId, 'review');
     res = await action(app, projectId, 'review', 'retry', review.state.revision);
     expect(res.statusCode).toBe(200);
     const afterOwnerRetry = service.getProjectSnapshot(projectId);
-    expect(afterOwnerRetry.nodes.review.status).toBe('running');
-    expect(afterOwnerRetry.nodes.review.round).toBe(2);
-    expect(afterOwnerRetry.nodes.review.phase).toBe('awaiting_review');
-    expect(afterOwnerRetry.nodes.review.coordinator.calls).toBe(0);
+    expect(afterOwnerRetry.agents.review.status).toBe('running');
+    expect(afterOwnerRetry.agents.review.round).toBe(2);
+    expect(afterOwnerRetry.agents.review.phase).toBe('awaiting_review');
+    expect(afterOwnerRetry.agents.review.coordinator.calls).toBe(0);
   });
 });
 
 
-  it('enforces the coordinator call budget per node failure episode', async () => {
+  it('enforces the coordinator call budget per agent failure episode', async () => {
     const { app, service } = await setup((config) => {
       config.agentProfiles['coord-budget'] = {
         runtime: 'fake',
@@ -1865,7 +1876,7 @@ describe('manual retry and coordinator', () => {
           fake: {
             coordinatorDecision: {
               action: 'retry',
-              target_node_id: 'draft',
+              target_agent_id: 'draft',
               reason: 'Retry once and then stop.',
             },
           },
@@ -1877,7 +1888,7 @@ describe('manual retry and coordinator', () => {
       id: 'coordinator-budget',
       name: 'Coordinator Budget',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -1892,7 +1903,7 @@ describe('manual retry and coordinator', () => {
       edges: [],
       coordinator: {
         agent: 'coord-budget',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 1 },
       },
@@ -1917,33 +1928,33 @@ describe('manual retry and coordinator', () => {
       service,
       projectId,
       (s) =>
-        s.nodes.draft?.status === 'failed' &&
-        s.nodes.draft.round === 2 &&
-        s.nodes.draft.coordinator.calls === 1 &&
-        s.nodes.draft.coordinator.active_attempt_id === null &&
-        s.nodes.draft.coordinator.last_decision?.action === 'retry',
+        s.agents.draft?.status === 'failed' &&
+        s.agents.draft.round === 2 &&
+        s.agents.draft.coordinator.calls === 1 &&
+        s.agents.draft.coordinator.active_attempt_id === null &&
+        s.agents.draft.coordinator.last_decision?.action === 'retry',
     );
-    expect(exhausted.nodes.draft.coordinator.calls).toBe(1);
+    expect(exhausted.agents.draft.coordinator.calls).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 200));
     const stable = service.getProjectSnapshot(projectId);
-    expect(stable.nodes.draft.coordinator.calls).toBe(1);
-    expect(stable.nodes.draft.round).toBe(2);
+    expect(stable.agents.draft.coordinator.calls).toBe(1);
+    expect(stable.agents.draft.round).toBe(2);
     const eventsRes = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/events?after=0&limit=500`,
     });
     const coordinatorStarts = (
-      eventsRes.json().events as Array<{ type: string; nodeId?: string }>
-    ).filter((event) => event.type === 'coordinator.started' && event.nodeId === 'draft');
+      eventsRes.json().events as Array<{ type: string; agentId?: string }>
+    ).filter((event) => event.type === 'coordinator.started' && event.agentId === 'draft');
     expect(coordinatorStarts).toHaveLength(1);
 
     // An owner retry after fixing the input is an explicit override and resumes the flow.
     await createFile(app, projectId, 'inputs/notes.md', '# Notes');
-    const failed = await getNode(app, projectId, 'draft');
+    const failed = await getAgent(app, projectId, 'draft');
     const retry = await action(app, projectId, 'draft', 'retry', failed.state.revision);
     expect(retry.statusCode).toBe(200);
-    const passed = await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
-    expect(passed.nodes.draft.round).toBe(3);
+    const passed = await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
+    expect(passed.agents.draft.round).toBe(3);
   });
 
   it('accepts coordinator decisions through the attempt tool bridge', async () => {
@@ -1958,7 +1969,7 @@ describe('manual retry and coordinator', () => {
       id: 'coordinator-bridge',
       name: 'Coordinator Bridge',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -1973,7 +1984,7 @@ describe('manual retry and coordinator', () => {
       edges: [],
       coordinator: {
         agent: 'coord-bridge',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 3 },
       },
@@ -1997,9 +2008,9 @@ describe('manual retry and coordinator', () => {
     const started = await waitFor(
       service,
       projectId,
-      (s) => Boolean(s.nodes.draft?.coordinator.active_attempt_id),
+      (s) => Boolean(s.agents.draft?.coordinator.active_attempt_id),
     );
-    const attemptId = started.nodes.draft.coordinator.active_attempt_id!;
+    const attemptId = started.agents.draft.coordinator.active_attempt_id!;
     const record = service.getAttemptRegistry().get(attemptId);
     expect(record?.role).toBe('coordinator');
     expect(record?.token).toBeTruthy();
@@ -2015,16 +2026,16 @@ describe('manual retry and coordinator', () => {
         tool: 'coordinatorDecide',
         args: {
           action: 'retry',
-          target_node_id: 'draft',
+          target_agent_id: 'draft',
           reason: 'Retry through the bridge.',
         },
       },
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().ok).toBe(true);
-    const passed = await waitFor(service, projectId, (s) => s.nodes.draft?.status === 'passed');
-    expect(passed.nodes.draft.coordinator.last_decision?.action).toBe('retry');
-    expect(passed.nodes.draft.coordinator.last_decision?.reason).toContain('bridge');
+    const passed = await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
+    expect(passed.agents.draft.coordinator.last_decision?.action).toBe('retry');
+    expect(passed.agents.draft.coordinator.last_decision?.reason).toContain('bridge');
     const content = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=artifacts/draft.md`,
@@ -2032,7 +2043,7 @@ describe('manual retry and coordinator', () => {
     expect(content.json().content).toContain('Retry through the bridge.');
   });
 
-  it('enforces the optional coordinator token budget per node failure episode', async () => {
+  it('enforces the optional coordinator token budget per agent failure episode', async () => {
     const { app, service } = await setup((config) => {
       config.agentProfiles['coord-token'] = {
         runtime: 'fake',
@@ -2041,7 +2052,7 @@ describe('manual retry and coordinator', () => {
             usage: { inputTokens: 60, outputTokens: 40, totalTokens: 100 },
             coordinatorDecision: {
               action: 'retry',
-              target_node_id: 'draft',
+              target_agent_id: 'draft',
               reason: 'Retry once within the token budget.',
             },
           },
@@ -2053,7 +2064,7 @@ describe('manual retry and coordinator', () => {
       id: 'coordinator-token-budget',
       name: 'Coordinator Token Budget',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -2068,7 +2079,7 @@ describe('manual retry and coordinator', () => {
       edges: [],
       coordinator: {
         agent: 'coord-token',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 3, max_tokens: 100 },
       },
@@ -2096,33 +2107,33 @@ describe('manual retry and coordinator', () => {
       service,
       projectId,
       (s) =>
-        s.nodes.draft?.status === 'failed' &&
-        s.nodes.draft.round === 2 &&
-        s.nodes.draft.coordinator.calls === 1 &&
-        s.nodes.draft.coordinator.tokens === 100 &&
-        s.nodes.draft.coordinator.last_decision?.action === 'retry',
+        s.agents.draft?.status === 'failed' &&
+        s.agents.draft.round === 2 &&
+        s.agents.draft.coordinator.calls === 1 &&
+        s.agents.draft.coordinator.tokens === 100 &&
+        s.agents.draft.coordinator.last_decision?.action === 'retry',
     );
-    expect(exhausted.nodes.draft.coordinator.calls).toBe(1);
-    expect(exhausted.nodes.draft.coordinator.tokens).toBe(100);
+    expect(exhausted.agents.draft.coordinator.calls).toBe(1);
+    expect(exhausted.agents.draft.coordinator.tokens).toBe(100);
     await new Promise((resolve) => setTimeout(resolve, 200));
     const eventsRes = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/events?after=0&limit=500`,
     });
     const coordinatorStarts = (
-      eventsRes.json().events as Array<{ type: string; nodeId?: string }>
-    ).filter((event) => event.type === 'coordinator.started' && event.nodeId === 'draft');
+      eventsRes.json().events as Array<{ type: string; agentId?: string }>
+    ).filter((event) => event.type === 'coordinator.started' && event.agentId === 'draft');
     expect(coordinatorStarts).toHaveLength(1);
   });
-describe('direct node agent configuration', () => {
-  it('runs a node with a direct agent runtime and model without a profile', async () => {
+describe('direct agent agent configuration', () => {
+  it('runs an agent with a direct agent runtime and model without a profile', async () => {
     const { app, service } = await setup();
     const workflow = {
       schema: 'workflow-definition/v1',
       id: 'direct-agent-smoke',
       name: 'Direct Agent Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -2154,7 +2165,7 @@ describe('direct node agent configuration', () => {
       payload: {},
     });
     expect(startRes.statusCode).toBe(200);
-    await waitFor(service, created.project.id, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, created.project.id, (s) => s.agents.draft?.status === 'passed');
     const projectPath = await getProjectPath(service, created.project.id);
     const attempts = await readdir(path.join(projectPath, 'progress', 'runtime', 'attempts'));
     expect(attempts).toHaveLength(1);
@@ -2321,10 +2332,8 @@ describe('environment settings, script workers, and prompt interpolation', () =>
 
     const put = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
         env: {
           PUBLIC_URL: 'https://example.com',
           API_TOKEN: 'env-secret-1',
@@ -2332,60 +2341,56 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       },
     });
     expect(put.statusCode).toBe(200);
-    const saved = put.json() as AgentSettings;
+    const saved = put.json() as ContextView;
     expect(saved.env.PUBLIC_URL).toBe('https://example.com');
     expect(saved.env.API_TOKEN).toBe(ENV_SECRET_MASK);
-    expect(service.getConfig().env.API_TOKEN).toBe('env-secret-1');
+    expect(service.getConfig().context.env.API_TOKEN).toBe('env-secret-1');
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
       'env-secret-1',
     );
 
-    const getRes = await app.inject({ method: 'GET', url: '/api/agent-settings' });
-    const fetched = getRes.json() as AgentSettings;
+    const getRes = await app.inject({ method: 'GET', url: '/api/context' });
+    const fetched = getRes.json() as ContextView;
     expect(fetched.env.PUBLIC_URL).toBe('https://example.com');
     expect(fetched.env.API_TOKEN).toBe(ENV_SECRET_MASK);
 
     // Echoing the mask keeps the stored secret; changing another value still saves.
     const keep = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
         env: { PUBLIC_URL: 'https://changed.example', API_TOKEN: ENV_SECRET_MASK },
       },
     });
     expect(keep.statusCode).toBe(200);
-    expect(service.getConfig().env.API_TOKEN).toBe('env-secret-1');
-    expect(service.getConfig().env.PUBLIC_URL).toBe('https://changed.example');
+    expect(service.getConfig().context.env.API_TOKEN).toBe('env-secret-1');
+    expect(service.getConfig().context.env.PUBLIC_URL).toBe('https://changed.example');
 
     // Omitting a line deletes the variable.
     const remove = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
         env: { PUBLIC_URL: 'https://changed.example' },
       },
     });
     expect(remove.statusCode).toBe(200);
-    expect(service.getConfig().env.API_TOKEN).toBeUndefined();
+    expect(service.getConfig().context.env.API_TOKEN).toBeUndefined();
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).not.toContain(
       'env-secret-1',
     );
 
     const badName = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
-      payload: { runtimes: [], profiles: [], env: { 'BAD-NAME': 'x' } },
+      url: '/api/context',
+      payload: { env: { 'BAD-NAME': 'x' } },
     });
     expect(badName.statusCode).toBe(400);
 
     const unknownMask = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
-      payload: { runtimes: [], profiles: [], env: { NEW_API_TOKEN: ENV_SECRET_MASK } },
+      url: '/api/context',
+      payload: { env: { NEW_API_TOKEN: ENV_SECRET_MASK } },
     });
     expect(unknownMask.statusCode).toBe(400);
   });
@@ -2394,10 +2399,8 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     const { app, service } = await setup();
     const envRes = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
         env: { SCRIPT_TOKEN: 'script-secret', SCRIPT_LABEL: 'Script Label' },
       },
     });
@@ -2417,7 +2420,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'script-worker-smoke',
       name: 'Script Worker Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'stage',
           title: 'Script Stage',
@@ -2450,7 +2453,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       payload: {},
     });
     expect(startRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.stage?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.stage?.status === 'passed');
 
     const content = await app.inject({
       method: 'GET',
@@ -2461,7 +2464,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
 
     const detail = await app.inject({
       method: 'GET',
-      url: `/api/projects/${projectId}/nodes/stage`,
+      url: `/api/projects/${projectId}/agents/stage`,
     });
     expect(detail.statusCode).toBe(200);
     expect(detail.json().ai.workerKind).toBe('script');
@@ -2474,7 +2477,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'script-directory-input-smoke',
       name: 'Script Directory Input Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'stage',
           title: 'Script Stage',
@@ -2512,7 +2515,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       payload: {},
     });
     expect(startRes.statusCode).toBe(200);
-    await waitFor(service, projectId, (s) => s.nodes.stage?.status === 'passed');
+    await waitFor(service, projectId, (s) => s.agents.stage?.status === 'passed');
 
     const content = await app.inject({
       method: 'GET',
@@ -2526,10 +2529,8 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     const { app, service } = await setup();
     const envRes = await app.inject({
       method: 'PUT',
-      url: '/api/agent-settings',
+      url: '/api/context',
       payload: {
-        runtimes: [],
-        profiles: [],
         env: { PROMPT_TOKEN: 'prompt-secret', PROMPT_LABEL: 'Prompt Label' },
       },
     });
@@ -2540,7 +2541,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       id: 'prompt-env-smoke',
       name: 'Prompt Env Smoke',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Prompt Draft',
@@ -2572,7 +2573,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       payload: {},
     });
     expect(startRes.statusCode).toBe(200);
-    await waitFor(service, snapshot.project.id, (s) => s.nodes.draft?.status === 'passed');
+    await waitFor(service, snapshot.project.id, (s) => s.agents.draft?.status === 'passed');
 
     const content = await app.inject({
       method: 'GET',
@@ -2746,7 +2747,7 @@ describe('agent adapter catalog and defaults', () => {
 });
 
 describe('skills and shared references', () => {
-  it('shares node/workflow references, snapshots skills per project, and protects referenced objects', async () => {
+  it('shares agent/workflow references, snapshots skills per project, and protects referenced objects', async () => {
     const { app, appDataDir } = await setup();
     const createdSkill = await app.inject({
       method: 'POST',
@@ -2765,12 +2766,12 @@ describe('skills and shared references', () => {
     const skill = createdSkill.json() as { id: string; revision: number };
     expect(skill.id).toBe('concise-style');
 
-    const createdNode = await app.inject({
+    const createdAgent = await app.inject({
       method: 'POST',
-      url: '/api/nodes',
+      url: '/api/agents',
       payload: {
-        node: {
-          schema: 'node/v1',
+        agent: {
+          schema: 'agent/v1',
           id: 'shared-draft',
           name: 'Shared Draft',
           revision: 1,
@@ -2784,7 +2785,7 @@ describe('skills and shared references', () => {
         },
       },
     });
-    expect(createdNode.statusCode).toBe(200);
+    expect(createdAgent.statusCode).toBe(200);
 
     const createdWorkflow = await app.inject({
       method: 'POST',
@@ -2795,7 +2796,7 @@ describe('skills and shared references', () => {
           id: 'shared-workflow',
           name: 'Shared Workflow',
           revision: 1,
-          nodes: ['shared-draft'],
+          agents: ['shared-draft'],
           edges: [],
           coordinator: TEST_COORDINATOR,
         },
@@ -2805,8 +2806,8 @@ describe('skills and shared references', () => {
     const workflowDetail = (
       await app.inject({ method: 'GET', url: '/api/workflows/shared-workflow' })
     ).json();
-    expect(workflowDetail.workflow.nodes).toEqual(['shared-draft']);
-    expect(workflowDetail.nodes[0].ai.skills).toEqual([skill.id]);
+    expect(workflowDetail.workflow.agents).toEqual(['shared-draft']);
+    expect(workflowDetail.agents[0].ai.skills).toEqual([skill.id]);
 
     const createdBlueprint = await app.inject({
       method: 'POST',
@@ -2829,7 +2830,7 @@ describe('skills and shared references', () => {
       await app.inject({ method: 'GET', url: '/api/blueprints/shared-blueprint' })
     ).json();
     expect(blueprintDetail.segments[0].workflow.id).toBe('shared-workflow');
-    expect(blueprintDetail.segments[0].nodes[0].ai.skills).toEqual([skill.id]);
+    expect(blueprintDetail.segments[0].agents[0].ai.skills).toEqual([skill.id]);
 
     const projectRes = await app.inject({
       method: 'POST',
@@ -2838,7 +2839,7 @@ describe('skills and shared references', () => {
     });
     expect(projectRes.statusCode).toBe(200);
     const project = projectRes.json() as ProjectSnapshot;
-    expect(project.workflow.nodes[0].ai?.skills).toEqual([skill.id]);
+    expect(project.workflow.agents[0].ai?.skills).toEqual([skill.id]);
     const projectDir = path.join(appDataDir, 'projects', project.project.id);
     const skillSnapshotPath = path.join(projectDir, 'progress', 'skills', `${skill.id}.yaml`);
     const firstSnapshot = await readFile(skillSnapshotPath, 'utf8');
@@ -2867,7 +2868,7 @@ describe('skills and shared references', () => {
     const updatedWorkflowDetail = (
       await app.inject({ method: 'GET', url: '/api/workflows/shared-workflow' })
     ).json();
-    expect(updatedWorkflowDetail.nodes[0].ai.skills).toEqual([skill.id]);
+    expect(updatedWorkflowDetail.agents[0].ai.skills).toEqual([skill.id]);
     expect(await readFile(skillSnapshotPath, 'utf8')).toBe(firstSnapshot);
 
     const secondProjectRes = await app.inject({
@@ -2898,13 +2899,13 @@ describe('skills and shared references', () => {
       payload: {},
     });
     expect(skillDelete.statusCode).toBe(422);
-    const nodeDelete = await app.inject({
+    const agentDelete = await app.inject({
       method: 'DELETE',
-      url: '/api/nodes/shared-draft',
+      url: '/api/agents/shared-draft',
       headers: header(1),
       payload: {},
     });
-    expect(nodeDelete.statusCode).toBe(422);
+    expect(agentDelete.statusCode).toBe(422);
     const workflowDelete = await app.inject({
       method: 'DELETE',
       url: '/api/workflows/shared-workflow',
@@ -2927,13 +2928,13 @@ describe('skills and shared references', () => {
       payload: {},
     });
     expect(deleteWorkflow.statusCode).toBe(200);
-    const deleteNode = await app.inject({
+    const deleteAgent = await app.inject({
       method: 'DELETE',
-      url: '/api/nodes/shared-draft',
+      url: '/api/agents/shared-draft',
       headers: header(1),
       payload: {},
     });
-    expect(deleteNode.statusCode).toBe(200);
+    expect(deleteAgent.statusCode).toBe(200);
     const deleteSkill = await app.inject({
       method: 'DELETE',
       url: `/api/skills/${skill.id}`,
@@ -2947,7 +2948,7 @@ describe('skills and shared references', () => {
 describe('project blueprints', () => {
   function workflow(
     id: string,
-    node: { id: string; title: string },
+    agent: { id: string; title: string },
     fresh = false,
   ) {
     return {
@@ -2955,10 +2956,10 @@ describe('project blueprints', () => {
       id,
       name: id,
       revision: 1,
-      nodes: [
+      agents: [
         {
-          id: node.id,
-          title: node.title,
+          id: agent.id,
+          title: agent.title,
           pass_method: id === 'blueprint-a' ? ('ai_ready' as const) : ('owner_submit' as const),
           inputs: [],
           ...(id === 'blueprint-a'
@@ -3019,7 +3020,7 @@ describe('project blueprints', () => {
             { key: 'a', workflow_id: 'blueprint-a' },
             { key: 'b', workflow_id: 'blueprint-b' },
           ],
-          handoffs: [{ from: { segment: 'a', node: 'draft' }, to: { segment: 'b', node: 'finish' } }],
+          handoffs: [{ from: { segment: 'a', agent: 'draft' }, to: { segment: 'b', agent: 'finish' } }],
         },
       },
     });
@@ -3044,7 +3045,7 @@ describe('project blueprints', () => {
       'blueprint-a',
       'blueprint-b',
     ]);
-    expect(project.workflow.nodes.map((node) => node.id)).toEqual([
+    expect(project.workflow.agents.map((agent) => agent.id)).toEqual([
       'seg-1-draft',
       'seg-2-finish',
     ]);
@@ -3085,8 +3086,8 @@ describe('project blueprints', () => {
       { id: 'draft-renamed', title: 'Draft' },
       true,
     );
-    await ensureTestNode(app, {
-      ...revisionThree.nodes[0],
+    await ensureTestAgent(app, {
+      ...revisionThree.agents[0],
       title: 'Draft Renamed',
     });
     const changed = await app.inject({
@@ -3097,7 +3098,7 @@ describe('project blueprints', () => {
         ...currentA,
         revision: 2,
         schema: 'workflow-definition/v2',
-        nodes: ['draft-renamed'],
+        agents: ['draft-renamed'],
         description: 'Changed source workflow',
       },
     });
@@ -3128,7 +3129,7 @@ describe('execution workers', () => {
           id: 'remote-worker-test',
           name: 'Remote Worker Test',
           revision: 1,
-          nodes: [
+          agents: [
             {
               id: 'draft',
               title: 'Draft',
@@ -3160,11 +3161,11 @@ describe('execution workers', () => {
       payload: {},
     });
     expect(start.statusCode).toBe(200);
-    await waitFor(service, projectId, (state) => state.nodes.draft?.phase === 'waiting_for_worker');
+    await waitFor(service, projectId, (state) => state.agents.draft?.phase === 'waiting_for_worker');
     await new Promise((resolve) => setTimeout(resolve, 1200));
     const stillWaiting = service.getProjectSnapshot(projectId);
-    expect(stillWaiting.nodes.draft?.phase).toBe('waiting_for_worker');
-    expect(stillWaiting.nodes.draft?.status).toBe('running');
+    expect(stillWaiting.agents.draft?.phase).toBe('waiting_for_worker');
+    expect(stillWaiting.agents.draft?.status).toBe('running');
 
     const register = await app.inject({
       method: 'POST',
@@ -3211,7 +3212,7 @@ describe('execution workers', () => {
       attemptId: string;
       token: string;
       worker: string;
-      request: { nodeId: string; profile: { runtimeId: string } };
+      request: { agentId: string; profile: { runtimeId: string } };
     } | null = null;
     for (let i = 0; i < 20 && !job; i += 1) {
       const poll = await app.inject({
@@ -3223,7 +3224,7 @@ describe('execution workers', () => {
     }
     expect(job).toBeTruthy();
     expect(job!.worker).toBe('worker-a');
-    expect(job!.request.nodeId).toBe('draft');
+    expect(job!.request.agentId).toBe('draft');
     expect(job!.request.profile.runtimeId).toBe('fake');
     const waiting = await app.inject({
       method: 'GET',
@@ -3244,7 +3245,7 @@ describe('execution workers', () => {
       },
     });
     expect(complete.statusCode).toBe(200);
-    await waitFor(service, projectId, (state) => state.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (state) => state.agents.draft?.status === 'passed');
     const workerList = await app.inject({ method: 'GET', url: '/api/workers' });
     expect(workerList.json().workers).toEqual(
       expect.arrayContaining([
@@ -3277,7 +3278,7 @@ describe('execution workers', () => {
           id: 'shared-worker-name-test',
           name: 'Shared Worker Name Test',
           revision: 1,
-          nodes: [
+          agents: [
             {
               id: 'draft',
               title: 'Draft',
@@ -3313,7 +3314,7 @@ describe('execution workers', () => {
       attemptId: string;
       token: string;
       worker: string;
-      request: { nodeId: string };
+      request: { agentId: string };
     } | null = null;
     for (let index = 0; index < 20 && !job; index += 1) {
       const poll = await app.inject({
@@ -3352,7 +3353,7 @@ describe('execution workers', () => {
       },
     });
     expect(complete.statusCode).toBe(200);
-    await waitFor(service, projectId, (state) => state.nodes.draft?.status === 'passed');
+    await waitFor(service, projectId, (state) => state.agents.draft?.status === 'passed');
 
     const workerList = await app.inject({ method: 'GET', url: '/api/workers' });
     const androidWorkers = (
@@ -3416,14 +3417,14 @@ describe('execution workers', () => {
     expect(after.json().presets).toEqual([]);
   });
 
-  it('cancels a node that is waiting for an absent worker without creating an attempt', async () => {
+  it('cancels an agent that is waiting for an absent worker without creating an attempt', async () => {
     const { app, service } = await setup();
     const workflowRes = await createWorkflowFromLegacy(app, {
           schema: 'workflow-definition/v1',
           id: 'worker-cancel-test',
           name: 'Worker Cancel Test',
           revision: 1,
-          nodes: [
+          agents: [
             {
               id: 'draft',
               title: 'Draft',
@@ -3456,23 +3457,23 @@ describe('execution workers', () => {
     const waiting = await waitFor(
       service,
       projectId,
-      (state) => state.nodes.draft?.phase === 'waiting_for_worker',
+      (state) => state.agents.draft?.phase === 'waiting_for_worker',
     );
     const detail = await app.inject({
       method: 'GET',
-      url: `/api/projects/${projectId}/nodes/draft`,
+      url: `/api/projects/${projectId}/agents/draft`,
     });
     expect(detail.json().availableActions).toContain('cancel-waiting');
     const cancelled = await app.inject({
       method: 'POST',
-      url: `/api/projects/${projectId}/nodes/draft/cancel-waiting`,
-      headers: header(waiting.nodes.draft!.revision),
+      url: `/api/projects/${projectId}/agents/draft/cancel-waiting`,
+      headers: header(waiting.agents.draft!.revision),
       payload: {},
     });
     expect(cancelled.statusCode).toBe(200);
-    expect(cancelled.json().nodes.draft.status).toBe('failed');
-    expect(cancelled.json().nodes.draft.failure_reason).toBe('dispatch_cancelled');
-    expect(cancelled.json().nodes.draft.ai.attempt).toBe(0);
+    expect(cancelled.json().agents.draft.status).toBe('failed');
+    expect(cancelled.json().agents.draft.failure_reason).toBe('dispatch_cancelled');
+    expect(cancelled.json().agents.draft.ai.attempt).toBe(0);
   });
 
 });
@@ -3544,8 +3545,8 @@ describe('application data location', () => {
   });
 });
 
-describe('push and pull transfer nodes', () => {
-  it('copies directories through local push and pull nodes', async () => {
+describe('push and pull transfer agents', () => {
+  it('copies directories through local push and pull agents', async () => {
     const { app, service } = await setup();
     const workflowRes = await createWorkflowFromLegacy(app, {
       schema: 'workflow-definition/v1',
@@ -3553,7 +3554,7 @@ describe('push and pull transfer nodes', () => {
       name: 'Local Transfer Test',
       revision: 1,
       worker: 'local',
-      nodes: [
+      agents: [
         {
           id: 'publish',
           title: 'Publish',
@@ -3601,7 +3602,7 @@ describe('push and pull transfer nodes', () => {
       service,
       projectId,
       (state) =>
-        state.nodes.publish?.status === 'passed' && state.nodes.fetch?.status === 'passed',
+        state.agents.publish?.status === 'passed' && state.agents.fetch?.status === 'passed',
     );
     const shared = await app.inject({
       method: 'GET',
@@ -3637,7 +3638,7 @@ describe('push and pull transfer nodes', () => {
       id: 'remote-push-test',
       name: 'Remote Push Test',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'publish',
           title: 'Publish',
@@ -3719,7 +3720,7 @@ describe('push and pull transfer nodes', () => {
       },
     });
     expect(complete.statusCode).toBe(200);
-    await waitFor(service, projectId, (state) => state.nodes.publish?.status === 'passed');
+    await waitFor(service, projectId, (state) => state.agents.publish?.status === 'passed');
     const report = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/files/content?path=shared/report.md`,
@@ -3748,7 +3749,7 @@ describe('push and pull transfer nodes', () => {
       id: 'remote-pull-test',
       name: 'Remote Pull Test',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'fetch',
           title: 'Fetch',
@@ -3835,14 +3836,14 @@ describe('push and pull transfer nodes', () => {
       },
     });
     expect(complete.statusCode).toBe(200);
-    await waitFor(service, projectId, (state) => state.nodes.fetch?.status === 'passed');
+    await waitFor(service, projectId, (state) => state.agents.fetch?.status === 'passed');
   });
 });
 
 describe('workflow-level loops', () => {
   it('runs every iteration, stops immediately, and resumes on owner retry', async () => {
     const { app, service, appDataDir } = await setup();
-    await ensureTestNode(app, {
+    await ensureTestAgent(app, {
       id: 'loop-step',
       title: 'Loop Step',
       pass_method: 'owner_submit',
@@ -3854,7 +3855,7 @@ describe('workflow-level loops', () => {
         workflow: {
           schema: 'workflow-definition/v2',
           name: 'Loop Workflow',
-          nodes: ['loop-step'],
+          agents: ['loop-step'],
           edges: [],
           loop: { count: 2 },
           coordinator: TEST_COORDINATOR,
@@ -3884,19 +3885,19 @@ describe('workflow-level loops', () => {
     expect(started.statusCode).toBe(200);
     const startedSnapshot = started.json() as ProjectSnapshot;
     expect(startedSnapshot.loops[0]).toMatchObject({ iteration: 1, status: 'running' });
-    expect(startedSnapshot.nodes['loop-step']).toMatchObject({
+    expect(startedSnapshot.agents['loop-step']).toMatchObject({
       status: 'running',
       phase: 'human_work',
       round: 1,
     });
 
-    const firstNode = await getNode(app, projectId, 'loop-step');
+    const firstAgent = await getAgent(app, projectId, 'loop-step');
     const firstSubmit = await action(
       app,
       projectId,
       'loop-step',
       'submit',
-      firstNode.state.revision,
+      firstAgent.state.revision,
     );
     expect(firstSubmit.statusCode).toBe(200);
     const secondIteration = firstSubmit.json() as ProjectSnapshot;
@@ -3905,7 +3906,7 @@ describe('workflow-level loops', () => {
       status: 'running',
       failure_reason: null,
     });
-    expect(secondIteration.nodes['loop-step']).toMatchObject({
+    expect(secondIteration.agents['loop-step']).toMatchObject({
       status: 'running',
       phase: 'human_work',
       round: 2,
@@ -3924,19 +3925,19 @@ describe('workflow-level loops', () => {
       status: 'failed',
       failure_reason: 'loop_stopped',
     });
-    expect(stopped.nodes['loop-step']).toMatchObject({
+    expect(stopped.agents['loop-step']).toMatchObject({
       status: 'failed',
       failure_reason: 'loop_stopped',
     });
     expect(stopped.status).toBe('failed');
 
-    const stoppedNode = await getNode(app, projectId, 'loop-step');
+    const stoppedAgent = await getAgent(app, projectId, 'loop-step');
     const retryRes = await action(
       app,
       projectId,
       'loop-step',
       'retry',
-      stoppedNode.state.revision,
+      stoppedAgent.state.revision,
     );
     expect(retryRes.statusCode).toBe(200);
     const resumed = retryRes.json() as ProjectSnapshot;
@@ -3945,25 +3946,25 @@ describe('workflow-level loops', () => {
       status: 'running',
       failure_reason: null,
     });
-    expect(resumed.nodes['loop-step']).toMatchObject({
+    expect(resumed.agents['loop-step']).toMatchObject({
       status: 'running',
       phase: 'human_work',
       round: 3,
     });
 
-    const finalNode = await getNode(app, projectId, 'loop-step');
+    const finalAgent = await getAgent(app, projectId, 'loop-step');
     const finalSubmit = await action(
       app,
       projectId,
       'loop-step',
       'submit',
-      finalNode.state.revision,
+      finalAgent.state.revision,
     );
     expect(finalSubmit.statusCode).toBe(200);
     const finished = finalSubmit.json() as ProjectSnapshot;
     expect(finished.loops[0]).toMatchObject({ iteration: 2, status: 'passed' });
     expect(finished.status).toBe('passed');
-    expect(finished.nodes['loop-step']!.status).toBe('passed');
+    expect(finished.agents['loop-step']!.status).toBe('passed');
 
     const eventsRes = await app.inject({
       method: 'GET',
@@ -3992,7 +3993,7 @@ describe('workflow-level loops', () => {
           fake: {
             coordinatorDecision: {
               action: 'retry',
-              target_node_id: 'draft',
+              target_agent_id: 'draft',
               reason: 'Retry the missing input failure.',
             },
           },
@@ -4004,7 +4005,7 @@ describe('workflow-level loops', () => {
       id: 'loop-budget',
       name: 'Loop Budget',
       revision: 1,
-      nodes: [
+      agents: [
         {
           id: 'draft',
           title: 'Draft',
@@ -4020,7 +4021,7 @@ describe('workflow-level loops', () => {
       loop: { count: 2, budget: { max_calls: 1 } },
       coordinator: {
         agent: 'loop-budget-coordinator',
-        prompt: 'Diagnose failures and decide whether to retry one node.',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
         timeout_seconds: 30,
         budget: { max_calls: 3 },
       },
@@ -4050,26 +4051,26 @@ describe('workflow-level loops', () => {
       service,
       projectId,
       (state) =>
-        state.nodes.draft?.status === 'failed' &&
-        state.nodes.draft.round === 2 &&
-        state.nodes.draft.coordinator.calls === 1 &&
-        state.nodes.draft.coordinator.active_attempt_id === null &&
+        state.agents.draft?.status === 'failed' &&
+        state.agents.draft.round === 2 &&
+        state.agents.draft.coordinator.calls === 1 &&
+        state.agents.draft.coordinator.active_attempt_id === null &&
         state.loops[0]?.coordinator_calls === 1,
     );
-    expect(exhausted.nodes.draft.coordinator.last_decision?.action).toBe('retry');
+    expect(exhausted.agents.draft.coordinator.last_decision?.action).toBe('retry');
     await new Promise((resolve) => setTimeout(resolve, 200));
     const stable = service.getProjectSnapshot(projectId);
-    expect(stable.nodes.draft.coordinator.calls).toBe(1);
+    expect(stable.agents.draft.coordinator.calls).toBe(1);
     expect(stable.loops[0]?.coordinator_calls).toBe(1);
     const eventsRes = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/events?after=0&limit=500`,
     });
     const coordinatorStarts = (
-      eventsRes.json().events as Array<{ type: string; nodeId?: string }>
+      eventsRes.json().events as Array<{ type: string; agentId?: string }>
     ).filter(
       (event) =>
-        event.type === 'coordinator.started' && event.nodeId === 'draft',
+        event.type === 'coordinator.started' && event.agentId === 'draft',
     );
     expect(coordinatorStarts).toHaveLength(1);
   });

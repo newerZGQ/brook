@@ -5,20 +5,20 @@ import type {
   AskUserLevel,
   Comment,
   CoordinatorDecisionRecord,
-  WorkflowNode,
-  NodeState,
+  WorkflowAgent,
+  AgentState,
 } from '@brook/contracts';
 import { askUserLevelLimit } from '@brook/contracts';
 import {
   AppError,
   automatedWorker,
-  coordinatorForNode,
+  coordinatorForAgent,
   coordinatorMaxCalls,
   coordinatorTokenLimit,
   FsWorkspaceProbe,
   hasAutomatedWorker,
   isHumanLocked,
-  segmentOfNode,
+  segmentOfAgent,
   type ProjectSnapshot,
 } from '@brook/core';
 
@@ -47,11 +47,11 @@ export interface AttemptSummary {
   modelRoute?: Record<string, unknown>;
 }
 
-export interface NodeDetail {
+export interface AgentDetail {
   projectId: string;
-  nodeId: string;
-  definition: WorkflowNode;
-  state: NodeState;
+  agentId: string;
+  definition: WorkflowAgent;
+  state: AgentState;
   inputs: IoAvailability[];
   comments: Comment[];
   questions: AgentQuestion[];
@@ -81,7 +81,7 @@ export interface NodeDetail {
     active: boolean;
     locked: boolean;
     lastDecision: CoordinatorDecisionRecord | null;
-    lastError: NodeState['coordinator']['last_error'];
+    lastError: AgentState['coordinator']['last_error'];
   } | null;
   retryNote: string | null;
 }
@@ -121,35 +121,35 @@ function ioStatus(
 }
 
 function availableActions(
-  def: WorkflowNode,
-  node: NodeState,
+  def: WorkflowAgent,
+  agent: AgentState,
   probe: FsWorkspaceProbe,
   coordinatorCanRun: boolean,
 ): string[] {
   const actions: string[] = [];
-  if (node.status === 'passed' || node.status === 'failed') {
+  if (agent.status === 'passed' || agent.status === 'failed') {
     actions.push('retry');
   }
-  if (node.status === 'failed' && coordinatorCanRun) {
+  if (agent.status === 'failed' && coordinatorCanRun) {
     actions.push('trigger-coordinator');
   }
-  if (node.status === 'running' && node.phase === 'awaiting_answer') {
+  if (agent.status === 'running' && agent.phase === 'awaiting_answer') {
     actions.push('stop-agent');
   }
-  if (node.status === 'running' && node.phase === 'waiting_for_worker') {
+  if (agent.status === 'running' && agent.phase === 'waiting_for_worker') {
     actions.push('cancel-waiting');
   }
-  if (node.status === 'running' && def.pass_method === 'owner_submit') {
+  if (agent.status === 'running' && def.pass_method === 'owner_submit') {
     if (
-      node.phase !== 'ai_drafting' &&
-      node.phase !== 'awaiting_answer' &&
-      node.phase !== 'waiting_for_worker' &&
+      agent.phase !== 'ai_drafting' &&
+      agent.phase !== 'awaiting_answer' &&
+      agent.phase !== 'waiting_for_worker' &&
       probe.inputsSatisfied(def)
     ) {
       actions.push('submit');
     }
   }
-  if (node.status === 'running' && def.pass_method === 'review' && node.phase === 'awaiting_review') {
+  if (agent.status === 'running' && def.pass_method === 'review' && agent.phase === 'awaiting_review') {
     actions.push('reject');
     if (probe.inputsSatisfied(def)) {
       actions.push('approve');
@@ -160,8 +160,8 @@ function availableActions(
 
 async function readAttempts(
   projectDir: string,
-  nodeId: string,
-  role: 'node' | 'coordinator',
+  agentId: string,
+  role: 'agent' | 'coordinator',
 ): Promise<AttemptSummary[]> {
   const attemptsDir = path.join(projectDir, 'progress', 'runtime', 'attempts');
   let names: string[];
@@ -175,8 +175,8 @@ async function readAttempts(
     try {
       const raw = await fs.readFile(path.join(attemptsDir, name, 'manifest.json'), 'utf8');
       const manifest = JSON.parse(raw) as Record<string, unknown>;
-      if (manifest.node_id !== nodeId) continue;
-      const manifestRole = manifest.role === 'coordinator' ? 'coordinator' : 'node';
+      if (manifest.agent_id !== agentId) continue;
+      const manifestRole = manifest.role === 'coordinator' ? 'coordinator' : 'agent';
       if (manifestRole !== role) continue;
       out.push({
         attemptId: String(manifest.attempt_id ?? name),
@@ -203,29 +203,29 @@ async function readAttempts(
   return out.slice(0, 10);
 }
 
-export async function buildNodeDetail(
+export async function buildAgentDetail(
   snapshot: ProjectSnapshot,
   workspaceDir: string,
   projectDir: string,
-  nodeId: string,
-): Promise<NodeDetail> {
-  const def = snapshot.workflow.nodes.find((n) => n.id === nodeId);
-  if (!def) throw new AppError('not_found', `node not found: ${nodeId}`, undefined, 404);
-  const state = snapshot.nodes[nodeId];
-  if (!state) throw new AppError('not_found', `node state not found: ${nodeId}`, undefined, 404);
+  agentId: string,
+): Promise<AgentDetail> {
+  const def = snapshot.workflow.agents.find((n) => n.id === agentId);
+  if (!def) throw new AppError('not_found', `agent not found: ${agentId}`, undefined, 404);
+  const state = snapshot.agents[agentId];
+  if (!state) throw new AppError('not_found', `agent state not found: ${agentId}`, undefined, 404);
   const probe = new FsWorkspaceProbe(workspaceDir);
-  const recordRel = `records/${nodeId}.md`;
+  const recordRel = `records/${agentId}.md`;
   const recordExists = statSync(path.join(workspaceDir, recordRel), { throwIfNoEntry: false })?.isFile() ?? false;
-  const comments = snapshot.comments[nodeId] ?? [];
+  const comments = snapshot.comments[agentId] ?? [];
   const worker = automatedWorker(def);
-  const questions = [...(snapshot.questions[nodeId] ?? [])].sort((a, b) => a.seq - b.seq);
+  const questions = [...(snapshot.questions[agentId] ?? [])].sort((a, b) => a.seq - b.seq);
   const askUserLevel = def.ai?.ask_user_level ?? 'off';
   const questionLimit = askUserLevelLimit(askUserLevel);
   const questionsUsedThisRound = questions.filter((q) => q.round === state.round).length;
-  const coordinator = coordinatorForNode(snapshot.workflow, def);
+  const coordinator = coordinatorForAgent(snapshot.workflow, def);
   const coordinatorMax = coordinator ? coordinatorMaxCalls(coordinator) : 0;
   const coordinatorMaxTokens = coordinator ? coordinatorTokenLimit(coordinator) ?? null : null;
-  const segment = segmentOfNode(def);
+  const segment = segmentOfAgent(def);
   const loop = snapshot.loops.find((item) => item.segment === segment);
   const loopAllowsCoordinator =
     !loop ||
@@ -243,7 +243,7 @@ export async function buildNodeDetail(
     (coordinatorMaxTokens === null || state.coordinator.tokens < coordinatorMaxTokens);
   return {
     projectId: snapshot.project.id,
-    nodeId,
+    agentId,
     definition: def,
     state,
     inputs: def.inputs.map((io) => ioStatus(workspaceDir, io)),
@@ -268,8 +268,8 @@ export async function buildNodeDetail(
       completedRound: state.ai.completed_round,
       activeAttemptId: state.ai.active_attempt_id,
     },
-    attempts: await readAttempts(projectDir, nodeId, 'node'),
-    coordinatorAttempts: await readAttempts(projectDir, nodeId, 'coordinator'),
+    attempts: await readAttempts(projectDir, agentId, 'agent'),
+    coordinatorAttempts: await readAttempts(projectDir, agentId, 'coordinator'),
     coordinator: coordinator
       ? {
           available: true,

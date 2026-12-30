@@ -9,7 +9,7 @@ function workflow(): WorkflowDefinition {
     name: 'Planning Test',
     revision: 1,
     worker: 'remote-a',
-    nodes: [
+    agents: [
       {
         id: 'draft',
         title: 'Draft',
@@ -24,19 +24,19 @@ function workflow(): WorkflowDefinition {
 }
 
 describe('workflow execution planning', () => {
-  it('inherits the workflow worker and applies node overrides', () => {
+  it('inherits the workflow worker and applies agent overrides', () => {
     const inherited = normalizeWorkflowDefinition(workflow());
-    expect(inherited.nodes[0]?.worker).toBe('remote-a');
+    expect(inherited.agents[0]?.worker).toBe('remote-a');
 
     const definition = workflow();
-    definition.nodes[0]!.worker = 'remote-b';
+    definition.agents[0]!.worker = 'remote-b';
     const overridden = normalizeWorkflowDefinition(definition);
-    expect(overridden.nodes[0]?.worker).toBe('remote-b');
+    expect(overridden.agents[0]?.worker).toBe('remote-b');
   });
 
   it('accepts directory inputs on remote workers', () => {
     const definition = workflow();
-    definition.nodes[0]!.inputs = [{ path: 'repo/', required: true }];
+    definition.agents[0]!.inputs = [{ path: 'repo/', required: true }];
     const outcome = validateWorkflowDefinition(definition);
     expect(outcome.result.valid).toBe(true);
   });
@@ -55,16 +55,16 @@ describe('workflow execution planning', () => {
 
   it('keeps outputs and validates their paths and automation', () => {
     const definition = workflow();
-    definition.nodes[0]!.outputs = [
+    definition.agents[0]!.outputs = [
       { path: 'artifacts/out.md', description: 'Result' },
     ];
     const normalized = normalizeWorkflowDefinition(definition);
-    expect(normalized.nodes[0]?.outputs).toEqual([
+    expect(normalized.agents[0]?.outputs).toEqual([
       { path: 'artifacts/out.md', description: 'Result' },
     ]);
 
     const reserved = workflow();
-    reserved.nodes[0]!.outputs = [
+    reserved.agents[0]!.outputs = [
       { path: 'records/out.md', description: 'Reserved' },
     ];
     const reservedResult = validateWorkflowDefinition(reserved);
@@ -74,9 +74,9 @@ describe('workflow execution planning', () => {
     );
 
     const human = workflow();
-    human.nodes[0]!.pass_method = 'owner_submit';
-    delete human.nodes[0]!.ai;
-    human.nodes[0]!.outputs = [
+    human.agents[0]!.pass_method = 'owner_submit';
+    delete human.agents[0]!.ai;
+    human.agents[0]!.outputs = [
       { path: 'artifacts/out.md', description: 'Human output' },
     ];
     const humanResult = validateWorkflowDefinition(human);

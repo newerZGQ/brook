@@ -1,26 +1,26 @@
 import type {
   EventType,
   FailureReason,
-  WorkflowNode,
-  NodePhase,
-  NodeState,
+  WorkflowAgent,
+  AgentPhase,
+  AgentState,
   WaitingReason,
   ProjectWorkflow,
 } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
-import { segmentOfNode } from './workflow.js';
+import { segmentOfAgent } from './workflow.js';
 import { hasAutomatedWorker } from './worker.js';
 import type { LoopSegmentRuntime } from './loops.js';
 
 export interface WorkspaceProbe {
-  inputsSatisfied(node: WorkflowNode): boolean;
-  parametersSatisfied(node: WorkflowNode): boolean;
+  inputsSatisfied(agent: WorkflowAgent): boolean;
+  parametersSatisfied(agent: WorkflowAgent): boolean;
 }
 
 export interface EngineContext {
   workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
-  nodes: Map<string, NodeState>;
+  agents: Map<string, AgentState>;
   loops: Map<string, LoopSegmentRuntime>;
   probe: WorkspaceProbe;
   now: () => string;
@@ -28,7 +28,7 @@ export interface EngineContext {
   workerAvailable?: (worker: string) => boolean;
   emit: (
     type: EventType,
-    nodeId?: string,
+    agentId?: string,
     data?: Record<string, unknown>,
     round?: number,
   ) => void;
@@ -40,23 +40,23 @@ export interface NewRoundOptions {
   reason: RoundReason;
 }
 
-export function nodeDef(ctx: EngineContext, nodeId: string): WorkflowNode {
-  const def = ctx.workflow.nodes.find((n) => n.id === nodeId);
-  if (!def) throw new Error(`node definition not found: ${nodeId}`);
+export function agentDef(ctx: EngineContext, agentId: string): WorkflowAgent {
+  const def = ctx.workflow.agents.find((n) => n.id === agentId);
+  if (!def) throw new Error(`agent definition not found: ${agentId}`);
   return def;
 }
 
-function loopForNode(ctx: EngineContext, nodeId: string): LoopSegmentRuntime | undefined {
-  return ctx.loops.get(segmentOfNode(nodeDef(ctx, nodeId)));
+function loopForAgent(ctx: EngineContext, agentId: string): LoopSegmentRuntime | undefined {
+  return ctx.loops.get(segmentOfAgent(agentDef(ctx, agentId)));
 }
 
 /**
- * Start the workflow loop the first time one of its nodes runs. Iteration 1
+ * Start the workflow loop the first time one of its agents runs. Iteration 1
  * begins lazily so a downstream segment does not look started before its
  * handoff is released.
  */
-function ensureLoopStarted(ctx: EngineContext, nodeId: string): void {
-  const loop = loopForNode(ctx, nodeId);
+function ensureLoopStarted(ctx: EngineContext, agentId: string): void {
+  const loop = loopForAgent(ctx, agentId);
   if (!loop) return;
   if (loop.status !== 'not_run' && loop.iteration > 0) return;
   loop.status = 'running';
@@ -72,188 +72,188 @@ function ensureLoopStarted(ctx: EngineContext, nodeId: string): void {
   }
 }
 
-export function allPredsPassed(ctx: EngineContext, nodeId: string): boolean {
-  const preds = ctx.graph.preds.get(nodeId) ?? [];
-  const targetSegment = segmentOfNode(nodeDef(ctx, nodeId));
+export function allPredsPassed(ctx: EngineContext, agentId: string): boolean {
+  const preds = ctx.graph.preds.get(agentId) ?? [];
+  const targetSegment = segmentOfAgent(agentDef(ctx, agentId));
   return preds.every((pred) => {
-    const predSegment = segmentOfNode(nodeDef(ctx, pred));
+    const predSegment = segmentOfAgent(agentDef(ctx, pred));
     if (predSegment !== targetSegment) {
       // Cross-workflow handoffs are released only after the source workflow's
       // final iteration has passed.
       return ctx.loops.get(predSegment)?.status === 'passed';
     }
-    return ctx.nodes.get(pred)?.status === 'passed';
+    return ctx.agents.get(pred)?.status === 'passed';
   });
 }
 
-export function isHumanLocked(node: NodeState): boolean {
+export function isHumanLocked(agent: AgentState): boolean {
   return (
-    node.status === 'failed' &&
-    (node.failure_reason === 'rejected' ||
-      node.failure_reason === 'aborted_by_owner' ||
-      node.failure_reason === 'dispatch_cancelled' ||
-      node.failure_reason === 'loop_stopped')
+    agent.status === 'failed' &&
+    (agent.failure_reason === 'rejected' ||
+      agent.failure_reason === 'aborted_by_owner' ||
+      agent.failure_reason === 'dispatch_cancelled' ||
+      agent.failure_reason === 'loop_stopped')
   );
 }
 
-export function setNodePhase(
+export function setAgentPhase(
   ctx: EngineContext,
-  node: NodeState,
-  phase: NodePhase | null,
+  agent: AgentState,
+  phase: AgentPhase | null,
   waitingReason: WaitingReason | null = null,
 ): void {
-  const from = node.phase ?? null;
-  const fromWaiting = node.waiting_reason ?? null;
-  node.phase = phase;
-  node.waiting_reason = phase ? waitingReason : null;
+  const from = agent.phase ?? null;
+  const fromWaiting = agent.waiting_reason ?? null;
+  agent.phase = phase;
+  agent.waiting_reason = phase ? waitingReason : null;
   if (from !== phase || fromWaiting !== (phase ? waitingReason : null)) {
     ctx.emit(
-      'node.phase_changed',
-      node.node_id,
+      'agent.phase_changed',
+      agent.agent_id,
       {
         from,
         to: phase,
         waiting_reason: phase ? waitingReason : null,
       },
-      node.round,
+      agent.round,
     );
   }
 }
 
-export function failNode(ctx: EngineContext, node: NodeState, reason: FailureReason): void {
-  node.status = 'failed';
-  node.phase = null;
-  node.waiting_reason = null;
-  node.failure_reason = reason;
-  node.updated_at = ctx.now();
-  ctx.emit('node.failed', node.node_id, { reason }, node.round);
+export function failAgent(ctx: EngineContext, agent: AgentState, reason: FailureReason): void {
+  agent.status = 'failed';
+  agent.phase = null;
+  agent.waiting_reason = null;
+  agent.failure_reason = reason;
+  agent.updated_at = ctx.now();
+  ctx.emit('agent.failed', agent.agent_id, { reason }, agent.round);
 }
 
 /**
- * Start a new round for a node. Rounds are an execution counter only; there is
+ * Start a new round for an agent. Rounds are an execution counter only; there is
  * no round limit and no automatic attempt retry.
  */
 export function beginNewRound(
   ctx: EngineContext,
-  node: NodeState,
+  agent: AgentState,
   options: NewRoundOptions,
 ): boolean {
-  ensureLoopStarted(ctx, node.node_id);
-  const fromStatus = node.status;
-  node.status = 'running';
-  node.round = node.round + 1;
-  node.phase = null;
-  node.waiting_reason = null;
-  node.failure_reason = null;
-  node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
-  node.updated_at = ctx.now();
+  ensureLoopStarted(ctx, agent.agent_id);
+  const fromStatus = agent.status;
+  agent.status = 'running';
+  agent.round = agent.round + 1;
+  agent.phase = null;
+  agent.waiting_reason = null;
+  agent.failure_reason = null;
+  agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+  agent.updated_at = ctx.now();
   ctx.emit(
-    'node.started',
-    node.node_id,
-    { round: node.round, reason: options.reason, fromStatus },
-    node.round,
+    'agent.started',
+    agent.agent_id,
+    { round: agent.round, reason: options.reason, fromStatus },
+    agent.round,
   );
   return true;
 }
 
 /**
- * Pick the phase for an active (ungated, running) node and start AI work by
+ * Pick the phase for an active (ungated, running) agent and start AI work by
  * leaving it in `ai_drafting` for the scheduler.
  */
-export function activateNode(ctx: EngineContext, node: NodeState): void {
-  if (node.status !== 'running') return;
-  const def = nodeDef(ctx, node.node_id);
+export function activateAgent(ctx: EngineContext, agent: AgentState): void {
+  if (agent.status !== 'running') return;
+  const def = agentDef(ctx, agent.agent_id);
   const targetWorker = def.worker ?? 'local';
   if (!ctx.probe.parametersSatisfied(def)) {
-    failNode(ctx, node, 'missing_inputs');
+    failAgent(ctx, agent, 'missing_inputs');
     return;
   }
   if (
     (targetWorker === 'local' || !hasAutomatedWorker(def)) &&
     !ctx.probe.inputsSatisfied(def)
   ) {
-    failNode(ctx, node, 'missing_inputs');
+    failAgent(ctx, agent, 'missing_inputs');
     return;
   }
-  const workerDone = hasAutomatedWorker(def) && node.ai.completed_round === node.round;
+  const workerDone = hasAutomatedWorker(def) && agent.ai.completed_round === agent.round;
   if (hasAutomatedWorker(def) && !workerDone) {
     if (targetWorker !== 'local' && ctx.workerAvailable && !ctx.workerAvailable(targetWorker)) {
-      setNodePhase(ctx, node, 'waiting_for_worker', 'worker_unavailable');
+      setAgentPhase(ctx, agent, 'waiting_for_worker', 'worker_unavailable');
       return;
     }
-    setNodePhase(ctx, node, 'ai_drafting', null);
+    setAgentPhase(ctx, agent, 'ai_drafting', null);
     return;
   }
   if (def.pass_method === 'ai_ready') {
-    passNode(ctx, node, 'ai_ready');
+    passAgent(ctx, agent, 'ai_ready');
     return;
   }
   if (def.pass_method === 'owner_submit') {
-    setNodePhase(ctx, node, 'human_work', null);
+    setAgentPhase(ctx, agent, 'human_work', null);
     return;
   }
-  setNodePhase(ctx, node, 'awaiting_review', null);
+  setAgentPhase(ctx, agent, 'awaiting_review', null);
 }
 
-export function passNode(
+export function passAgent(
   ctx: EngineContext,
-  node: NodeState,
+  agent: AgentState,
   by: 'owner' | 'ai_ready' | 'owner_submit',
   extra?: Record<string, unknown>,
 ): void {
-  node.status = 'passed';
-  node.phase = null;
-  node.waiting_reason = null;
-  node.failure_reason = null;
-  node.retry_note = null;
-  node.coordinator.calls = 0;
-  node.coordinator.tokens = 0;
-  node.coordinator.last_error = null;
-  node.updated_at = ctx.now();
-  ctx.emit('node.passed', node.node_id, { by, ...extra }, node.round);
-  onNodePassed(ctx, node.node_id);
+  agent.status = 'passed';
+  agent.phase = null;
+  agent.waiting_reason = null;
+  agent.failure_reason = null;
+  agent.retry_note = null;
+  agent.coordinator.calls = 0;
+  agent.coordinator.tokens = 0;
+  agent.coordinator.last_error = null;
+  agent.updated_at = ctx.now();
+  ctx.emit('agent.passed', agent.agent_id, { by, ...extra }, agent.round);
+  onAgentPassed(ctx, agent.agent_id);
 }
 
-/** Propagate after a node becomes passed: activate newly eligible nodes. */
-export function onNodePassed(ctx: EngineContext, _passedNodeId: string): void {
-  propagateReadyNodes(ctx);
+/** Propagate after an agent becomes passed: activate newly eligible agents. */
+export function onAgentPassed(ctx: EngineContext, _passedAgentId: string): void {
+  propagateReadyAgents(ctx);
 }
 
-function loopAllowsActivation(ctx: EngineContext, nodeId: string): boolean {
-  const loop = loopForNode(ctx, nodeId);
+function loopAllowsActivation(ctx: EngineContext, agentId: string): boolean {
+  const loop = loopForAgent(ctx, agentId);
   return !loop || (loop.status !== 'failed' && loop.status !== 'passed');
 }
 
-/** Activate every not_run node whose predecessors are satisfied. */
-export function propagateReadyNodes(ctx: EngineContext): void {
+/** Activate every not_run agent whose predecessors are satisfied. */
+export function propagateReadyAgents(ctx: EngineContext): void {
   for (const id of ctx.graph.topo) {
-    const node = ctx.nodes.get(id);
-    if (!node) continue;
+    const agent = ctx.agents.get(id);
+    if (!agent) continue;
     const preds = ctx.graph.preds.get(id) ?? [];
-    if (preds.length === 0) continue; // entry nodes only start via Start or Retry
+    if (preds.length === 0) continue; // entry agents only start via Start or Retry
     if (!allPredsPassed(ctx, id)) continue;
-    if (node.status === 'not_run' && loopAllowsActivation(ctx, id)) {
-      beginNewRound(ctx, node, { reason: 'upstream' });
-      activateNode(ctx, node);
+    if (agent.status === 'not_run' && loopAllowsActivation(ctx, id)) {
+      beginNewRound(ctx, agent, { reason: 'upstream' });
+      activateAgent(ctx, agent);
     }
   }
 }
 
-export function startProjectNodes(ctx: EngineContext): void {
+export function startProjectAgents(ctx: EngineContext): void {
   for (const id of ctx.graph.entryIds) {
-    const node = ctx.nodes.get(id);
-    if (!node || node.status !== 'not_run') continue;
+    const agent = ctx.agents.get(id);
+    if (!agent || agent.status !== 'not_run') continue;
     if (!loopAllowsActivation(ctx, id)) continue;
-    beginNewRound(ctx, node, { reason: 'start' });
-    activateNode(ctx, node);
+    beginNewRound(ctx, agent, { reason: 'start' });
+    activateAgent(ctx, agent);
   }
 }
 
 export interface RetryOptions {
   by: 'owner' | 'coordinator';
-  /** Optional note passed only to the target node's next attempt. */
+  /** Optional note passed only to the target agent's next attempt. */
   note?: string;
-  /** Owner retries reset the per-node coordinator budgets of affected nodes. */
+  /** Owner retries reset the per-agent coordinator budgets of affected agents. */
   resetCoordinatorBudget: boolean;
 }
 
@@ -266,55 +266,55 @@ export function applyRetry(
   targetId: string,
   options: RetryOptions,
 ): string[] {
-  const target = ctx.nodes.get(targetId);
-  if (!target) throw new Error(`node not found: ${targetId}`);
+  const target = ctx.agents.get(targetId);
+  if (!target) throw new Error(`agent not found: ${targetId}`);
   const reachable = ctx.graph.downstream.get(targetId) ?? [targetId];
   const affected: string[] = [];
   for (const id of reachable) {
-    const node = ctx.nodes.get(id);
-    if (!node) continue;
-    if (node.status === 'not_run') {
-      node.retry_note = null;
-      node.coordinator.active_attempt_id = null;
+    const agent = ctx.agents.get(id);
+    if (!agent) continue;
+    if (agent.status === 'not_run') {
+      agent.retry_note = null;
+      agent.coordinator.active_attempt_id = null;
       if (options.resetCoordinatorBudget) {
-        node.coordinator.calls = 0;
-        node.coordinator.tokens = 0;
-        node.coordinator.last_error = null;
+        agent.coordinator.calls = 0;
+        agent.coordinator.tokens = 0;
+        agent.coordinator.last_error = null;
       }
       continue;
     }
-    const fromStatus = node.status;
-    const fromRound = node.round;
-    node.status = 'not_run';
-    node.phase = null;
-    node.waiting_reason = null;
-    node.failure_reason = null;
-    node.retry_note = null;
-    node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
-    node.coordinator.active_attempt_id = null;
+    const fromStatus = agent.status;
+    const fromRound = agent.round;
+    agent.status = 'not_run';
+    agent.phase = null;
+    agent.waiting_reason = null;
+    agent.failure_reason = null;
+    agent.retry_note = null;
+    agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+    agent.coordinator.active_attempt_id = null;
     if (options.resetCoordinatorBudget) {
-      node.coordinator.calls = 0;
-      node.coordinator.tokens = 0;
-      node.coordinator.last_error = null;
+      agent.coordinator.calls = 0;
+      agent.coordinator.tokens = 0;
+      agent.coordinator.last_error = null;
     }
-    node.updated_at = ctx.now();
+    agent.updated_at = ctx.now();
     ctx.emit(
-      'node.retried',
-      node.node_id,
+      'agent.retried',
+      agent.agent_id,
       {
         by: options.by,
-        targetNodeId: targetId,
-        role: node.node_id === targetId ? 'target' : 'downstream',
+        targetAgentId: targetId,
+        role: agent.agent_id === targetId ? 'target' : 'downstream',
         fromStatus,
         fromRound,
       },
-      node.round,
+      agent.round,
     );
-    affected.push(node.node_id);
+    affected.push(agent.agent_id);
   }
   if (options.by === 'owner' && options.resetCoordinatorBudget) {
-    const segments = new Set([segmentOfNode(nodeDef(ctx, targetId))]);
-    for (const id of affected) segments.add(segmentOfNode(nodeDef(ctx, id)));
+    const segments = new Set([segmentOfAgent(agentDef(ctx, targetId))]);
+    for (const id of affected) segments.add(segmentOfAgent(agentDef(ctx, id)));
     for (const segment of segments) {
       const loop = ctx.loops.get(segment);
       if (!loop) continue;
@@ -334,36 +334,36 @@ export function applyRetry(
     beginNewRound(ctx, target, {
       reason: options.by === 'owner' ? 'retry' : 'coordinator',
     });
-    activateNode(ctx, target);
+    activateAgent(ctx, target);
   }
   return affected;
 }
 
-function resetNodeForLoopIteration(ctx: EngineContext, node: NodeState): void {
-  node.status = 'not_run';
-  node.phase = null;
-  node.waiting_reason = null;
-  node.failure_reason = null;
-  node.retry_note = null;
-  node.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
-  node.coordinator.calls = 0;
-  node.coordinator.tokens = 0;
-  node.coordinator.active_attempt_id = null;
-  node.coordinator.last_error = null;
-  node.updated_at = ctx.now();
+function resetAgentForLoopIteration(ctx: EngineContext, agent: AgentState): void {
+  agent.status = 'not_run';
+  agent.phase = null;
+  agent.waiting_reason = null;
+  agent.failure_reason = null;
+  agent.retry_note = null;
+  agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+  agent.coordinator.calls = 0;
+  agent.coordinator.tokens = 0;
+  agent.coordinator.active_attempt_id = null;
+  agent.coordinator.last_error = null;
+  agent.updated_at = ctx.now();
 }
 
 function startSegmentEntries(ctx: EngineContext, segment: string): void {
   const loop = ctx.loops.get(segment);
   if (!loop || loop.status !== 'running') return;
   for (const id of ctx.graph.topo) {
-    const def = nodeDef(ctx, id);
-    if (segmentOfNode(def) !== segment) continue;
-    const node = ctx.nodes.get(id);
-    if (!node || node.status !== 'not_run') continue;
+    const def = agentDef(ctx, id);
+    if (segmentOfAgent(def) !== segment) continue;
+    const agent = ctx.agents.get(id);
+    if (!agent || agent.status !== 'not_run') continue;
     if (!allPredsPassed(ctx, id)) continue;
-    beginNewRound(ctx, node, { reason: 'loop' });
-    activateNode(ctx, node);
+    beginNewRound(ctx, agent, { reason: 'loop' });
+    activateAgent(ctx, agent);
   }
 }
 
@@ -371,7 +371,7 @@ function startSegmentEntries(ctx: EngineContext, segment: string): void {
  * Advance completed workflow loops. This runs after a command's state changes
  * have been applied, so a loop iteration that completes synchronously (for
  * example an owner_submit or ai_ready-only workflow) can settle without
- * re-entering passNode.
+ * re-entering passAgent.
  */
 export function advanceLoops(ctx: EngineContext): void {
   let guard = 0;
@@ -383,11 +383,11 @@ export function advanceLoops(ctx: EngineContext): void {
     }
     for (const loop of ctx.loops.values()) {
       if (loop.status !== 'running') continue;
-      const defs = ctx.workflow.nodes.filter(
-        (def) => segmentOfNode(def) === loop.segment,
+      const defs = ctx.workflow.agents.filter(
+        (def) => segmentOfAgent(def) === loop.segment,
       );
       if (defs.length === 0) continue;
-      if (!defs.every((def) => ctx.nodes.get(def.id)?.status === 'passed')) continue;
+      if (!defs.every((def) => ctx.agents.get(def.id)?.status === 'passed')) continue;
 
       const emitLoopEvents = loop.count > 1;
       if (emitLoopEvents) {
@@ -400,8 +400,8 @@ export function advanceLoops(ctx: EngineContext): void {
 
       if (loop.iteration < loop.count) {
         for (const def of defs) {
-          const node = ctx.nodes.get(def.id);
-          if (node) resetNodeForLoopIteration(ctx, node);
+          const agent = ctx.agents.get(def.id);
+          if (agent) resetAgentForLoopIteration(ctx, agent);
         }
         loop.iteration += 1;
         loop.updated_at = ctx.now();
@@ -425,7 +425,7 @@ export function advanceLoops(ctx: EngineContext): void {
           });
         }
         // Release this segment's cross-workflow handoffs.
-        propagateReadyNodes(ctx);
+        propagateReadyAgents(ctx);
       }
       progressed = true;
     }

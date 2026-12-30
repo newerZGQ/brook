@@ -14,7 +14,7 @@ import {
 import { ensureDir, safeResolve } from './fs.js';
 import { checkIoPath } from './workflow.js';
 
-/** Internal runtime id; transfer nodes do not choose a configurable runtime. */
+/** Internal runtime id; transfer agents do not choose a configurable runtime. */
 export const TRANSFER_RUNTIME_ID = '__brook_transfer__';
 export const TRANSFER_ADAPTER_VERSION = '0.7.0';
 export const TRANSFER_CHUNK_BYTES = 512 * 1024;
@@ -222,7 +222,7 @@ export async function writeTransfer(
   args: TransferWriteArgs,
 ): Promise<{ files: number; bytes: number }> {
   if (context.kind !== 'push') {
-    throw new WorkerToolError('forbidden', 'transferWrite is only available to push nodes');
+    throw new WorkerToolError('forbidden', 'transferWrite is only available to push agents');
   }
   const targetIsDirectory = context.target.endsWith('/');
   const targetRoot = targetIsDirectory
@@ -286,7 +286,7 @@ export async function listTransfer(
   context: TransferContext,
 ): Promise<TransferManifest> {
   if (context.kind !== 'pull') {
-    throw new WorkerToolError('forbidden', 'transferList is only available to pull nodes');
+    throw new WorkerToolError('forbidden', 'transferList is only available to pull agents');
   }
   return transferManifest(context.workspaceDir, context.source);
 }
@@ -296,7 +296,7 @@ export async function readTransfer(
   args: { path?: string; offset?: number; length?: number },
 ): Promise<{ data: string; done: boolean }> {
   if (context.kind !== 'pull') {
-    throw new WorkerToolError('forbidden', 'transferRead is only available to pull nodes');
+    throw new WorkerToolError('forbidden', 'transferRead is only available to pull agents');
   }
   const sourceIsDirectory = context.source.endsWith('/');
   const sourceRoot = await resolveSource(context.workspaceDir, context.source);
@@ -437,7 +437,7 @@ export class TransferRuntime implements AgentRuntime {
       return {
         status: 'failed',
         code: 'transfer_invalid',
-        message: 'transfer node has no transfer specification',
+        message: 'transfer agent has no transfer specification',
       };
     }
     if (host.signal.aborted) {

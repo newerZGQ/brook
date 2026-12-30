@@ -104,7 +104,7 @@ describe('Brook DSH worker plugin owner questions', () => {
     expect(tools.has('workflow_coordinator_decide')).toBe(true);
     expect(tools.has('workflow_write_artifact')).toBe(false);
     const result = await tools.get('workflow_coordinator_decide')!.execute(
-      { action: 'retry', target_node_id: 'draft', reason: 'Retry the failed draft.' },
+      { action: 'retry', target_agent_id: 'draft', reason: 'Retry the failed draft.' },
       { signal: new AbortController().signal },
     );
     expect(result).toEqual({ text: JSON.stringify({ recorded: true }) });
@@ -116,7 +116,7 @@ describe('Brook DSH worker plugin owner questions', () => {
     expect(init.headers.Authorization).toBe('Bearer tok_coord');
     expect(JSON.parse(init.body)).toEqual({
       tool: 'coordinatorDecide',
-      args: { action: 'retry', target_node_id: 'draft', reason: 'Retry the failed draft.' },
+      args: { action: 'retry', target_agent_id: 'draft', reason: 'Retry the failed draft.' },
     });
   });
 });

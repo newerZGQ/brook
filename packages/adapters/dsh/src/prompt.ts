@@ -42,14 +42,19 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   lines.push(
     'Any workspace file may be read or written with your file and command tools; records/ is system-managed and read-only. Declared input paths are listed below. The stage task names the files to create or modify.',
   );
-  if (request.writableRoots && request.writableRoots.length > 0) {
+  if (request.contextPaths && request.contextPaths.length > 0) {
     lines.push('');
-    lines.push('Additional writable directories outside the project workspace:');
-    for (const root of request.writableRoots) {
-      lines.push(root.desc ? `- ${root.path} — ${root.desc}` : `- ${root.path}`);
+    lines.push('Additional paths available through the shared agent Context:');
+    for (const root of request.contextPaths) {
+      const access = root.access === 'write' ? 'read/write' : 'read-only';
+      lines.push(
+        root.desc
+          ? `- ${root.path} (${access}) — ${root.desc}`
+          : `- ${root.path} (${access})`,
+      );
     }
     lines.push(
-      'You may read and write files in these directories in addition to the project workspace. Writes outside the workspace are allowed only in these directories.',
+      'You may read files in every listed directory. Writes outside the project workspace are allowed only in paths marked read/write.',
     );
   }
   lines.push('');
@@ -74,7 +79,7 @@ export function renderTaskPrompt(request: AttemptRequest): string {
   }
   lines.push('');
   if (task.openComments.length > 0) {
-    lines.push('## Open comments for this node');
+    lines.push('## Open comments for this agent');
     lines.push('');
     for (const comment of task.openComments) {
       lines.push(`- (${comment.id}) ${comment.body}`);

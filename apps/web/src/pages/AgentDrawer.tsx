@@ -106,7 +106,7 @@ function NewConversationModal({
     >
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <p className="muted small">
-        Conversations are local. The agent can read Brook’s libraries and projects, and write
+        Conversations are local. The assistant can read Brook’s libraries and projects, and write
         through Brook’s validated tools. Runtime and model are fixed for this conversation.
       </p>
       {runtimesQuery.isLoading ? (
@@ -116,8 +116,8 @@ function NewConversationModal({
       ) : (
         <>
           <Field
-            label="Agent"
-            hint="Uses the same agentRuntimes configuration and credentials as workflow Nodes. Unhealthy runtimes remain selectable and will report the error on send."
+            label="Runtime"
+            hint="Uses the same agentRuntimes configuration and credentials as workflow Agents. Unhealthy runtimes remain selectable and will report the error on send."
           >
             <select
               value={effectiveRuntimeId}
@@ -276,7 +276,7 @@ export function AgentDrawer({
       >
         <div className="agent-drawer-head">
           <div>
-            <div className="agent-drawer-title">Agent</div>
+            <div className="agent-drawer-title">Assistant</div>
             <div className="muted small">Edit libraries or operate projects from any page.</div>
           </div>
           <div className="agent-drawer-head-actions">
@@ -338,7 +338,7 @@ export function AgentDrawer({
                   </button>
                 }
               >
-                <p>Ask the agent to change a Skill, Node, Workflow or Blueprint, or operate a project.</p>
+                <p>Ask the assistant to change a Skill, Agent, Workflow or Blueprint, or operate a project.</p>
               </EmptyState>
             )
           ) : conversationQuery.isLoading ? (
@@ -379,7 +379,7 @@ export function AgentDrawer({
                       className={`agent-message agent-message-${message.role}`}
                     >
                       <div className="agent-message-meta">
-                        {message.role === 'user' ? 'You' : 'Agent'} · {formatDateTime(message.at)}
+                        {message.role === 'user' ? 'You' : 'Assistant'} · {formatDateTime(message.at)}
                       </div>
                       <div className="agent-message-text">{message.text}</div>
                     </div>
@@ -388,7 +388,7 @@ export function AgentDrawer({
                 {conversation.running && (
                   <div className="agent-running" role="status">
                     <span className="agent-running-dot" aria-hidden="true" />
-                    Agent is working…
+                    Assistant is working…
                   </div>
                 )}
               </div>
@@ -414,7 +414,7 @@ export function AgentDrawer({
                 <textarea
                   rows={3}
                   value={draft}
-                  placeholder="Ask the agent to change a Skill, Node, Workflow, Blueprint, or operate a project…"
+                  placeholder="Ask the assistant to change a Skill, Agent, Workflow, Blueprint, or operate a project…"
                   disabled={conversation.running || send.isPending}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={(event) => {

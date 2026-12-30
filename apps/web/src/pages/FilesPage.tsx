@@ -85,7 +85,7 @@ export function FilesPage() {
     void queryClient.invalidateQueries({ queryKey: ['files', projectId] });
     if (path) void queryClient.invalidateQueries({ queryKey: ['file-content', projectId, path] });
     void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-    void queryClient.invalidateQueries({ queryKey: ['node', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['agent', projectId] });
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
   };
 

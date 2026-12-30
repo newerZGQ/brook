@@ -7,17 +7,17 @@ export function taskHeaderLines(task: TaskPackage): string[] {
       'You are the workflow coordinator for Brook.',
       '',
       `Project: ${task.projectName} (${task.projectId})`,
-      `Triggering node: ${task.nodeTitle} (${task.nodeId}), round ${task.round}`,
+      `Triggering agent: ${task.agentTitle} (${task.agentId}), round ${task.round}`,
       '',
-      'You diagnose a workflow failure and may request one node retry. The workflow engine owns all state; use only the coordinator decision tool to submit your decision.',
+      'You diagnose a workflow failure and may request one agent retry. The workflow engine owns all state; use only the coordinator decision tool to submit your decision.',
       '',
     ];
   }
   return [
-    'You are executing one workflow node attempt for Brook.',
+    'You are executing one workflow agent attempt for Brook.',
     '',
     `Project: ${task.projectName} (${task.projectId})`,
-    `Node: ${task.nodeTitle} (${task.nodeId})`,
+    `Agent: ${task.agentTitle} (${task.agentId})`,
     `Round: ${task.round} · Attempt: ${task.attempt} · Pass method: ${task.passMethod}`,
     ...(task.loop
       ? [
@@ -25,18 +25,18 @@ export function taskHeaderLines(task: TaskPackage): string[] {
         ]
       : []),
     '',
-    'The workflow engine owns all node state. Do not attempt to approve, reject, retry, or change workflow state.',
+    'The workflow engine owns all agent state. Do not attempt to approve, reject, retry, or change workflow state.',
     '',
   ];
 }
 
-/** Reusable instruction skills selected by the node definition. */
+/** Reusable instruction skills selected by the agent definition. */
 export function skillLines(task: TaskPackage): string[] {
   if (!task.skills || task.skills.length === 0) return [];
   const lines: string[] = [
     '## Skills',
     '',
-    'The project owner selected these reusable instruction skills for this node. Follow them together with the stage task.',
+    'The project owner selected these reusable instruction skills for this agent. Follow them together with the stage task.',
     '',
   ];
   for (const skill of task.skills) {
@@ -62,19 +62,19 @@ export function questionPolicyLines(
     return [
       '## Owner questions',
       '',
-      'Questions to the owner are disabled for this node; do not ask questions.',
+      'Questions to the owner are disabled for this agent; do not ask questions.',
       '',
     ];
   }
   return [
     '## Owner questions',
     '',
-    `Question policy: ${task.askUserLevel}. You may ask the project owner at most ${task.questionLimit} question(s) in this node round (${task.questionsUsed} already used) using ${toolReference}. Ask only when required information is missing and cannot be inferred from the declared inputs or current artifacts; prefer reasonable assumptions otherwise. Ask one question at a time and wait for the answer. Do not ask for progress updates or approval. If the budget is exhausted or a question is closed, continue with the best available information or let the attempt fail if truly blocked.`,
+    `Question policy: ${task.askUserLevel}. You may ask the project owner at most ${task.questionLimit} question(s) in this agent round (${task.questionsUsed} already used) using ${toolReference}. Ask only when required information is missing and cannot be inferred from the declared inputs or current artifacts; prefer reasonable assumptions otherwise. Ask one question at a time and wait for the answer. Do not ask for progress updates or approval. If the budget is exhausted or a question is closed, continue with the best available information or let the attempt fail if truly blocked.`,
     '',
   ];
 }
 
-/** Previously answered questions from this node, shared across attempts. */
+/** Previously answered questions from this agent, shared across attempts. */
 export function answeredQuestionsLines(task: TaskPackage): string[] {
   if (task.answeredQuestions.length === 0) return [];
   return [

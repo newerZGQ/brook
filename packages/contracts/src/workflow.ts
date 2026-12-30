@@ -13,7 +13,7 @@ export const ioSpecSchema = z.object({
 export type IoSpec = z.infer<typeof ioSpecSchema>;
 
 /**
- * A declared output file or directory produced by an automated node.
+ * A declared output file or directory produced by an automated agent.
  * Declared outputs are required; there is no per-output required flag.
  */
 export const outputSpecSchema = z.object({
@@ -31,7 +31,7 @@ export const stringParameterSchema = z.object({
 export type StringParameter = z.infer<typeof stringParameterSchema>;
 
 /**
- * A node's string parameters are stored together in one workspace JSON file.
+ * An agent's string parameters are stored together in one workspace JSON file.
  * The file contains a flat object of parameter name to value; the entries here
  * define the names, initial values, and human-editable descriptions.
  */
@@ -59,11 +59,11 @@ export const aiSpecSchema = z.object({
   prompt: z.string().min(1),
   timeout_seconds: z.number().int().positive().optional(),
   /**
-   * Workflow-node or reusable-node question policy. Missing means `off` for
+   * Workflow-agent or reusable-agent question policy. Missing means `off` for
    * legacy definitions; new definitions use an explicit level.
    */
   ask_user_level: askUserLevelSchema.optional(),
-  /** Application-level skills selected for this node. */
+  /** Application-level skills selected for this agent. */
   skills: z.array(skillIdSchema).default([]),
 });
 export type AiSpec = z.infer<typeof aiSpecSchema>;
@@ -94,11 +94,11 @@ export const transferSpecSchema = z.object({
 });
 export type TransferSpec = z.infer<typeof transferSpecSchema>;
 
-export const workflowNodeIdSchema = z
+export const workflowAgentIdSchema = z
   .string()
   .min(1)
   .max(80)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'node id must match ^[a-z0-9][a-z0-9-]*$');
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'agent id must match ^[a-z0-9][a-z0-9-]*$');
 
 export const workerTargetSchema = z
   .string()
@@ -106,15 +106,15 @@ export const workerTargetSchema = z
   .max(80)
   .regex(/^[a-z0-9][a-z0-9-]*$/, 'worker name must match ^[a-z0-9][a-z0-9-]*$');
 
-export const nodeRefSchema = z.object({
+export const agentRefSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
 });
-export type NodeRef = z.infer<typeof nodeRefSchema>;
+export type AgentRef = z.infer<typeof agentRefSchema>;
 
-export const workflowNodeSchema = z.object({
-  id: workflowNodeIdSchema,
+export const workflowAgentSchema = z.object({
+  id: workflowAgentIdSchema,
   title: z.string().min(1),
   pass_method: passMethodSchema,
   inputs: z.array(ioSpecSchema).default([]),
@@ -124,19 +124,19 @@ export const workflowNodeSchema = z.object({
   script: scriptSpecSchema.optional(),
   push: transferSpecSchema.optional(),
   pull: transferSpecSchema.optional(),
-  /** Provenance when this workflow node was instantiated from a reusable node. */
-  node_ref: nodeRefSchema.optional(),
+  /** Provenance when this workflow agent was instantiated from a reusable agent. */
+  agent_ref: agentRefSchema.optional(),
   /** Origin inside a reusable workflow before blueprint compilation. */
   source_segment: z.string().optional(),
-  source_node: z.string().optional(),
+  source_agent: z.string().optional(),
   /** Execution worker override. Absent uses the workflow default. */
   worker: workerTargetSchema.optional(),
 });
-export type WorkflowNode = z.infer<typeof workflowNodeSchema>;
+export type WorkflowAgent = z.infer<typeof workflowAgentSchema>;
 
 export const edgeSchema = z.object({
-  from: workflowNodeIdSchema,
-  to: workflowNodeIdSchema,
+  from: workflowAgentIdSchema,
+  to: workflowAgentIdSchema,
 });
 export type EdgeDefinition = z.infer<typeof edgeSchema>;
 
@@ -157,7 +157,7 @@ export type LoopBudget = z.infer<typeof loopBudgetSchema>;
 
 /**
  * Workflow-level repetition. The whole workflow segment runs `count` times;
- * every node, including owner gates, runs again on each iteration.
+ * every agent, including owner gates, runs again on each iteration.
  */
 export const loopSpecSchema = z.object({
   count: z.number().int().positive().max(MAX_LOOP_COUNT).default(1),
@@ -166,7 +166,7 @@ export const loopSpecSchema = z.object({
 export type LoopSpec = z.infer<typeof loopSpecSchema>;
 
 export const coordinatorBudgetSchema = z.object({
-  /** Coordinator invocations allowed for one node failure episode. */
+  /** Coordinator invocations allowed for one agent failure episode. */
   max_calls: z.number().int().positive().default(DEFAULT_COORDINATOR_MAX_CALLS),
   /** Optional cumulative token budget for that same failure episode. */
   max_tokens: z.number().int().positive().optional(),
@@ -174,7 +174,7 @@ export const coordinatorBudgetSchema = z.object({
 export type CoordinatorBudget = z.infer<typeof coordinatorBudgetSchema>;
 
 /**
- * The per-workflow coordinator. It is a workflow-level role, not a node in the
+ * The per-workflow coordinator. It is a workflow-level role, not an agent in the
  * DAG; it never passes or fails and owns no inputs or outputs.
  */
 export const coordinatorSpecSchema = z.object({
@@ -186,7 +186,7 @@ export const coordinatorSpecSchema = z.object({
   maxTokens: z.number().int().positive().optional(),
   prompt: z.string().min(1),
   timeout_seconds: z.number().int().positive().optional(),
-  /** Per-node failure episode budget; omitted uses the default. */
+  /** Per-agent failure episode budget; omitted uses the default. */
   budget: coordinatorBudgetSchema.optional(),
 });
 export type CoordinatorSpec = z.infer<typeof coordinatorSpecSchema>;
@@ -211,11 +211,11 @@ export const workflowDefinitionSchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
-  /** Default execution worker for automated nodes. `local` when absent. */
+  /** Default execution worker for automated agents. `local` when absent. */
   worker: workerTargetSchema.optional(),
   /** Workflow-level repetition; omitted means one execution. */
   loop: loopSpecSchema.optional(),
-  nodes: z.array(workflowNodeSchema).min(1),
+  agents: z.array(workflowAgentSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   // Workflows authored through the library always carry a coordinator; the
   // resolved form keeps it optional so blueprint compilation can reuse the DAG
@@ -232,13 +232,13 @@ export const workflowRefSchema = z.object({
 export type WorkflowRef = z.infer<typeof workflowRefSchema>;
 
 /**
- * Reusable node definition. It holds the reusable configuration of one
- * workflow node (pass method, declared I/O, AI prompt, agent runtime, limits).
- * Adding it to a workflow instantiates one node; the instantiated workflow
- * node can then override fields.
+ * Reusable agent definition. It holds the reusable configuration of one
+ * workflow agent (pass method, declared I/O, AI prompt, agent runtime, limits).
+ * Adding it to a workflow instantiates one agent; the instantiated workflow
+ * agent can then override fields.
  */
-export const nodeSchema = z.object({
-  schema: z.literal('node/v1'),
+export const agentSchema = z.object({
+  schema: z.literal('agent/v1'),
   id: z.string().min(1).max(100),
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
@@ -254,11 +254,11 @@ export const nodeSchema = z.object({
   /** Execution worker override. Absent uses the workflow default. */
   worker: workerTargetSchema.optional(),
 });
-export type NodeDefinition = z.infer<typeof nodeSchema>;
+export type AgentDefinition = z.infer<typeof agentSchema>;
 
 /**
- * Application-level workflow definition. It stores only references to nodes
- * from the node library; node definitions are resolved when validating,
+ * Application-level workflow definition. It stores only references to agents
+ * from the agent library; agent definitions are resolved when validating,
  * compiling, or creating a project.
  */
 export const workflowLibraryEntrySchema = z.object({
@@ -267,12 +267,12 @@ export const workflowLibraryEntrySchema = z.object({
   name: z.string().min(1),
   revision: z.number().int().positive().default(1),
   description: z.string().optional(),
-  /** Default execution worker for automated nodes. `local` when absent. */
+  /** Default execution worker for automated agents. `local` when absent. */
   worker: workerTargetSchema.optional(),
   /** Workflow-level repetition; omitted means one execution. */
   loop: loopSpecSchema.optional(),
-  /** Node-library ids in this workflow. Each node may appear at most once. */
-  nodes: z.array(workflowNodeIdSchema).min(1),
+  /** Agent-library ids in this workflow. Each agent may appear at most once. */
+  agents: z.array(workflowAgentIdSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   coordinator: coordinatorSpecSchema,
 });
@@ -280,7 +280,7 @@ export type WorkflowLibraryEntry = z.infer<typeof workflowLibraryEntrySchema>;
 
 export const workflowDetailSchema = z.object({
   workflow: workflowLibraryEntrySchema,
-  nodes: z.array(nodeSchema),
+  agents: z.array(agentSchema),
 });
 export type WorkflowDetail = z.infer<typeof workflowDetailSchema>;
 
@@ -289,7 +289,7 @@ export const projectWorkflowSchema = z.object({
   schema: z.literal('workflow/v1'),
   name: z.string().min(1),
   description: z.string().optional(),
-  nodes: z.array(workflowNodeSchema).min(1),
+  agents: z.array(workflowAgentSchema).min(1),
   edges: z.array(edgeSchema).default([]),
   /** One bound coordinator for every compiled workflow segment. */
   coordinators: z.array(projectCoordinatorSchema).min(1),
@@ -301,7 +301,7 @@ export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
 export const validationIssueSchema = z.object({
   code: z.string(),
   message: z.string(),
-  nodeId: z.string().optional(),
+  agentId: z.string().optional(),
   path: z.string().optional(),
   severity: z.enum(['error', 'warning']).default('error'),
 });
@@ -314,7 +314,7 @@ export const validationResultSchema = z.object({
 });
 export type ValidationResult = z.infer<typeof validationResultSchema>;
 
-export const nodeSummarySchema = z.object({
+export const agentSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
@@ -333,8 +333,8 @@ export const nodeSummarySchema = z.object({
   hasPush: z.boolean(),
   hasPull: z.boolean(),
   defaultAgent: z.string().optional(),
-  /** Number of workflow-library entries currently referencing this node. */
+  /** Number of workflow-library entries currently referencing this agent. */
   usedByWorkflows: z.number().int().nonnegative().optional(),
   validation: validationResultSchema,
 });
-export type NodeSummary = z.infer<typeof nodeSummarySchema>;
+export type AgentSummary = z.infer<typeof agentSummarySchema>;

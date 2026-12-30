@@ -655,7 +655,7 @@ export async function runWorker(): Promise<void> {
         ...job.request,
         // Each execution machine owns its write policy. A remote worker uses
         // its own config.yaml list rather than the coordinator's paths.
-        writableRoots: config.nodeWritableRoots ?? [],
+        contextPaths: config.context.paths ?? [],
         materials: {
           attemptDir,
           inputsDir,

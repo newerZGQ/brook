@@ -16,7 +16,7 @@ import {
   commentSchema,
   coordinatorDecisionSchema,
   loopStateFileSchema,
-  nodeStateSchema,
+  agentStateSchema,
   projectSchema,
   projectWorkflowSchema,
   skillSchema,
@@ -29,8 +29,8 @@ import {
   type EventActor,
   type EventType,
   type InboxFile,
-  type WorkflowNode,
-  type NodeState,
+  type WorkflowAgent,
+  type AgentState,
   type ProjectEvent,
   type ProjectMeta,
   type ProjectStatus,
@@ -41,12 +41,13 @@ import {
 import type {
   AttemptRequest,
   AttemptResult,
-  AttemptWritableRoot,
+  AttemptContextPath,
   ResolvedAgentProfile,
   TaskPackage,
   WorkerToolset,
 } from '@brook/agent-runtime';
 import { WorkerToolError } from '@brook/agent-runtime';
+import { migrateAgentVocabulary } from './legacy-vocabulary.js';
 import {
   AppError,
   notFound,
@@ -72,20 +73,20 @@ import {
 import {
   applyRetry,
   advanceLoops,
-  failNode,
-  nodeDef,
-  passNode,
-  setNodePhase,
-  startProjectNodes,
+  failAgent,
+  agentDef,
+  passAgent,
+  setAgentPhase,
+  startProjectAgents,
   type EngineContext,
 } from './state-machine.js';
 import {
-  coordinatorForNode,
+  coordinatorForAgent,
   coordinatorMaxCalls,
   coordinatorRetryBlockedBy,
   coordinatorTimeoutMs,
   coordinatorTokenLimit,
-  segmentOfNode,
+  segmentOfAgent,
 } from './coordinator.js';
 import {
   deriveLoopRuntime,
@@ -123,9 +124,9 @@ export interface ProjectActorOptions {
   resolveAgent: (ai: AiSpec, targetWorker?: string) => ResolvedAgentProfile;
   /** Owner-configured environment for script workers and AI prompts. */
   resolveEnvironment?: () => Record<string, string>;
-  /** Owner-configured absolute directories local node attempts may also write to. */
-  resolveWritableRoots?: () => AttemptWritableRoot[];
-  /** Runtime check used to park automated nodes whose target worker is absent. */
+  /** Owner-configured absolute directories local agent attempts may also write to. */
+  resolveContextPaths?: () => AttemptContextPath[];
+  /** Runtime check used to park automated agents whose target worker is absent. */
   workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
   workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
@@ -136,7 +137,7 @@ export interface ProjectActorOptions {
 export interface ProjectSnapshot {
   project: ProjectMeta;
   workflow: ProjectWorkflow;
-  nodes: Record<string, NodeState>;
+  agents: Record<string, AgentState>;
   loops: LoopSegmentRuntime[];
   comments: Record<string, Comment[]>;
   questions: Record<string, AgentQuestion[]>;
@@ -149,7 +150,7 @@ interface LoadedProject {
   meta: ProjectMeta;
   workflow: ProjectWorkflow;
   graph: WorkflowGraphInfo;
-  nodes: Map<string, NodeState>;
+  agents: Map<string, AgentState>;
   loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
   questions: Map<string, AgentQuestion[]>;
@@ -161,7 +162,7 @@ interface LoadedProject {
 
 interface DraftState {
   meta: ProjectMeta;
-  nodes: Map<string, NodeState>;
+  agents: Map<string, AgentState>;
   loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
   questions: Map<string, AgentQuestion[]>;
@@ -174,7 +175,7 @@ interface CommandContext {
   draft: DraftState;
   engine: EngineContext;
   records: Map<string, string>;
-  emit: (type: EventType, nodeId?: string, data?: Record<string, unknown>, round?: number) => void;
+  emit: (type: EventType, agentId?: string, data?: Record<string, unknown>, round?: number) => void;
 }
 
 interface JournalFile {
@@ -191,10 +192,10 @@ interface JournalEntry {
   files: JournalFile[];
 }
 
-function defaultNodeState(nodeId: string, now: string): NodeState {
+function defaultAgentState(agentId: string, now: string): AgentState {
   return {
-    schema: 'node-state/v1',
-    node_id: nodeId,
+    schema: 'agent-state/v1',
+    agent_id: agentId,
     status: 'not_run',
     round: 0,
     phase: null,
@@ -243,8 +244,8 @@ export class ProjectActor {
     return result;
   }
 
-  private nodeFile(nodeId: string): string {
-    return path.join(this.progressDir, 'nodes', nodeId, 'node.yaml');
+  private agentFile(agentId: string): string {
+    return path.join(this.progressDir, 'agents', agentId, 'agent.yaml');
   }
 
   private eventsFile(): string {
@@ -264,9 +265,133 @@ export class ProjectActor {
   // Initialization, recovery and loading
   // ---------------------------------------------------------------------------
 
+  /**
+   * Move pre-rename project files (`progress/nodes`, node-state fields, and
+   * event keys) to the Agent vocabulary while preserving project history.
+   */
+  private async migrateLegacyProjectFiles(): Promise<void> {
+    const legacyNodesDir = path.join(this.progressDir, 'nodes');
+    const agentsDir = path.join(this.progressDir, 'agents');
+    const existed = await fs
+      .access(legacyNodesDir)
+      .then(() => true)
+      .catch(() => false);
+    if (existed) {
+      const entries = await fs.readdir(legacyNodesDir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const oldFile = path.join(legacyNodesDir, entry.name, 'node.yaml');
+        const raw = await fs.readFile(oldFile, 'utf8').catch(() => null);
+        if (raw === null) continue;
+        let state: Record<string, unknown>;
+        try {
+          const parsed = YAML.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+          state = parsed as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (state.schema === 'node-state/v1') state.schema = 'agent-state/v1';
+        if (state.node_id !== undefined && state.agent_id === undefined) {
+          state.agent_id = state.node_id;
+          delete state.node_id;
+        }
+        await ensureDir(path.join(agentsDir, entry.name));
+        await atomicWrite(path.join(agentsDir, entry.name, 'agent.yaml'), toYaml(state));
+      }
+      await fs.rm(legacyNodesDir, { recursive: true, force: true });
+    }
+
+    const commentsDir = path.join(this.progressDir, 'comments');
+    for (const file of await fs.readdir(commentsDir).catch(() => [])) {
+      if (!file.endsWith('.json')) continue;
+      const abs = path.join(commentsDir, file);
+      try {
+        const parsed = JSON.parse(await fs.readFile(abs, 'utf8')) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        let changed = false;
+        for (const item of parsed) {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const comment = item as Record<string, unknown>;
+            if (comment.nodeId !== undefined && comment.agentId === undefined) {
+              comment.agentId = comment.nodeId;
+              delete comment.nodeId;
+              changed = true;
+            }
+          }
+        }
+        if (changed) await atomicWrite(abs, toJson(parsed));
+      } catch {
+        // Invalid comment files are reported by the normal load path.
+      }
+    }
+
+    const questionsDir = path.join(this.progressDir, 'questions');
+    for (const file of await fs.readdir(questionsDir).catch(() => [])) {
+      if (!file.endsWith('.json')) continue;
+      const abs = path.join(questionsDir, file);
+      try {
+        const parsed = JSON.parse(await fs.readFile(abs, 'utf8')) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        let changed = false;
+        for (const item of parsed) {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const question = item as Record<string, unknown>;
+            if (question.node_id !== undefined && question.agent_id === undefined) {
+              question.agent_id = question.node_id;
+              delete question.node_id;
+              changed = true;
+            }
+          }
+        }
+        if (changed) await atomicWrite(abs, toJson(parsed));
+      } catch {
+        // Invalid question files are reported by the normal load path.
+      }
+    }
+
+    const eventsRaw = await fs.readFile(this.eventsFile(), 'utf8').catch(() => null);
+    if (eventsRaw) {
+      let changed = false;
+      const lines = eventsRaw.split('\n').map((line) => {
+        if (!line.trim()) return line;
+        try {
+          const event = JSON.parse(line) as Record<string, unknown>;
+          if (typeof event.type === 'string' && event.type.startsWith('node.')) {
+            event.type = `agent.${event.type.slice('node.'.length)}`;
+            changed = true;
+          }
+          if (event.nodeId !== undefined && event.agentId === undefined) {
+            event.agentId = event.nodeId;
+            delete event.nodeId;
+            changed = true;
+          }
+          if (event.data && typeof event.data === 'object' && !Array.isArray(event.data)) {
+            const data = event.data as Record<string, unknown>;
+            if (data.target_node_id !== undefined && data.target_agent_id === undefined) {
+              data.target_agent_id = data.target_node_id;
+              delete data.target_node_id;
+              changed = true;
+            }
+            if (data.trigger_node_id !== undefined && data.trigger_agent_id === undefined) {
+              data.trigger_agent_id = data.trigger_node_id;
+              delete data.trigger_node_id;
+              changed = true;
+            }
+          }
+          return JSON.stringify(event);
+        } catch {
+          return line;
+        }
+      });
+      if (changed) await atomicWrite(this.eventsFile(), lines.join('\n'));
+    }
+  }
+
   async init(): Promise<void> {
+    await this.migrateLegacyProjectFiles();
     await ensureDir(path.join(this.workspaceDir, 'records'));
-    await ensureDir(path.join(this.progressDir, 'nodes'));
+    await ensureDir(path.join(this.progressDir, 'agents'));
     await ensureDir(path.join(this.progressDir, 'questions'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'attempts'));
@@ -277,45 +402,45 @@ export class ProjectActor {
 
     const state = this.state!;
     if (!state.corrupt) {
-      const activeNodes = [...state.nodes.values()].filter((n) => n.ai.active_attempt_id);
-      const activeCoordinators = [...state.nodes.values()].filter(
+      const activeAgents = [...state.agents.values()].filter((n) => n.ai.active_attempt_id);
+      const activeCoordinators = [...state.agents.values()].filter(
         (n) => n.coordinator.active_attempt_id,
       );
-      if (activeNodes.length > 0 || activeCoordinators.length > 0) {
+      if (activeAgents.length > 0 || activeCoordinators.length > 0) {
         await this.runCommand(
           (c) => {
-            for (const def of state.workflow.nodes) {
-              const node = c.draft.nodes.get(def.id);
-              if (!node) continue;
-              const attemptId = node.ai.active_attempt_id;
+            for (const def of state.workflow.agents) {
+              const agent = c.draft.agents.get(def.id);
+              if (!agent) continue;
+              const attemptId = agent.ai.active_attempt_id;
               if (attemptId) {
                 this.closeOpenQuestions(
                   c,
-                  node.node_id,
+                  agent.agent_id,
                   'service_restart',
                   (question) => question.attempt_id === attemptId,
                 );
-                if (node.phase === 'awaiting_answer') {
-                  setNodePhase(c.engine, node, 'ai_drafting', null);
+                if (agent.phase === 'awaiting_answer') {
+                  setAgentPhase(c.engine, agent, 'ai_drafting', null);
                 }
-                node.ai.active_attempt_id = null;
+                agent.ai.active_attempt_id = null;
                 c.emit(
-                  'node.ai.attempt_finished',
-                  node.node_id,
+                  'agent.ai.attempt_finished',
+                  agent.agent_id,
                   {
-                    attempt: node.ai.attempt,
+                    attempt: agent.ai.attempt,
                     status: 'failed',
                     code: 'agent_lost_on_restart',
                     attempt_id: attemptId,
                   },
-                  node.round,
+                  agent.round,
                 );
-                failNode(c.engine, node, 'agent_failed');
+                failAgent(c.engine, agent, 'agent_failed');
               }
-              const coordinatorAttemptId = node.coordinator.active_attempt_id;
+              const coordinatorAttemptId = agent.coordinator.active_attempt_id;
               if (coordinatorAttemptId) {
-                node.coordinator.active_attempt_id = null;
-                node.coordinator.last_error = {
+                agent.coordinator.active_attempt_id = null;
+                agent.coordinator.last_error = {
                   code: 'coordinator_lost_on_restart',
                   message: 'coordinator attempt was lost on service restart',
                   at: c.now,
@@ -323,13 +448,13 @@ export class ProjectActor {
                 };
                 c.emit(
                   'coordinator.failed',
-                  node.node_id,
+                  agent.agent_id,
                   {
                     attempt_id: coordinatorAttemptId,
                     code: 'coordinator_lost_on_restart',
                     message: 'coordinator attempt was lost on service restart',
                   },
-                  node.round,
+                  agent.round,
                 );
               }
             }
@@ -389,26 +514,26 @@ export class ProjectActor {
     }
   }
 
-  /** Re-check nodes parked because no worker was available. */
+  /** Re-check agents parked because no worker was available. */
   async wakeWaitingForWorkers(): Promise<void> {
     await this.runCommand(
       (c) => {
-        for (const node of c.draft.nodes.values()) {
+        for (const agent of c.draft.agents.values()) {
           if (
-            node.status !== 'running' ||
-            node.phase !== 'waiting_for_worker' ||
-            node.waiting_reason !== 'worker_unavailable'
+            agent.status !== 'running' ||
+            agent.phase !== 'waiting_for_worker' ||
+            agent.waiting_reason !== 'worker_unavailable'
           ) {
             continue;
           }
-          const def = nodeDef(c.engine, node.node_id);
+          const def = agentDef(c.engine, agent.agent_id);
           const target = def.worker ?? 'local';
           if (
             target === 'local' ||
             !this.options.workerAvailable ||
             this.options.workerAvailable(target)
           ) {
-            setNodePhase(c.engine, node, 'ai_drafting', null);
+            setAgentPhase(c.engine, agent, 'ai_drafting', null);
           }
         }
       },
@@ -416,44 +541,44 @@ export class ProjectActor {
     );
   }
 
-  /** The execution worker configured for a workflow node. */
-  workerTarget(nodeId: string): string {
+  /** The execution worker configured for a workflow agent. */
+  workerTarget(agentId: string): string {
     const state = this.requireLoaded();
-    const def = state.workflow.nodes.find((node) => node.id === nodeId);
+    const def = state.workflow.agents.find((agent) => agent.id === agentId);
     return def?.worker ?? 'local';
   }
 
-  /** Park a queued node when its target worker is no longer able to run it. */
-  async parkForWorker(nodeId: string, round: number): Promise<void> {
+  /** Park a queued agent when its target worker is no longer able to run it. */
+  async parkForWorker(agentId: string, round: number): Promise<void> {
     await this.runCommand(
       (c) => {
-        const node = c.draft.nodes.get(nodeId);
+        const agent = c.draft.agents.get(agentId);
         if (
-          !node ||
-          node.status !== 'running' ||
-          node.phase !== 'ai_drafting' ||
-          node.round !== round ||
-          node.ai.active_attempt_id
+          !agent ||
+          agent.status !== 'running' ||
+          agent.phase !== 'ai_drafting' ||
+          agent.round !== round ||
+          agent.ai.active_attempt_id
         ) {
           return;
         }
-        setNodePhase(c.engine, node, 'waiting_for_worker', 'worker_unavailable');
+        setAgentPhase(c.engine, agent, 'waiting_for_worker', 'worker_unavailable');
       },
       { actor: { kind: 'system', id: 'scheduler' } },
     );
   }
 
-  async cancelWaitingForWorker(nodeId: string, expectedRevision: number): Promise<void> {
+  async cancelWaitingForWorker(agentId: string, expectedRevision: number): Promise<void> {
     await this.runCommand(
       (c) => {
-        const node = this.requireNode(c, nodeId);
-        this.assertNodeRevision(node, expectedRevision);
-        if (node.status !== 'running' || node.phase !== 'waiting_for_worker') {
-          throw stateConflict('only a node waiting for a worker can be cancelled', {
-            phase: node.phase,
+        const agent = this.requireAgent(c, agentId);
+        this.assertAgentRevision(agent, expectedRevision);
+        if (agent.status !== 'running' || agent.phase !== 'waiting_for_worker') {
+          throw stateConflict('only an agent waiting for a worker can be cancelled', {
+            phase: agent.phase,
           });
         }
-        failNode(c.engine, node, 'dispatch_cancelled');
+        failAgent(c.engine, agent, 'dispatch_cancelled');
       },
       { actor: { kind: 'owner', id: this.requireLoaded().meta.owner.id } },
     );
@@ -461,7 +586,7 @@ export class ProjectActor {
 
   /**
    * Stop a running workflow-level loop immediately. Active attempts are
-   * aborted, running nodes fail with `loop_stopped`, and the loop will not
+   * aborted, running agents fail with `loop_stopped`, and the loop will not
    * advance or release its handoffs. An owner retry in the same segment
    * resumes the current iteration and clears the stop.
    */
@@ -483,61 +608,61 @@ export class ProjectActor {
           status: loop.status,
         });
       }
-      const nodeAttemptIds: string[] = [];
+      const agentAttemptIds: string[] = [];
       const coordinatorAttemptIds: string[] = [];
       const closedQuestions: Array<{ id: string; reason: string | null }> = [];
-      const defs = c.engine.workflow.nodes.filter(
-        (def) => segmentOfNode(def) === segment,
+      const defs = c.engine.workflow.agents.filter(
+        (def) => segmentOfAgent(def) === segment,
       );
       const stoppedIteration = loop.iteration;
 
       for (const def of defs) {
-        const node = c.draft.nodes.get(def.id);
-        if (!node) continue;
-        const attemptId = node.ai.active_attempt_id;
+        const agent = c.draft.agents.get(def.id);
+        if (!agent) continue;
+        const attemptId = agent.ai.active_attempt_id;
         if (attemptId) {
           const closed = this.closeOpenQuestions(
             c,
-            node.node_id,
+            agent.agent_id,
             'stopped_by_owner',
             (question) => question.attempt_id === attemptId,
           );
           for (const question of closed) {
             closedQuestions.push({ id: question.id, reason: question.close_reason });
           }
-          node.ai.active_attempt_id = null;
-          nodeAttemptIds.push(attemptId);
+          agent.ai.active_attempt_id = null;
+          agentAttemptIds.push(attemptId);
           c.emit(
-            'node.ai.attempt_finished',
-            node.node_id,
+            'agent.ai.attempt_finished',
+            agent.agent_id,
             {
-              attempt: node.ai.attempt,
+              attempt: agent.ai.attempt,
               status: 'failed',
               code: 'loop_stopped',
               attempt_id: attemptId,
             },
-            node.round,
+            agent.round,
           );
         }
-        const coordinatorAttemptId = node.coordinator.active_attempt_id;
+        const coordinatorAttemptId = agent.coordinator.active_attempt_id;
         if (coordinatorAttemptId) {
-          node.coordinator.active_attempt_id = null;
+          agent.coordinator.active_attempt_id = null;
           coordinatorAttemptIds.push(coordinatorAttemptId);
           c.emit(
             'coordinator.failed',
-            node.node_id,
+            agent.agent_id,
             {
               attempt_id: coordinatorAttemptId,
               code: 'loop_stopped',
               message: 'coordinator attempt was stopped by the owner',
             },
-            node.round,
+            agent.round,
           );
         }
-        if (node.status === 'running') {
-          failNode(c.engine, node, 'loop_stopped');
+        if (agent.status === 'running') {
+          failAgent(c.engine, agent, 'loop_stopped');
         }
-        const remaining = this.closeOpenQuestions(c, node.node_id, 'stopped_by_owner');
+        const remaining = this.closeOpenQuestions(c, agent.agent_id, 'stopped_by_owner');
         for (const question of remaining) {
           closedQuestions.push({ id: question.id, reason: question.close_reason });
         }
@@ -551,7 +676,7 @@ export class ProjectActor {
         iteration: stoppedIteration,
         count: loop.count,
       });
-      return { nodeAttemptIds, coordinatorAttemptIds, closedQuestions };
+      return { agentAttemptIds, coordinatorAttemptIds, closedQuestions };
     });
     this.completeRetryAbort(outcome);
   }
@@ -609,13 +734,34 @@ export class ProjectActor {
       delete workflowData.source_workflow;
       workflowMigrated = true;
     }
-    if (Array.isArray(workflowData.nodes)) {
-      for (const item of workflowData.nodes) {
+    if (workflowData.agents === undefined && Array.isArray(workflowData.nodes)) {
+      workflowData.agents = workflowData.nodes;
+      delete workflowData.nodes;
+      workflowMigrated = true;
+    } else if (Array.isArray(workflowData.nodes)) {
+      delete workflowData.nodes;
+      workflowMigrated = true;
+    }
+    const workflowBeforeVocabulary = JSON.stringify(workflowData);
+    migrateAgentVocabulary(workflowData);
+    if (JSON.stringify(workflowData) !== workflowBeforeVocabulary) workflowMigrated = true;
+    if (Array.isArray(workflowData.agents)) {
+      for (const item of workflowData.agents) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const node = item as Record<string, unknown>;
-        if (node.card !== undefined && node.node_ref === undefined) {
-          node.node_ref = node.card;
-          delete node.card;
+        const agent = item as Record<string, unknown>;
+        if (agent.card !== undefined && agent.agent_ref === undefined) {
+          agent.agent_ref = agent.card;
+          delete agent.card;
+          workflowMigrated = true;
+        }
+        if (agent.node_ref !== undefined && agent.agent_ref === undefined) {
+          agent.agent_ref = agent.node_ref;
+          delete agent.node_ref;
+          workflowMigrated = true;
+        }
+        if (agent.source_node !== undefined && agent.source_agent === undefined) {
+          agent.source_agent = agent.source_node;
+          delete agent.source_node;
           workflowMigrated = true;
         }
       }
@@ -645,7 +791,7 @@ export class ProjectActor {
     workflow = normalizeProjectLoops(workflow);
     const corrupt = sha256(workflowRaw) !== meta.workflow_sha256;
     const graph = analyzeGraph(
-      workflow.nodes.map((n) => n.id),
+      workflow.agents.map((n) => n.id),
       workflow.edges,
     );
     if (!graph) {
@@ -653,28 +799,28 @@ export class ProjectActor {
     }
 
     const now = this.now();
-    const nodes = new Map<string, NodeState>();
-    for (const def of workflow.nodes) {
-      let node: NodeState;
+    const agents = new Map<string, AgentState>();
+    for (const def of workflow.agents) {
+      let agent: AgentState;
       try {
-        const raw = await fs.readFile(this.nodeFile(def.id), 'utf8');
-        node = nodeStateSchema.parse(YAML.parse(raw));
+        const raw = await fs.readFile(this.agentFile(def.id), 'utf8');
+        agent = agentStateSchema.parse(YAML.parse(raw));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-          node = defaultNodeState(def.id, now);
+          agent = defaultAgentState(def.id, now);
         } else {
           throw new AppError(
             'internal_error',
-            `node state is invalid for ${def.id}: ${(err as Error).message}`,
+            `agent state is invalid for ${def.id}: ${(err as Error).message}`,
             undefined,
             500,
           );
         }
       }
-      if (node.node_id !== def.id) {
-        throw new AppError('internal_error', `node state file id mismatch for ${def.id}`, undefined, 500);
+      if (agent.agent_id !== def.id) {
+        throw new AppError('internal_error', `agent state file id mismatch for ${def.id}`, undefined, 500);
       }
-      nodes.set(def.id, node);
+      agents.set(def.id, agent);
     }
 
     let loopState: ReturnType<typeof loopStateFileSchema.parse> | null = null;
@@ -702,12 +848,12 @@ export class ProjectActor {
           ...(config?.budget ? { budget: config.budget } : {}),
         });
       } else {
-        loops.set(segment, deriveLoopRuntime(workflow, nodes, segment, config, now));
+        loops.set(segment, deriveLoopRuntime(workflow, agents, segment, config, now));
       }
     }
 
     const comments = new Map<string, Comment[]>();
-    for (const def of workflow.nodes) {
+    for (const def of workflow.agents) {
       let list: Comment[] = [];
       try {
         const raw = await fs.readFile(path.join(this.progressDir, 'comments', `${def.id}.json`), 'utf8');
@@ -726,7 +872,7 @@ export class ProjectActor {
     }
 
     const questions = new Map<string, AgentQuestion[]>();
-    for (const def of workflow.nodes) {
+    for (const def of workflow.agents) {
       let list: AgentQuestion[] = [];
       try {
         const raw = await fs.readFile(
@@ -745,10 +891,10 @@ export class ProjectActor {
         }
       }
       for (const question of list) {
-        if (question.node_id !== def.id) {
+        if (question.agent_id !== def.id) {
           throw new AppError(
             'internal_error',
-            `question ${question.id} belongs to ${question.node_id}, not ${def.id}`,
+            `question ${question.id} belongs to ${question.agent_id}, not ${def.id}`,
             undefined,
             500,
           );
@@ -780,7 +926,7 @@ export class ProjectActor {
         );
       }
     }
-    for (const def of workflow.nodes) {
+    for (const def of workflow.agents) {
       for (const skillId of def.ai?.skills ?? []) {
         if (!skills.has(skillId)) {
           throw new AppError(
@@ -794,12 +940,12 @@ export class ProjectActor {
     }
 
     const lastSeq = await this.readLastSeq();
-    const inbox = buildInbox(meta, workflow, nodes, now, questions);
+    const inbox = buildInbox(meta, workflow, agents, now, questions);
     this.state = {
       meta,
       workflow,
       graph,
-      nodes,
+      agents,
       loops,
       comments,
       questions,
@@ -816,19 +962,19 @@ export class ProjectActor {
     const inbox = buildInbox(
       state.meta,
       state.workflow,
-      state.nodes,
+      state.agents,
       this.now(),
       state.questions,
     );
     state.inbox = inbox;
     if (state.corrupt) return;
     await atomicWrite(path.join(this.progressDir, 'inbox', 'inbox.json'), toJson(inbox));
-    for (const def of state.workflow.nodes) {
-      const node = state.nodes.get(def.id);
-      if (!node?.last_decision) continue;
+    for (const def of state.workflow.agents) {
+      const agent = state.agents.get(def.id);
+      if (!agent?.last_decision) continue;
       await atomicWrite(
         path.join(this.workspaceDir, 'records', `${def.id}.md`),
-        buildRecord(state.meta, def, node),
+        buildRecord(state.meta, def, agent),
       );
     }
   }
@@ -859,7 +1005,7 @@ export class ProjectActor {
   private cloneDraft(state: LoadedProject): DraftState {
     return {
       meta: structuredClone(state.meta),
-      nodes: new Map([...state.nodes].map(([id, node]) => [id, structuredClone(node)])),
+      agents: new Map([...state.agents].map(([id, agent]) => [id, structuredClone(agent)])),
       loops: new Map(
         [...state.loops].map(([id, loop]) => [id, structuredClone(loop)]),
       ),
@@ -871,7 +1017,7 @@ export class ProjectActor {
   }
 
   private makeEngine(
-    draftNodes: Map<string, NodeState>,
+    draftAgents: Map<string, AgentState>,
     emit: EngineContext['emit'],
     now: string,
   ): EngineContext {
@@ -882,7 +1028,7 @@ export class ProjectActor {
     return {
       workflow: state.workflow,
       graph: state.graph,
-      nodes: draftNodes,
+      agents: draftAgents,
       loops: this.requireLoaded().loops,
       probe,
       now: () => now,
@@ -908,12 +1054,12 @@ export class ProjectActor {
       const draft = this.cloneDraft(state);
       const events: ProjectEvent[] = [];
       let seq = state.lastSeq;
-      const emit: CommandContext['emit'] = (type, nodeId, data, round) => {
+      const emit: CommandContext['emit'] = (type, agentId, data, round) => {
         seq += 1;
-        events.push({ seq, commandId, at: now, actor, type, nodeId, round, data });
+        events.push({ seq, commandId, at: now, actor, type, agentId, round, data });
       };
       const records = new Map<string, string>();
-      const engine = this.makeEngine(draft.nodes, emit, now);
+      const engine = this.makeEngine(draft.agents, emit, now);
       engine.loops = draft.loops;
       const ctx: CommandContext = { commandId, actor, now, draft, engine, records, emit };
       const result = await fn(ctx);
@@ -931,25 +1077,25 @@ export class ProjectActor {
   ): Promise<void> {
     const state = this.requireLoaded();
     const files: JournalFile[] = [];
-    const changedNodeIds: string[] = [];
+    const changedAgentIds: string[] = [];
     let changed = false;
 
-    for (const [id, node] of draft.nodes) {
-      const old = state.nodes.get(id);
+    for (const [id, agent] of draft.agents) {
+      const old = state.agents.get(id);
       if (!old) {
         changed = true;
-        node.revision = node.revision + 1;
-        node.updated_at = info.at;
-        changedNodeIds.push(id);
-        files.push({ path: `progress/nodes/${id}/node.yaml`, content: toYaml(node) });
+        agent.revision = agent.revision + 1;
+        agent.updated_at = info.at;
+        changedAgentIds.push(id);
+        files.push({ path: `progress/agents/${id}/agent.yaml`, content: toYaml(agent) });
         continue;
       }
-      if (JSON.stringify(old) !== JSON.stringify(node)) {
-        node.revision = old.revision + 1;
-        node.updated_at = info.at;
+      if (JSON.stringify(old) !== JSON.stringify(agent)) {
+        agent.revision = old.revision + 1;
+        agent.updated_at = info.at;
         changed = true;
-        changedNodeIds.push(id);
-        files.push({ path: `progress/nodes/${id}/node.yaml`, content: toYaml(node) });
+        changedAgentIds.push(id);
+        files.push({ path: `progress/agents/${id}/agent.yaml`, content: toYaml(agent) });
       }
     }
 
@@ -977,8 +1123,8 @@ export class ProjectActor {
     }
 
     let workspaceChanged = false;
-    for (const [nodeId, content] of records) {
-      files.push({ path: `workspace/records/${nodeId}.md`, content });
+    for (const [agentId, content] of records) {
+      files.push({ path: `workspace/records/${agentId}.md`, content });
       changed = true;
       workspaceChanged = true;
     }
@@ -990,7 +1136,7 @@ export class ProjectActor {
     const inbox = buildInbox(
       draft.meta,
       state.workflow,
-      draft.nodes,
+      draft.agents,
       info.at,
       draft.questions,
     );
@@ -1041,7 +1187,7 @@ export class ProjectActor {
     await fs.rm(journalPath).catch(() => undefined);
 
     state.meta = draft.meta;
-    state.nodes = draft.nodes;
+    state.agents = draft.agents;
     state.loops = draft.loops;
     state.comments = draft.comments;
     state.questions = draft.questions;
@@ -1049,7 +1195,7 @@ export class ProjectActor {
     state.inbox = inbox;
 
     this.afterCommit({
-      changedNodeIds,
+      changedAgentIds,
       workspaceChanged,
       events,
       at: info.at,
@@ -1057,7 +1203,7 @@ export class ProjectActor {
   }
 
   private afterCommit(info: {
-    changedNodeIds: string[];
+    changedAgentIds: string[];
     workspaceChanged: boolean;
     events: ProjectEvent[];
     at: string;
@@ -1073,8 +1219,8 @@ export class ProjectActor {
       }
     };
     sse({ type: 'project.changed', projectId });
-    for (const nodeId of info.changedNodeIds) {
-      sse({ type: 'project.node.changed', projectId, nodeId });
+    for (const agentId of info.changedAgentIds) {
+      sse({ type: 'project.agent.changed', projectId, agentId });
     }
     if (info.workspaceChanged) {
       sse({ type: 'workspace.changed', projectId });
@@ -1082,7 +1228,7 @@ export class ProjectActor {
     sse({ type: 'inbox.changed', projectId });
     if (
       info.events.some(
-        (e) => e.type.startsWith('node.ai.') || e.type.startsWith('coordinator.'),
+        (e) => e.type.startsWith('agent.ai.') || e.type.startsWith('coordinator.'),
       )
     ) {
       sse({ type: 'attempt.changed', projectId });
@@ -1094,31 +1240,31 @@ export class ProjectActor {
   private enqueuePendingAi(): void {
     const state = this.state;
     if (!state || state.corrupt) return;
-    for (const node of state.nodes.values()) {
+    for (const agent of state.agents.values()) {
       if (
-        node.status === 'running' &&
-        node.phase === 'ai_drafting' &&
-        !node.ai.active_attempt_id
+        agent.status === 'running' &&
+        agent.phase === 'ai_drafting' &&
+        !agent.ai.active_attempt_id
       ) {
-        this.options.scheduler.enqueue(state.meta.id, node.node_id, node.round);
+        this.options.scheduler.enqueue(state.meta.id, agent.agent_id, agent.round);
       }
     }
   }
 
   private enqueueCoordinatorsForEvents(events: ProjectEvent[]): void {
     for (const event of events) {
-      if (event.type !== 'node.failed' || !event.nodeId) continue;
-      this.enqueueCoordinatorIfEligible(event.nodeId);
+      if (event.type !== 'agent.failed' || !event.agentId) continue;
+      this.enqueueCoordinatorIfEligible(event.agentId);
     }
   }
 
-  private enqueueCoordinatorIfEligible(nodeId: string): void {
+  private enqueueCoordinatorIfEligible(agentId: string): void {
     const state = this.state;
     if (!state || state.corrupt) return;
-    const node = state.nodes.get(nodeId);
-    const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
-    if (!node || !def || node.status !== 'failed') return;
-    const loop = state.loops.get(segmentOfNode(def));
+    const agent = state.agents.get(agentId);
+    const def = state.workflow.agents.find((candidate) => candidate.id === agentId);
+    if (!agent || !def || agent.status !== 'failed') return;
+    const loop = state.loops.get(segmentOfAgent(def));
     if (loop?.status === 'failed') return;
     if (
       loop?.budget?.max_calls !== undefined &&
@@ -1132,13 +1278,13 @@ export class ProjectActor {
     ) {
       return;
     }
-    if (node.coordinator.active_attempt_id) return;
-    const coordinator = coordinatorForNode(state.workflow, def);
+    if (agent.coordinator.active_attempt_id) return;
+    const coordinator = coordinatorForAgent(state.workflow, def);
     if (!coordinator) return;
-    if (node.coordinator.calls >= coordinatorMaxCalls(coordinator)) return;
+    if (agent.coordinator.calls >= coordinatorMaxCalls(coordinator)) return;
     const tokenLimit = coordinatorTokenLimit(coordinator);
-    if (tokenLimit !== undefined && node.coordinator.tokens >= tokenLimit) return;
-    this.options.scheduler.enqueueCoordinator(state.meta.id, nodeId);
+    if (tokenLimit !== undefined && agent.coordinator.tokens >= tokenLimit) return;
+    this.options.scheduler.enqueueCoordinator(state.meta.id, agentId);
   }
 
   // ---------------------------------------------------------------------------
@@ -1150,8 +1296,8 @@ export class ProjectActor {
     return {
       project: structuredClone(state.meta),
       workflow: structuredClone(state.workflow),
-      nodes: Object.fromEntries(
-        [...state.nodes].map(([id, node]) => [id, structuredClone(node)]),
+      agents: Object.fromEntries(
+        [...state.agents].map(([id, agent]) => [id, structuredClone(agent)]),
       ),
       loops: loopSegments(state.workflow).map((segment) => {
         const loop = state.loops.get(segment);
@@ -1166,13 +1312,13 @@ export class ProjectActor {
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
       ),
       inbox: structuredClone(state.inbox),
-      status: deriveProjectStatus(state.nodes.values()),
+      status: deriveProjectStatus(state.agents.values()),
       corrupt: state.corrupt,
     };
   }
 
-  getNode(nodeId: string): NodeState | undefined {
-    return this.getSnapshot().nodes[nodeId];
+  getAgent(agentId: string): AgentState | undefined {
+    return this.getSnapshot().agents[agentId];
   }
 
   getProjectDir(): string {
@@ -1211,17 +1357,17 @@ export class ProjectActor {
   // Owner actions
   // ---------------------------------------------------------------------------
 
-  private requireNode(ctx: CommandContext, nodeId: string): NodeState {
-    const node = ctx.draft.nodes.get(nodeId);
-    if (!node) throw notFound(`node not found: ${nodeId}`);
-    return node;
+  private requireAgent(ctx: CommandContext, agentId: string): AgentState {
+    const agent = ctx.draft.agents.get(agentId);
+    if (!agent) throw notFound(`agent not found: ${agentId}`);
+    return agent;
   }
 
-  private assertNodeRevision(node: NodeState, expected: number): void {
-    if (node.revision !== expected) {
-      throw revisionConflict('node revision mismatch', {
+  private assertAgentRevision(agent: AgentState, expected: number): void {
+    if (agent.revision !== expected) {
+      throw revisionConflict('agent revision mismatch', {
         expected,
-        actual: node.revision,
+        actual: agent.revision,
       });
     }
   }
@@ -1237,35 +1383,35 @@ export class ProjectActor {
       if (c.draft.meta.started_at) {
         throw stateConflict('project has already been started');
       }
-      if (![...c.draft.nodes.values()].every((n) => n.status === 'not_run')) {
-        throw stateConflict('project can only be started while every node is not_run');
+      if (![...c.draft.agents.values()].every((n) => n.status === 'not_run')) {
+        throw stateConflict('project can only be started while every agent is not_run');
       }
       c.draft.meta.started_at = c.now;
       c.emit('project.started', undefined, { started_at: c.now });
-      startProjectNodes(c.engine);
+      startProjectAgents(c.engine);
     });
   }
 
-  async submit(nodeId: string, expectedRevision: number): Promise<void> {
+  async submit(agentId: string, expectedRevision: number): Promise<void> {
     await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      const def = nodeDef(c.engine, nodeId);
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'owner_submit') {
-        throw preconditionFailed('Submit is only valid for owner_submit nodes', {
+        throw preconditionFailed('Submit is only valid for owner_submit agents', {
           pass_method: def.pass_method,
         });
       }
-      if (node.status !== 'running') {
-        throw stateConflict('Submit requires a running node', { status: node.status });
+      if (agent.status !== 'running') {
+        throw stateConflict('Submit requires a running agent', { status: agent.status });
       }
       if (
-        node.phase === 'ai_drafting' ||
-        node.phase === 'awaiting_answer' ||
-        node.phase === 'waiting_for_worker'
+        agent.phase === 'ai_drafting' ||
+        agent.phase === 'awaiting_answer' ||
+        agent.phase === 'waiting_for_worker'
       ) {
         throw stateConflict('Submit is not available while AI is running', {
-          phase: node.phase,
+          phase: agent.phase,
         });
       }
       if ((def.worker ?? 'local') === 'local') {
@@ -1273,24 +1419,24 @@ export class ProjectActor {
           throw preconditionFailed('required inputs are missing');
         }
       }
-      passNode(c.engine, node, 'owner_submit');
+      passAgent(c.engine, agent, 'owner_submit');
     });
   }
 
-  async approve(nodeId: string, expectedRevision: number, comment?: string): Promise<void> {
+  async approve(agentId: string, expectedRevision: number, comment?: string): Promise<void> {
     await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      const def = nodeDef(c.engine, nodeId);
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'review') {
-        throw preconditionFailed('Approve is only valid for review nodes', {
+        throw preconditionFailed('Approve is only valid for review agents', {
           pass_method: def.pass_method,
         });
       }
-      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
-        throw stateConflict('Approve requires a review node awaiting review', {
-          status: node.status,
-          phase: node.phase,
+      if (agent.status !== 'running' || agent.phase !== 'awaiting_review') {
+        throw stateConflict('Approve requires a review agent awaiting review', {
+          status: agent.status,
+          phase: agent.phase,
         });
       }
       if ((def.worker ?? 'local') === 'local') {
@@ -1298,52 +1444,52 @@ export class ProjectActor {
           throw preconditionFailed('required inputs are missing');
         }
       }
-      this.applyDecision(c, node, def, 'approve', comment);
-      c.emit('review.approved', node.node_id, { comment: comment?.trim() || null }, node.round);
-      passNode(c.engine, node, 'owner', { decision: 'approve' });
+      this.applyDecision(c, agent, def, 'approve', comment);
+      c.emit('review.approved', agent.agent_id, { comment: comment?.trim() || null }, agent.round);
+      passAgent(c.engine, agent, 'owner', { decision: 'approve' });
     });
   }
 
-  async reject(nodeId: string, expectedRevision: number, comment?: string): Promise<void> {
+  async reject(agentId: string, expectedRevision: number, comment?: string): Promise<void> {
     await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      const def = nodeDef(c.engine, nodeId);
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'review') {
-        throw preconditionFailed('Reject is only valid for review nodes', {
+        throw preconditionFailed('Reject is only valid for review agents', {
           pass_method: def.pass_method,
         });
       }
-      if (node.status !== 'running' || node.phase !== 'awaiting_review') {
-        throw stateConflict('Reject requires a review node awaiting review', {
-          status: node.status,
-          phase: node.phase,
+      if (agent.status !== 'running' || agent.phase !== 'awaiting_review') {
+        throw stateConflict('Reject requires a review agent awaiting review', {
+          status: agent.status,
+          phase: agent.phase,
         });
       }
-      this.applyDecision(c, node, def, 'reject', comment);
-      c.emit('review.rejected', node.node_id, { comment: comment?.trim() || null }, node.round);
-      failNode(c.engine, node, 'rejected');
+      this.applyDecision(c, agent, def, 'reject', comment);
+      c.emit('review.rejected', agent.agent_id, { comment: comment?.trim() || null }, agent.round);
+      failAgent(c.engine, agent, 'rejected');
     });
   }
 
-  async retry(nodeId: string, expectedRevision: number, note?: string): Promise<void> {
+  async retry(agentId: string, expectedRevision: number, note?: string): Promise<void> {
     const outcome = await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      if (node.status === 'not_run') {
-        throw stateConflict('Retry requires a node that has already run', {
-          status: node.status,
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      if (agent.status === 'not_run') {
+        throw stateConflict('Retry requires an agent that has already run', {
+          status: agent.status,
         });
       }
-      if (node.status === 'running') {
-        throw stateConflict('Stop the running node before retrying it', {
-          status: node.status,
-          phase: node.phase,
+      if (agent.status === 'running') {
+        throw stateConflict('Stop the running agent before retrying it', {
+          status: agent.status,
+          phase: agent.phase,
         });
       }
-      const affected = c.engine.graph.downstream.get(nodeId) ?? [nodeId];
+      const affected = c.engine.graph.downstream.get(agentId) ?? [agentId];
       const abort = this.detachRetryAttempts(c, affected);
-      applyRetry(c.engine, nodeId, {
+      applyRetry(c.engine, agentId, {
         by: 'owner',
         note,
         resetCoordinatorBudget: true,
@@ -1354,29 +1500,29 @@ export class ProjectActor {
   }
 
   /**
-   * Capture running attempts and open questions under nodes that a retry will
+   * Capture running attempts and open questions under agents that a retry will
    * reset. The caller aborts them after the state command commits.
    */
   private detachRetryAttempts(
     c: CommandContext,
     affectedIds: string[],
   ): {
-    nodeAttemptIds: string[];
+    agentAttemptIds: string[];
     coordinatorAttemptIds: string[];
     closedQuestions: Array<{ id: string; reason: string | null }>;
   } {
-    const nodeAttemptIds: string[] = [];
+    const agentAttemptIds: string[] = [];
     const coordinatorAttemptIds: string[] = [];
     const closedQuestions: Array<{ id: string; reason: string | null }> = [];
     for (const id of affectedIds) {
-      const node = c.draft.nodes.get(id);
-      if (!node) continue;
-      const attemptId = node.ai.active_attempt_id;
+      const agent = c.draft.agents.get(id);
+      if (!agent) continue;
+      const attemptId = agent.ai.active_attempt_id;
       if (attemptId) {
-        nodeAttemptIds.push(attemptId);
+        agentAttemptIds.push(attemptId);
         const closed = this.closeOpenQuestions(
           c,
-          node.node_id,
+          agent.agent_id,
           'attempt_aborted',
           (question) => question.attempt_id === attemptId,
         );
@@ -1384,41 +1530,41 @@ export class ProjectActor {
           closedQuestions.push({ id: question.id, reason: question.close_reason });
         }
         c.emit(
-          'node.ai.attempt_finished',
-          node.node_id,
+          'agent.ai.attempt_finished',
+          agent.agent_id,
           {
-            attempt: node.ai.attempt,
+            attempt: agent.ai.attempt,
             status: 'failed',
             code: 'aborted_by_retry',
             attempt_id: attemptId,
           },
-          node.round,
+          agent.round,
         );
       }
-      const coordinatorAttemptId = node.coordinator.active_attempt_id;
+      const coordinatorAttemptId = agent.coordinator.active_attempt_id;
       if (coordinatorAttemptId) {
         coordinatorAttemptIds.push(coordinatorAttemptId);
         c.emit(
           'coordinator.failed',
-          node.node_id,
+          agent.agent_id,
           {
             attempt_id: coordinatorAttemptId,
             code: 'aborted_by_retry',
             message: 'coordinator attempt was superseded by a retry',
           },
-          node.round,
+          agent.round,
         );
       }
     }
-    return { nodeAttemptIds, coordinatorAttemptIds, closedQuestions };
+    return { agentAttemptIds, coordinatorAttemptIds, closedQuestions };
   }
 
   private completeRetryAbort(outcome: {
-    nodeAttemptIds: string[];
+    agentAttemptIds: string[];
     coordinatorAttemptIds: string[];
     closedQuestions: Array<{ id: string; reason: string | null }>;
   }): void {
-    for (const attemptId of outcome.nodeAttemptIds) {
+    for (const attemptId of outcome.agentAttemptIds) {
       this.options.attempts.revoke(attemptId);
       this.options.scheduler.abortAttempt?.(attemptId);
     }
@@ -1435,7 +1581,7 @@ export class ProjectActor {
     }
   }
 
-  async triggerCoordinator(nodeId: string, expectedRevision: number): Promise<void> {
+  async triggerCoordinator(agentId: string, expectedRevision: number): Promise<void> {
     await this.enqueueSerial(async () => {
       const state = this.requireLoaded();
       if (state.corrupt) {
@@ -1443,27 +1589,27 @@ export class ProjectActor {
           'project configuration is corrupt (workflow digest mismatch); the project is read-only',
         );
       }
-      const node = state.nodes.get(nodeId);
-      if (!node) throw notFound(`node not found: ${nodeId}`);
-      if (node.revision !== expectedRevision) {
-        throw revisionConflict('node revision mismatch', {
+      const agent = state.agents.get(agentId);
+      if (!agent) throw notFound(`agent not found: ${agentId}`);
+      if (agent.revision !== expectedRevision) {
+        throw revisionConflict('agent revision mismatch', {
           expected: expectedRevision,
-          actual: node.revision,
+          actual: agent.revision,
         });
       }
-      if (node.status !== 'failed') {
-        throw stateConflict('Coordinator can only be asked about a failed node', {
-          status: node.status,
+      if (agent.status !== 'failed') {
+        throw stateConflict('Coordinator can only be asked about a failed agent', {
+          status: agent.status,
         });
       }
-      if (node.coordinator.active_attempt_id) {
-        throw stateConflict('A coordinator attempt is already running for this node');
+      if (agent.coordinator.active_attempt_id) {
+        throw stateConflict('A coordinator attempt is already running for this agent');
       }
-      const def = state.workflow.nodes.find((candidate) => candidate.id === nodeId);
-      if (!def) throw notFound(`node definition not found: ${nodeId}`);
-      const coordinator = coordinatorForNode(state.workflow, def);
+      const def = state.workflow.agents.find((candidate) => candidate.id === agentId);
+      if (!def) throw notFound(`agent definition not found: ${agentId}`);
+      const coordinator = coordinatorForAgent(state.workflow, def);
       if (!coordinator) throw stateConflict('this workflow has no coordinator');
-      const loop = state.loops.get(segmentOfNode(def));
+      const loop = state.loops.get(segmentOfAgent(def));
       if (loop?.status === 'failed') {
         throw stateConflict('this workflow loop was stopped', {
           segment: loop.segment,
@@ -1491,57 +1637,57 @@ export class ProjectActor {
       const maxCalls = coordinatorMaxCalls(coordinator);
       const maxTokens = coordinatorTokenLimit(coordinator);
       if (
-        node.coordinator.calls >= maxCalls ||
-        (maxTokens !== undefined && node.coordinator.tokens >= maxTokens)
+        agent.coordinator.calls >= maxCalls ||
+        (maxTokens !== undefined && agent.coordinator.tokens >= maxTokens)
       ) {
-        throw stateConflict('the coordinator budget for this node is exhausted', {
-          calls: node.coordinator.calls,
+        throw stateConflict('the coordinator budget for this agent is exhausted', {
+          calls: agent.coordinator.calls,
           max_calls: maxCalls,
-          tokens: node.coordinator.tokens,
+          tokens: agent.coordinator.tokens,
           max_tokens: maxTokens ?? null,
         });
       }
-      this.options.scheduler.enqueueCoordinator(state.meta.id, nodeId);
+      this.options.scheduler.enqueueCoordinator(state.meta.id, agentId);
     });
   }
 
-  async addComment(nodeId: string, body: string): Promise<Comment> {
+  async addComment(agentId: string, body: string): Promise<Comment> {
     return this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
+      const agent = this.requireAgent(c, agentId);
       const text = body.trim();
       if (!text) throw preconditionFailed('comment body must not be empty');
       const comment: Comment = {
         id: randomId('cmt'),
-        nodeId,
+        agentId,
         author: c.draft.meta.owner.id,
         createdAt: c.now,
         body: text,
         status: 'open',
         resolvedAt: null,
       };
-      const list = c.draft.comments.get(nodeId) ?? [];
+      const list = c.draft.comments.get(agentId) ?? [];
       list.push(comment);
-      c.draft.comments.set(nodeId, list);
-      c.emit('comment.added', node.node_id, { commentId: comment.id }, node.round);
+      c.draft.comments.set(agentId, list);
+      c.emit('comment.added', agent.agent_id, { commentId: comment.id }, agent.round);
       return comment;
     });
   }
 
   async setCommentStatus(
-    nodeId: string,
+    agentId: string,
     commentId: string,
     status: 'open' | 'resolved',
   ): Promise<Comment> {
     return this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      const list = c.draft.comments.get(nodeId) ?? [];
+      const agent = this.requireAgent(c, agentId);
+      const list = c.draft.comments.get(agentId) ?? [];
       const comment = list.find((cm) => cm.id === commentId);
       if (!comment) throw notFound(`comment not found: ${commentId}`);
       if (comment.status !== status) {
         comment.status = status;
         comment.resolvedAt = status === 'resolved' ? c.now : null;
         if (status === 'resolved') {
-          c.emit('comment.resolved', node.node_id, { commentId }, node.round);
+          c.emit('comment.resolved', agent.agent_id, { commentId }, agent.round);
         }
       }
       return structuredClone(comment);
@@ -1550,27 +1696,27 @@ export class ProjectActor {
 
   private applyDecision(
     c: CommandContext,
-    node: NodeState,
-    def: WorkflowNode,
+    agent: AgentState,
+    def: WorkflowAgent,
     decision: 'approve' | 'reject',
     comment?: string,
   ): void {
-    const openComments = (c.draft.comments.get(node.node_id) ?? [])
+    const openComments = (c.draft.comments.get(agent.agent_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => cm.body);
-    node.last_decision = {
+    agent.last_decision = {
       decision,
-      round: node.round,
+      round: agent.round,
       at: c.now,
       by: c.draft.meta.owner.id,
       ...(comment?.trim() ? { comment: comment.trim() } : {}),
       references: this.collectReferences(def),
       open_comments: openComments,
     };
-    c.records.set(node.node_id, buildRecord(c.draft.meta, def, node));
+    c.records.set(agent.agent_id, buildRecord(c.draft.meta, def, agent));
   }
 
-  private collectReferences(def: WorkflowNode): ContentDigest[] {
+  private collectReferences(def: WorkflowAgent): ContentDigest[] {
     const out: ContentDigest[] = [];
     const seen = new Set<string>();
     const addFile = (rel: string) => {
@@ -1640,11 +1786,11 @@ export class ProjectActor {
 
   private closeOpenQuestions(
     c: CommandContext,
-    nodeId: string,
+    agentId: string,
     reason: AgentQuestionCloseReason,
     filter?: (question: AgentQuestion) => boolean,
   ): AgentQuestion[] {
-    const list = c.draft.questions.get(nodeId) ?? [];
+    const list = c.draft.questions.get(agentId) ?? [];
     const closed: AgentQuestion[] = [];
     for (const question of list) {
       if (question.status !== 'open') continue;
@@ -1654,8 +1800,8 @@ export class ProjectActor {
       question.close_reason = reason;
       closed.push(question);
       c.emit(
-        'node.ai.question_closed',
-        nodeId,
+        'agent.ai.question_closed',
+        agentId,
         {
           question_id: question.id,
           attempt_id: question.attempt_id,
@@ -1693,44 +1839,44 @@ export class ProjectActor {
             `question must be at most ${QUESTION_TEXT_MAX} characters`,
           );
         }
-        const node = [...c.draft.nodes.values()].find(
+        const agent = [...c.draft.agents.values()].find(
           (candidate) => candidate.ai.active_attempt_id === attemptId,
         );
-        if (!node) {
+        if (!agent) {
           throw new WorkerToolError('attempt_inactive', 'attempt is not active');
         }
-        if (node.status !== 'running') {
+        if (agent.status !== 'running') {
           throw new WorkerToolError(
             'attempt_inactive',
-            `attempt is not active while node is ${node.status}`,
+            `attempt is not active while agent is ${agent.status}`,
           );
         }
-        if (node.phase === 'awaiting_answer') {
+        if (agent.phase === 'awaiting_answer') {
           throw new WorkerToolError(
             'question_pending',
-            'another question for this node is already waiting for an answer',
+            'another question for this agent is already waiting for an answer',
           );
         }
-        if (node.phase !== 'ai_drafting') {
+        if (agent.phase !== 'ai_drafting') {
           throw new WorkerToolError(
             'attempt_inactive',
-            `attempt is not active while node phase is ${node.phase ?? 'none'}`,
+            `attempt is not active while agent phase is ${agent.phase ?? 'none'}`,
           );
         }
-        const def = nodeDef(c.engine, node.node_id);
+        const def = agentDef(c.engine, agent.agent_id);
         if (!def.ai) {
-          throw new WorkerToolError('questions_disabled', 'node has no AI worker');
+          throw new WorkerToolError('questions_disabled', 'agent has no AI worker');
         }
         const level = def.ai.ask_user_level ?? 'off';
         const limit = askUserLevelLimit(level);
         if (level === 'off' || limit <= 0) {
           throw new WorkerToolError(
             'questions_disabled',
-            'agent questions are disabled for this node',
+            'agent questions are disabled for this agent',
           );
         }
-        const list = c.draft.questions.get(node.node_id) ?? [];
-        const usedThisRound = list.filter((q) => q.round === node.round).length;
+        const list = c.draft.questions.get(agent.agent_id) ?? [];
+        const usedThisRound = list.filter((q) => q.round === agent.round).length;
         if (usedThisRound >= limit) {
           throw new WorkerToolError(
             'question_limit_reached',
@@ -1741,10 +1887,10 @@ export class ProjectActor {
         const record: AgentQuestion = {
           schema: 'agent-question/v1',
           id: randomId('q'),
-          node_id: node.node_id,
-          round: node.round,
+          agent_id: agent.agent_id,
+          round: agent.round,
           attempt_id: attemptId,
-          attempt: node.ai.attempt,
+          attempt: agent.ai.attempt,
           seq,
           question: text,
           status: 'open',
@@ -1756,13 +1902,13 @@ export class ProjectActor {
           close_reason: null,
         };
           list.push(record);
-          c.draft.questions.set(node.node_id, list);
-          setNodePhase(c.engine, node, 'awaiting_answer', null);
+          c.draft.questions.set(agent.agent_id, list);
+          setAgentPhase(c.engine, agent, 'awaiting_answer', null);
           this.options.scheduler.pauseTimeout?.(attemptId);
           paused = true;
           c.emit(
-            'node.ai.question_asked',
-            node.node_id,
+            'agent.ai.question_asked',
+            agent.agent_id,
             {
               question_id: record.id,
               attempt_id: attemptId,
@@ -1771,7 +1917,7 @@ export class ProjectActor {
               limit,
               question: text,
             },
-            node.round,
+            agent.round,
           );
           return structuredClone(record);
         },
@@ -1807,7 +1953,7 @@ export class ProjectActor {
   }
 
   async answerQuestion(
-    nodeId: string,
+    agentId: string,
     questionId: string,
     expectedRevision: number,
     answer: string,
@@ -1818,15 +1964,15 @@ export class ProjectActor {
       throw preconditionFailed(`answer must be at most ${ANSWER_TEXT_MAX} characters`);
     }
     const answered = await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      if (node.status !== 'running' || node.phase !== 'awaiting_answer') {
-        throw stateConflict('answer requires a node awaiting an answer', {
-          status: node.status,
-          phase: node.phase,
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      if (agent.status !== 'running' || agent.phase !== 'awaiting_answer') {
+        throw stateConflict('answer requires an agent awaiting an answer', {
+          status: agent.status,
+          phase: agent.phase,
         });
       }
-      const list = c.draft.questions.get(nodeId) ?? [];
+      const list = c.draft.questions.get(agentId) ?? [];
       const question = list.find((q) => q.id === questionId);
       if (!question) throw notFound(`question not found: ${questionId}`);
       if (question.status !== 'open') {
@@ -1835,9 +1981,9 @@ export class ProjectActor {
         });
       }
       if (
-        !node.ai.active_attempt_id ||
-        question.attempt_id !== node.ai.active_attempt_id ||
-        question.round !== node.round
+        !agent.ai.active_attempt_id ||
+        question.attempt_id !== agent.ai.active_attempt_id ||
+        question.round !== agent.round
       ) {
         throw stateConflict('question does not belong to the active attempt', {
           questionId,
@@ -1850,17 +1996,17 @@ export class ProjectActor {
       question.answered_by = c.draft.meta.owner.id;
       question.closed_at = null;
       question.close_reason = null;
-      c.draft.questions.set(nodeId, list);
-      setNodePhase(c.engine, node, 'ai_drafting', null);
+      c.draft.questions.set(agentId, list);
+      setAgentPhase(c.engine, agent, 'ai_drafting', null);
       c.emit(
-        'node.ai.question_answered',
-        node.node_id,
+        'agent.ai.question_answered',
+        agent.agent_id,
         {
           question_id: question.id,
           attempt_id: question.attempt_id,
           answer: text,
         },
-        node.round,
+        agent.round,
       );
       return structuredClone(question);
     });
@@ -1869,48 +2015,48 @@ export class ProjectActor {
     return answered;
   }
 
-  async stopAgent(nodeId: string, expectedRevision: number): Promise<void> {
+  async stopAgent(agentId: string, expectedRevision: number): Promise<void> {
     const result = await this.runCommand((c) => {
-      const node = this.requireNode(c, nodeId);
-      this.assertNodeRevision(node, expectedRevision);
-      if (node.status !== 'running' || node.phase !== 'awaiting_answer') {
-        throw stateConflict('Stop agent requires a node waiting for an answer', {
-          status: node.status,
-          phase: node.phase,
+      const agent = this.requireAgent(c, agentId);
+      this.assertAgentRevision(agent, expectedRevision);
+      if (agent.status !== 'running' || agent.phase !== 'awaiting_answer') {
+        throw stateConflict('Stop agent requires an agent waiting for an answer', {
+          status: agent.status,
+          phase: agent.phase,
         });
       }
-      const attemptId = node.ai.active_attempt_id;
+      const attemptId = agent.ai.active_attempt_id;
       if (!attemptId) {
-        throw stateConflict('node has no active AI attempt', { status: node.status });
+        throw stateConflict('agent has no active AI attempt', { status: agent.status });
       }
       const closed = this.closeOpenQuestions(
         c,
-        node.node_id,
+        agent.agent_id,
         'stopped_by_owner',
         (question) => question.attempt_id === attemptId,
       );
-      node.ai.active_attempt_id = null;
+      agent.ai.active_attempt_id = null;
       c.emit(
-        'node.ai.attempt_finished',
-        node.node_id,
+        'agent.ai.attempt_finished',
+        agent.agent_id,
         {
-          attempt: node.ai.attempt,
+          attempt: agent.ai.attempt,
           status: 'failed',
           code: 'aborted_by_owner',
           attempt_id: attemptId,
         },
-        node.round,
+        agent.round,
       );
       c.emit(
-        'node.ai.attempt_aborted_by_owner',
-        node.node_id,
+        'agent.ai.attempt_aborted_by_owner',
+        agent.agent_id,
         {
           attempt_id: attemptId,
           question_ids: closed.map((question) => question.id),
         },
-        node.round,
+        agent.round,
       );
-      failNode(c.engine, node, 'aborted_by_owner');
+      failAgent(c.engine, agent, 'aborted_by_owner');
       return {
         attemptId,
         closed: closed.map((question) => ({
@@ -1937,7 +2083,7 @@ export class ProjectActor {
     return this.options.resolveEnvironment?.() ?? {};
   }
 
-  private async stringParameterValues(def: WorkflowNode): Promise<Record<string, string>> {
+  private async stringParameterValues(def: WorkflowAgent): Promise<Record<string, string>> {
     if (!def.string_params) return {};
     try {
       const raw = await fs.readFile(this.resolveWorkspace(def.string_params.path), 'utf8');
@@ -1955,21 +2101,21 @@ export class ProjectActor {
 
   private async buildTask(
     c: CommandContext,
-    node: NodeState,
-    def: WorkflowNode,
+    agent: AgentState,
+    def: WorkflowAgent,
     attemptNumber: number,
   ): Promise<TaskPackage> {
     const ai = def.ai;
     const worker = automatedWorker(def);
-    if (!worker) throw new Error(`node ${def.id} has no worker`);
-    const openComments = (c.draft.comments.get(node.node_id) ?? [])
+    if (!worker) throw new Error(`agent ${def.id} has no worker`);
+    const openComments = (c.draft.comments.get(agent.agent_id) ?? [])
       .filter((cm) => cm.status === 'open')
       .map((cm) => ({ id: cm.id, body: cm.body }));
     const askUserLevel = ai?.ask_user_level ?? 'off';
     const questionLimit = askUserLevelLimit(askUserLevel);
-    const nodeQuestions = c.draft.questions.get(node.node_id) ?? [];
-    const questionsUsed = nodeQuestions.filter((q) => q.round === node.round).length;
-    const answeredQuestions = nodeQuestions
+    const agentQuestions = c.draft.questions.get(agent.agent_id) ?? [];
+    const questionsUsed = agentQuestions.filter((q) => q.round === agent.round).length;
+    const answeredQuestions = agentQuestions
       .filter((q) => q.status === 'answered' && q.answer !== null)
       .map((q) => ({
         round: q.round,
@@ -1992,18 +2138,18 @@ export class ProjectActor {
         instructions: skill.instructions,
       };
     });
-    const loop = c.draft.loops.get(segmentOfNode(def));
+    const loop = c.draft.loops.get(segmentOfAgent(def));
     const loopInfo =
       loop && loop.count > 1
         ? { segment: loop.segment, iteration: loop.iteration, count: loop.count }
         : undefined;
     return {
-      role: 'node' as const,
+      role: 'agent' as const,
       projectId: c.draft.meta.id,
       projectName: c.draft.meta.name,
-      nodeId: node.node_id,
-      nodeTitle: def.title,
-      round: node.round,
+      agentId: agent.agent_id,
+      agentTitle: def.title,
+      round: agent.round,
       attempt: attemptNumber,
       ...(loopInfo ? { loop: loopInfo } : {}),
       passMethod: def.pass_method,
@@ -2013,7 +2159,7 @@ export class ProjectActor {
           renderEnvironmentValues(ai.prompt, this.environment()),
           parameterValues,
         );
-        const note = node.retry_note?.trim();
+        const note = agent.retry_note?.trim();
         return note ? `${base}\n\n## Recovery instruction\n${note}` : base;
       })(),
       inputs: def.inputs.map((io) => ({
@@ -2034,7 +2180,7 @@ export class ProjectActor {
       rules: [
         'Work inside the workspace and any additional writable directories configured for the attempt. Workspace files may be read or written; records/ is system-managed and read-only.',
         'The stage prompt names the files to create or modify; a final chat summary does not replace workspace changes.',
-        'Declared inputs are workspace paths this node expects; the stage prompt says whether an input should be modified.',
+        'Declared inputs are workspace paths this agent expects; the stage prompt says whether an input should be modified.',
         'Do not attempt to approve, reject, or change workflow state; the workflow engine owns state transitions.',
       ],
       ...(def.push
@@ -2058,19 +2204,19 @@ export class ProjectActor {
     };
   }
 
-  async prepareAttempt(nodeId: string, round: number): Promise<AttemptJob | null> {
+  async prepareAttempt(agentId: string, round: number): Promise<AttemptJob | null> {
     return this.runCommand(
       async (c) => {
-        const node = c.draft.nodes.get(nodeId);
-        if (!node) return null;
-        if (node.status !== 'running') return null;
-        if (node.phase !== 'ai_drafting') return null;
-        if (node.round !== round) return null;
-        if (node.ai.active_attempt_id) return null;
-        const def = nodeDef(c.engine, nodeId);
+        const agent = c.draft.agents.get(agentId);
+        if (!agent) return null;
+        if (agent.status !== 'running') return null;
+        if (agent.phase !== 'ai_drafting') return null;
+        if (agent.round !== round) return null;
+        if (agent.ai.active_attempt_id) return null;
+        const def = agentDef(c.engine, agentId);
         const worker = automatedWorker(def);
         if (!worker) return null;
-        const attemptNumber = node.ai.attempt + 1;
+        const attemptNumber = agent.ai.attempt + 1;
         const targetWorker = def.worker ?? 'local';
 
         let profile: ResolvedAgentProfile;
@@ -2095,29 +2241,29 @@ export class ProjectActor {
           try {
             profile = this.options.resolveAgent(def.ai!, targetWorker);
           } catch (err) {
-            node.ai.attempt = attemptNumber;
+            agent.ai.attempt = attemptNumber;
             c.emit(
-              'node.ai.attempt_started',
-              node.node_id,
+              'agent.ai.attempt_started',
+              agent.agent_id,
               {
                 attempt: attemptNumber,
                 agent_id: def.ai!.agent,
                 ...(def.ai!.model ? { model: def.ai!.model } : {}),
               },
-              node.round,
+              agent.round,
             );
             c.emit(
-              'node.ai.attempt_finished',
-              node.node_id,
+              'agent.ai.attempt_finished',
+              agent.agent_id,
               {
                 attempt: attemptNumber,
                 status: 'failed',
                 code: 'agent_unavailable',
                 detail: String((err as Error).message ?? err),
               },
-              node.round,
+              agent.round,
             );
-            failNode(c.engine, node, 'agent_failed');
+            failAgent(c.engine, agent, 'agent_failed');
             return null;
           }
         }
@@ -2128,21 +2274,21 @@ export class ProjectActor {
           attemptDir,
           workspaceDir: this.workspaceDir,
         });
-        const task = await this.buildTask(c, node, def, attemptNumber);
-        const retryNote = node.retry_note;
+        const task = await this.buildTask(c, agent, def, attemptNumber);
+        const retryNote = agent.retry_note;
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
-        const localWritableRoots: AttemptWritableRoot[] =
-          targetWorker === 'local' ? [...(this.options.resolveWritableRoots?.() ?? [])] : [];
+        const localContextPaths: AttemptContextPath[] =
+          targetWorker === 'local' ? [...(this.options.resolveContextPaths?.() ?? [])] : [];
         const request: AttemptRequest = {
           attemptId,
           projectId: c.draft.meta.id,
-          nodeId,
+          agentId,
           round,
           attempt: attemptNumber,
           profile,
           task,
           materials,
-          ...(localWritableRoots.length > 0 ? { writableRoots: localWritableRoots } : {}),
+          ...(localContextPaths.length > 0 ? { contextPaths: localContextPaths } : {}),
           timeoutMs,
         };
         const modelRoute: Record<string, unknown> = {};
@@ -2151,11 +2297,11 @@ export class ProjectActor {
         }
         const manifest = {
           schema: 'attempt-manifest/v1',
-          role: 'node',
+          role: 'agent',
           attempt_id: attemptId,
           project_id: c.draft.meta.id,
-          node_id: node.node_id,
-          round: node.round,
+          agent_id: agent.agent_id,
+          round: agent.round,
           attempt: attemptNumber,
           ...(task.loop ? { loop: task.loop } : {}),
           runtime_id: profile.runtimeId,
@@ -2185,9 +2331,9 @@ export class ProjectActor {
           inputs: def.inputs,
         });
         const token = randomToken();
-        node.ai.attempt = attemptNumber;
-        node.ai.active_attempt_id = attemptId;
-        if (def.ai && node.retry_note) node.retry_note = null;
+        agent.ai.attempt = attemptNumber;
+        agent.ai.active_attempt_id = attemptId;
+        if (def.ai && agent.retry_note) agent.retry_note = null;
         const transferContext =
           worker.kind === 'push' || worker.kind === 'pull'
             ? {
@@ -2199,9 +2345,9 @@ export class ProjectActor {
             : undefined;
         this.options.attempts.register({
           attemptId,
-          role: 'node',
+          role: 'agent',
           projectId: c.draft.meta.id,
-          nodeId,
+          agentId,
           round,
           token,
           tools,
@@ -2210,22 +2356,22 @@ export class ProjectActor {
           createdAt: c.now,
         });
         c.emit(
-          'node.ai.attempt_started',
-          node.node_id,
+          'agent.ai.attempt_started',
+          agent.agent_id,
           {
             attempt: attemptNumber,
             runtime_id: profile.runtimeId,
             profile_id: profile.id,
             attempt_id: attemptId,
           },
-          node.round,
+          agent.round,
         );
         const runtimeDir = path.join(this.progressDir, 'runtime', profile.runtimeId);
         const job: AttemptJob = {
-          role: 'node',
+          role: 'agent',
           attemptId,
           projectId: c.draft.meta.id,
-          nodeId,
+          agentId,
           round,
           token,
           request,
@@ -2255,10 +2401,10 @@ export class ProjectActor {
     const decision = coordinatorDecisionSchema.parse(input);
     await this.enqueueSerial(async () => {
       const state = this.requireLoaded();
-      const node = [...state.nodes.values()].find(
+      const agent = [...state.agents.values()].find(
         (candidate) => candidate.coordinator.active_attempt_id === attemptId,
       );
-      if (!node) {
+      if (!agent) {
         throw stateConflict('coordinator attempt is not active');
       }
       if (this.coordinatorDecisions.has(attemptId)) {
@@ -2268,8 +2414,8 @@ export class ProjectActor {
     });
   }
 
-  private async readNodeAttemptManifests(
-    nodeId: string,
+  private async readAgentAttemptManifests(
+    agentId: string,
   ): Promise<Array<Record<string, unknown>>> {
     const attemptsDir = path.join(this.progressDir, 'runtime', 'attempts');
     let names: string[];
@@ -2283,7 +2429,7 @@ export class ProjectActor {
       try {
         const raw = await fs.readFile(path.join(attemptsDir, name, 'manifest.json'), 'utf8');
         const manifest = JSON.parse(raw) as Record<string, unknown>;
-        if (manifest.node_id !== nodeId) continue;
+        if (manifest.agent_id !== agentId) continue;
         if (manifest.role === 'coordinator') continue;
         manifests.push(manifest);
       } catch {
@@ -2298,17 +2444,17 @@ export class ProjectActor {
 
   private async buildCoordinatorTask(
     c: CommandContext,
-    triggerNodeId: string,
-    node: NodeState,
-    def: WorkflowNode,
+    triggerAgentId: string,
+    agent: AgentState,
+    def: WorkflowAgent,
     coordinator: NonNullable<
-      ReturnType<typeof coordinatorForNode>
+      ReturnType<typeof coordinatorForAgent>
     >,
     call: number,
   ): Promise<TaskPackage> {
-    const segment = segmentOfNode(def);
-    const segmentNodes = c.engine.workflow.nodes.filter(
-      (candidate) => segmentOfNode(candidate) === segment,
+    const segment = segmentOfAgent(def);
+    const segmentAgents = c.engine.workflow.agents.filter(
+      (candidate) => segmentOfAgent(candidate) === segment,
     );
     const goals = [coordinator.goal, c.engine.workflow.description]
       .map((value) => value?.trim())
@@ -2336,7 +2482,7 @@ export class ProjectActor {
         );
       }
     }
-    lines.push(`Coordinator call: ${call} of ${coordinatorMaxCalls(coordinator)} for trigger node "${triggerNodeId}"`);
+    lines.push(`Coordinator call: ${call} of ${coordinatorMaxCalls(coordinator)} for trigger agent "${triggerAgentId}"`);
     lines.push('');
     lines.push('## Coordinator instructions');
     lines.push('');
@@ -2344,19 +2490,19 @@ export class ProjectActor {
     lines.push('');
     lines.push('## Triggering failure');
     lines.push('');
-    lines.push(`- Node: ${node.node_id} — ${def.title}`);
-    lines.push(`- Round: ${node.round}`);
-    lines.push(`- Failure reason: ${node.failure_reason ?? '(unknown)'}`);
-    lines.push(`- Coordinator calls used for this failure: ${node.coordinator.calls}`);
+    lines.push(`- Agent: ${agent.agent_id} — ${def.title}`);
+    lines.push(`- Round: ${agent.round}`);
+    lines.push(`- Failure reason: ${agent.failure_reason ?? '(unknown)'}`);
+    lines.push(`- Coordinator calls used for this failure: ${agent.coordinator.calls}`);
     if (coordinatorTokenLimit(coordinator) !== undefined) {
       lines.push(
-        `- Coordinator tokens used for this failure: ${node.coordinator.tokens} of ${coordinatorTokenLimit(coordinator)}`,
+        `- Coordinator tokens used for this failure: ${agent.coordinator.tokens} of ${coordinatorTokenLimit(coordinator)}`,
       );
     }
-    const manifests = await this.readNodeAttemptManifests(triggerNodeId);
+    const manifests = await this.readAgentAttemptManifests(triggerAgentId);
     if (manifests.length > 0) {
       lines.push('');
-      lines.push('### Recent attempts for the triggering node');
+      lines.push('### Recent attempts for the triggering agent');
       lines.push('');
       for (const manifest of manifests) {
         const pieces = [
@@ -2373,10 +2519,10 @@ export class ProjectActor {
     lines.push('');
     lines.push(`## Workflow segment "${segment}"`);
     lines.push('');
-    lines.push('Raw node definitions and initial prompts (placeholders are not expanded):');
+    lines.push('Raw agent definitions and initial prompts (placeholders are not expanded):');
     lines.push('');
-    for (const candidate of segmentNodes) {
-      const state = c.draft.nodes.get(candidate.id);
+    for (const candidate of segmentAgents) {
+      const state = c.draft.agents.get(candidate.id);
       lines.push(`### ${candidate.id} — ${candidate.title}`);
       lines.push('');
       lines.push(`- Pass method: ${candidate.pass_method}`);
@@ -2449,12 +2595,12 @@ export class ProjectActor {
         );
       }
     }
-    const answeredQuestions = (c.draft.questions.get(triggerNodeId) ?? [])
+    const answeredQuestions = (c.draft.questions.get(triggerAgentId) ?? [])
       .filter((question) => question.status === 'answered' && question.answer !== null)
       .slice(-5);
     if (answeredQuestions.length > 0) {
       lines.push('');
-      lines.push('### Recent answered questions for the triggering node');
+      lines.push('### Recent answered questions for the triggering agent');
       lines.push('');
       for (const question of answeredQuestions) {
         lines.push(`- Q: ${question.question}`);
@@ -2464,9 +2610,9 @@ export class ProjectActor {
     lines.push('');
     lines.push('### Segment edges');
     lines.push('');
-    const segmentNodeIds = new Set(segmentNodes.map((candidate) => candidate.id));
+    const segmentAgentIds = new Set(segmentAgents.map((candidate) => candidate.id));
     const edges = c.engine.workflow.edges.filter(
-      (edge) => segmentNodeIds.has(edge.from) && segmentNodeIds.has(edge.to),
+      (edge) => segmentAgentIds.has(edge.from) && segmentAgentIds.has(edge.to),
     );
     if (edges.length === 0) {
       lines.push('(none recorded in the workflow definition)');
@@ -2476,8 +2622,8 @@ export class ProjectActor {
     lines.push('');
     lines.push('### Current states');
     lines.push('');
-    for (const candidate of segmentNodes) {
-      const state = c.draft.nodes.get(candidate.id);
+    for (const candidate of segmentAgents) {
+      const state = c.draft.agents.get(candidate.id);
       if (!state) continue;
       lines.push(
         `- ${candidate.id} — ${state.status}, round ${state.round}${
@@ -2485,24 +2631,24 @@ export class ProjectActor {
         }${state.failure_reason ? `, failure ${state.failure_reason}` : ''}`,
       );
     }
-    if (node.coordinator.last_decision) {
+    if (agent.coordinator.last_decision) {
       lines.push('');
       lines.push('### Previous coordinator decision for this trigger');
       lines.push('');
       lines.push(
-        `- ${node.coordinator.last_decision.action}${
-          node.coordinator.last_decision.target_node_id
-            ? ` ${node.coordinator.last_decision.target_node_id}`
+        `- ${agent.coordinator.last_decision.action}${
+          agent.coordinator.last_decision.target_agent_id
+            ? ` ${agent.coordinator.last_decision.target_agent_id}`
             : ''
-        } — ${node.coordinator.last_decision.reason}`,
+        } — ${agent.coordinator.last_decision.reason}`,
       );
     }
-    const eligible = segmentNodes
+    const eligible = segmentAgents
       .filter((candidate) => {
-        const state = c.draft.nodes.get(candidate.id);
+        const state = c.draft.agents.get(candidate.id);
         if (!state || (state.status !== 'passed' && state.status !== 'failed')) return false;
         return (
-          coordinatorRetryBlockedBy(c.engine.graph, c.draft.nodes, candidate.id) === null
+          coordinatorRetryBlockedBy(c.engine.graph, c.draft.agents, candidate.id) === null
         );
       })
       .map((candidate) => candidate.id);
@@ -2518,35 +2664,35 @@ export class ProjectActor {
     lines.push('## Decision rules');
     lines.push('');
     lines.push(
-      '- Retrying a target resets that target and every reachable downstream node (including passed review gates) and re-executes them in dependency order.',
+      '- Retrying a target resets that target and every reachable downstream agent (including passed review gates) and re-executes them in dependency order.',
     );
     lines.push(
-      '- A target must be a node in this workflow segment that has already run and is not running.',
+      '- A target must be an agent in this workflow segment that has already run and is not running.',
     );
     lines.push(
       '- A target is ineligible when it, or any descendant that would be rerun with it, has a human Reject/Stop/Cancel lock. Those locks must be cleared by an owner retry.',
     );
     lines.push(
-      '- The retry reason is injected into the target node prompt for its next attempt. It does not modify the workflow definition.',
+      '- The retry reason is injected into the target agent prompt for its next attempt. It does not modify the workflow definition.',
     );
     lines.push(
       '- You may read workspace files, but you must not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
     );
     lines.push(
-      '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"retry","target_node_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
+      '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"retry","target_agent_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
     );
     lines.push('');
     lines.push(
-      'Choose "noop" when the failure cannot be addressed by rerunning a node in this segment.',
+      'Choose "noop" when the failure cannot be addressed by rerunning an agent in this segment.',
     );
     const prompt = lines.join('\n');
     return {
       role: 'coordinator',
       projectId: c.draft.meta.id,
       projectName: c.draft.meta.name,
-      nodeId: triggerNodeId,
-      nodeTitle: def.title,
-      round: node.round,
+      agentId: triggerAgentId,
+      agentTitle: def.title,
+      round: agent.round,
       attempt: call,
       passMethod: 'coordinator',
       prompt,
@@ -2560,24 +2706,24 @@ export class ProjectActor {
       skills: [],
       rules: [
         'Read only: do not create, modify, or delete any workspace file.',
-        'Do not change workflow definitions, node prompts, parameters, or libraries.',
+        'Do not change workflow definitions, agent prompts, parameters, or libraries.',
         'Use only workflow_coordinator_decide to submit a decision, exactly once.',
-        'A retry may target only a node in this workflow segment that has run and is not running.',
-        'Do not retry a human Reject/Stop/Cancel locked node, or an ancestor that would rerun it.',
+        'A retry may target only an agent in this workflow segment that has run and is not running.',
+        'Do not retry a human Reject/Stop/Cancel locked agent, or an ancestor that would rerun it.',
       ],
     };
   }
 
-  async prepareCoordinatorAttempt(triggerNodeId: string): Promise<AttemptJob | null> {
+  async prepareCoordinatorAttempt(triggerAgentId: string): Promise<AttemptJob | null> {
     return this.runCommand(
       async (c) => {
-        const node = c.draft.nodes.get(triggerNodeId);
-        if (!node || node.status !== 'failed') return null;
-        if (node.coordinator.active_attempt_id) return null;
-        const def = nodeDef(c.engine, triggerNodeId);
-        const coordinator = coordinatorForNode(c.engine.workflow, def);
+        const agent = c.draft.agents.get(triggerAgentId);
+        if (!agent || agent.status !== 'failed') return null;
+        if (agent.coordinator.active_attempt_id) return null;
+        const def = agentDef(c.engine, triggerAgentId);
+        const coordinator = coordinatorForAgent(c.engine.workflow, def);
         if (!coordinator) return null;
-        const loop = c.draft.loops.get(segmentOfNode(def));
+        const loop = c.draft.loops.get(segmentOfAgent(def));
         if (loop?.status === 'failed') return null;
         if (
           loop?.budget?.max_calls !== undefined &&
@@ -2592,10 +2738,10 @@ export class ProjectActor {
           return null;
         }
         const maxCalls = coordinatorMaxCalls(coordinator);
-        if (node.coordinator.calls >= maxCalls) return null;
+        if (agent.coordinator.calls >= maxCalls) return null;
         const maxTokens = coordinatorTokenLimit(coordinator);
-        if (maxTokens !== undefined && node.coordinator.tokens >= maxTokens) return null;
-        const call = node.coordinator.calls + 1;
+        if (maxTokens !== undefined && agent.coordinator.tokens >= maxTokens) return null;
+        const call = agent.coordinator.calls + 1;
         const attemptId = randomId('att');
         const coordinatorAi: AiSpec = {
           agent: coordinator.agent,
@@ -2612,13 +2758,13 @@ export class ProjectActor {
         try {
           profile = this.options.resolveAgent(coordinatorAi);
         } catch (err) {
-          node.coordinator.calls = call;
+          agent.coordinator.calls = call;
           if (loop) {
             loop.coordinator_calls += 1;
             loop.updated_at = c.now;
           }
           const message = String((err as Error).message ?? err);
-          node.coordinator.last_error = {
+          agent.coordinator.last_error = {
             code: 'agent_unavailable',
             message,
             at: c.now,
@@ -2626,15 +2772,15 @@ export class ProjectActor {
           };
           c.emit(
             'coordinator.failed',
-            node.node_id,
+            agent.agent_id,
             {
-              trigger_node_id: node.node_id,
+              trigger_agent_id: agent.agent_id,
               attempt_id: attemptId,
               call,
               code: 'agent_unavailable',
               message,
             },
-            node.round,
+            agent.round,
           );
           return null;
         }
@@ -2643,20 +2789,20 @@ export class ProjectActor {
           attemptDir,
           workspaceDir: this.workspaceDir,
         });
-        node.coordinator.calls = call;
+        agent.coordinator.calls = call;
         if (loop) {
           loop.coordinator_calls += 1;
           loop.updated_at = c.now;
         }
         const task = await this.buildCoordinatorTask(
           c,
-          triggerNodeId,
-          node,
+          triggerAgentId,
+          agent,
           def,
           coordinator,
           call,
         );
-        node.coordinator.active_attempt_id = attemptId;
+        agent.coordinator.active_attempt_id = attemptId;
         const modelRoute: Record<string, unknown> = {};
         for (const key of ['provider', 'model', 'reasoningEffort', 'maxTokens']) {
           if (profile.options[key] !== undefined) modelRoute[key] = profile.options[key];
@@ -2666,10 +2812,10 @@ export class ProjectActor {
           role: 'coordinator',
           attempt_id: attemptId,
           project_id: c.draft.meta.id,
-          node_id: node.node_id,
-          trigger_node_id: node.node_id,
-          coordinator_segment: segmentOfNode(def),
-          round: node.round,
+          agent_id: agent.agent_id,
+          trigger_agent_id: agent.agent_id,
+          coordinator_segment: segmentOfAgent(def),
+          round: agent.round,
           attempt: call,
           runtime_id: profile.runtimeId,
           profile_id: profile.id,
@@ -2693,8 +2839,8 @@ export class ProjectActor {
           attemptId,
           role: 'coordinator',
           projectId: c.draft.meta.id,
-          nodeId: triggerNodeId,
-          round: node.round,
+          agentId: triggerAgentId,
+          round: agent.round,
           token,
           tools,
           active: true,
@@ -2702,31 +2848,31 @@ export class ProjectActor {
         });
         c.emit(
           'coordinator.started',
-          node.node_id,
+          agent.agent_id,
           {
-            trigger_node_id: node.node_id,
+            trigger_agent_id: agent.agent_id,
             attempt_id: attemptId,
-            coordinator_segment: segmentOfNode(def),
+            coordinator_segment: segmentOfAgent(def),
             call,
             max_calls: maxCalls,
             runtime_id: profile.runtimeId,
             profile_id: profile.id,
           },
-          node.round,
+          agent.round,
         );
         const runtimeDir = path.join(this.progressDir, 'runtime', profile.runtimeId);
         return {
           role: 'coordinator',
           attemptId,
           projectId: c.draft.meta.id,
-          nodeId: triggerNodeId,
-          round: node.round,
+          agentId: triggerAgentId,
+          round: agent.round,
           token,
           request: {
             attemptId,
             projectId: c.draft.meta.id,
-            nodeId: triggerNodeId,
-            round: node.round,
+            agentId: triggerAgentId,
+            round: agent.round,
             attempt: call,
             profile,
             task,
@@ -2749,27 +2895,27 @@ export class ProjectActor {
     this.options.attempts.revoke(attemptId);
     const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
     let outcome: {
-      nodeAttemptIds: string[];
+      agentAttemptIds: string[];
       coordinatorAttemptIds: string[];
       closedQuestions: Array<{ id: string; reason: string | null }>;
     } | null = null;
     try {
       outcome = await this.runCommand(
         async (c) => {
-          const node = [...c.draft.nodes.values()].find(
+          const agent = [...c.draft.agents.values()].find(
             (candidate) => candidate.coordinator.active_attempt_id === attemptId,
           );
-          if (!node) return null;
-          node.coordinator.active_attempt_id = null;
-          const def = nodeDef(c.engine, node.node_id);
-          const loop = c.draft.loops.get(segmentOfNode(def));
+          if (!agent) return null;
+          agent.coordinator.active_attempt_id = null;
+          const def = agentDef(c.engine, agent.agent_id);
+          const loop = c.draft.loops.get(segmentOfAgent(def));
           const usage = result.usage;
           if (usage) {
             const total =
               usage.totalTokens ??
               (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
             if (total > 0) {
-              node.coordinator.tokens += total;
+              agent.coordinator.tokens += total;
               if (loop) {
                 loop.coordinator_tokens += total;
                 loop.updated_at = c.now;
@@ -2778,7 +2924,7 @@ export class ProjectActor {
           }
           const decision = this.coordinatorDecisions.get(attemptId);
           const recordFailure = (code: string, message: string) => {
-            node.coordinator.last_error = {
+            agent.coordinator.last_error = {
               code,
               message,
               at: c.now,
@@ -2786,18 +2932,18 @@ export class ProjectActor {
             };
             c.emit(
               'coordinator.failed',
-              node.node_id,
+              agent.agent_id,
               {
-                trigger_node_id: node.node_id,
+                trigger_agent_id: agent.agent_id,
                 attempt_id: attemptId,
-                call: node.coordinator.calls,
+                call: agent.coordinator.calls,
                 code,
                 message,
                 ...(result.status === 'failed' && result.code
                   ? { attempt_code: result.code }
                   : {}),
               },
-              node.round,
+              agent.round,
             );
             return null;
           };
@@ -2818,37 +2964,37 @@ export class ProjectActor {
             );
           }
           if (decision.action === 'noop') {
-            node.coordinator.last_decision = {
+            agent.coordinator.last_decision = {
               action: 'noop',
-              target_node_id: null,
+              target_agent_id: null,
               reason: decision.reason,
               at: c.now,
               attempt_id: attemptId,
             };
-            node.coordinator.last_error = null;
+            agent.coordinator.last_error = null;
             c.emit(
               'coordinator.decided',
-              node.node_id,
+              agent.agent_id,
               {
-                trigger_node_id: node.node_id,
+                trigger_agent_id: agent.agent_id,
                 attempt_id: attemptId,
-                call: node.coordinator.calls,
+                call: agent.coordinator.calls,
                 action: 'noop',
                 reason: decision.reason,
               },
-              node.round,
+              agent.round,
             );
             return null;
           }
-          const targetId = decision.target_node_id;
-          const target = c.draft.nodes.get(targetId);
-          const targetDef = c.engine.workflow.nodes.find(
+          const targetId = decision.target_agent_id;
+          const target = c.draft.agents.get(targetId);
+          const targetDef = c.engine.workflow.agents.find(
             (candidate) => candidate.id === targetId,
           );
           if (!target || !targetDef) {
             return recordFailure('target_missing', `retry target not found: ${targetId}`);
           }
-          if (segmentOfNode(targetDef) !== segmentOfNode(def)) {
+          if (segmentOfAgent(targetDef) !== segmentOfAgent(def)) {
             return recordFailure(
               'target_outside_segment',
               `retry target ${targetId} is outside this coordinator's workflow segment`,
@@ -2857,45 +3003,45 @@ export class ProjectActor {
           if (target.status === 'not_run' || target.status === 'running') {
             return recordFailure(
               'target_not_retryable',
-              `retry target ${targetId} is ${target.status}; only passed or failed nodes can be retried`,
+              `retry target ${targetId} is ${target.status}; only passed or failed agents can be retried`,
             );
           }
           const blockedBy = coordinatorRetryBlockedBy(
             c.engine.graph,
-            c.draft.nodes,
+            c.draft.agents,
             targetId,
           );
           if (blockedBy) {
             return recordFailure(
               'target_blocked_by_human_decision',
-              `retry target ${targetId} would rerun human-locked node ${blockedBy}`,
+              `retry target ${targetId} would rerun human-locked agent ${blockedBy}`,
             );
           }
           const maxCalls = (() => {
-            const coordinator = coordinatorForNode(c.engine.workflow, def);
+            const coordinator = coordinatorForAgent(c.engine.workflow, def);
             return coordinator ? coordinatorMaxCalls(coordinator) : 0;
           })();
-          node.coordinator.last_decision = {
+          agent.coordinator.last_decision = {
             action: 'retry',
-            target_node_id: targetId,
+            target_agent_id: targetId,
             reason: decision.reason,
             at: c.now,
             attempt_id: attemptId,
           };
-          node.coordinator.last_error = null;
+          agent.coordinator.last_error = null;
           c.emit(
             'coordinator.decided',
-            node.node_id,
+            agent.agent_id,
             {
-              trigger_node_id: node.node_id,
+              trigger_agent_id: agent.agent_id,
               attempt_id: attemptId,
-              call: node.coordinator.calls,
+              call: agent.coordinator.calls,
               max_calls: maxCalls,
               action: 'retry',
-              target_node_id: targetId,
+              target_agent_id: targetId,
               reason: decision.reason,
             },
-            node.round,
+            agent.round,
           );
           const affected = c.engine.graph.downstream.get(targetId) ?? [targetId];
           const abort = this.detachRetryAttempts(c, affected);
@@ -2924,33 +3070,33 @@ export class ProjectActor {
     try {
       closedQuestions = await this.runCommand(
         async (c) => {
-          const node = [...c.draft.nodes.values()].find(
+          const agent = [...c.draft.agents.values()].find(
             (n) => n.ai.active_attempt_id === attemptId,
           );
-          if (!node) return [];
-          const def = nodeDef(c.engine, node.node_id);
-          const attemptNumber = node.ai.attempt;
-          node.ai.active_attempt_id = null;
+          if (!agent) return [];
+          const def = agentDef(c.engine, agent.agent_id);
+          const attemptNumber = agent.ai.attempt;
+          agent.ai.active_attempt_id = null;
           if (
-            node.status !== 'running' ||
-            (node.phase !== 'ai_drafting' && node.phase !== 'awaiting_answer')
+            agent.status !== 'running' ||
+            (agent.phase !== 'ai_drafting' && agent.phase !== 'awaiting_answer')
           ) {
             const closed = this.closeOpenQuestions(
               c,
-              node.node_id,
+              agent.agent_id,
               'attempt_aborted',
               (question) => question.attempt_id === attemptId,
             );
             c.emit(
-              'node.ai.attempt_finished',
-              node.node_id,
+              'agent.ai.attempt_finished',
+              agent.agent_id,
               {
                 attempt: attemptNumber,
                 status: 'failed',
                 code: 'attempt_abandoned',
                 attempt_id: attemptId,
               },
-              node.round,
+              agent.round,
             );
             return closed.map((question) => ({
               id: question.id,
@@ -2960,19 +3106,19 @@ export class ProjectActor {
           const closeReason = this.questionCloseReasonForResult(result);
           const closed = this.closeOpenQuestions(
             c,
-            node.node_id,
+            agent.agent_id,
             closeReason,
             (question) => question.attempt_id === attemptId,
           );
-          if (node.phase === 'awaiting_answer') {
-            setNodePhase(c.engine, node, 'ai_drafting', null);
+          if (agent.phase === 'awaiting_answer') {
+            setAgentPhase(c.engine, agent, 'ai_drafting', null);
           }
           let failure: { code: string; detail?: string } | null = null;
           if (result.status === 'succeeded') {
-            node.ai.completed_round = node.round;
+            agent.ai.completed_round = agent.round;
             c.emit(
-              'node.ai.attempt_finished',
-              node.node_id,
+              'agent.ai.attempt_finished',
+              agent.agent_id,
               {
                 attempt: attemptNumber,
                 status: 'succeeded',
@@ -2980,14 +3126,14 @@ export class ProjectActor {
                 ...(result.summary ? { summary: result.summary } : {}),
                 ...(result.sessionRef ? { session_ref: result.sessionRef } : {}),
               },
-              node.round,
+              agent.round,
             );
             if (def.pass_method === 'ai_ready') {
-              passNode(c.engine, node, 'ai_ready', { attempt: attemptNumber });
+              passAgent(c.engine, agent, 'ai_ready', { attempt: attemptNumber });
             } else if (def.pass_method === 'review') {
-              setNodePhase(c.engine, node, 'awaiting_review', null);
+              setAgentPhase(c.engine, agent, 'awaiting_review', null);
             } else {
-              setNodePhase(c.engine, node, 'human_work', null);
+              setAgentPhase(c.engine, agent, 'human_work', null);
             }
           } else if (result.status === 'aborted') {
             failure = {
@@ -3002,8 +3148,8 @@ export class ProjectActor {
           }
           if (failure) {
             c.emit(
-              'node.ai.attempt_finished',
-              node.node_id,
+              'agent.ai.attempt_finished',
+              agent.agent_id,
               {
                 attempt: attemptNumber,
                 status: 'failed',
@@ -3011,14 +3157,14 @@ export class ProjectActor {
                 ...(failure.detail ? { detail: failure.detail } : {}),
                 attempt_id: attemptId,
               },
-              node.round,
+              agent.round,
             );
             if (failure.code === 'missing_inputs') {
-              failNode(c.engine, node, 'missing_inputs');
+              failAgent(c.engine, agent, 'missing_inputs');
             } else if (failure.code === 'missing_outputs') {
-              failNode(c.engine, node, 'missing_outputs');
+              failAgent(c.engine, agent, 'missing_outputs');
             } else {
-              failNode(c.engine, node, 'agent_failed');
+              failAgent(c.engine, agent, 'agent_failed');
             }
           }
           return closed.map((question) => ({

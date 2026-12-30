@@ -293,20 +293,22 @@ export class DshAgentRuntime implements AgentRuntime {
             '  config:',
             '    includeHarnessIdentity: false',
             '    includeRuntimeContext: false',
-            '    personaPrefix: "You are the workflow coordinator for Brook. Diagnose a failed workflow node using read-only workspace access, then submit exactly one decision with workflow_coordinator_decide. Do not create, modify, or delete workspace files, workflow definitions, prompts, or parameters."',
+            '    personaPrefix: "You are the workflow coordinator for Brook. Diagnose a failed workflow agent using read-only workspace access, then submit exactly one decision with workflow_coordinator_decide. Do not create, modify, or delete workspace files, workflow definitions, prompts, or parameters."',
           ]
         : [];
-    const writableRoots =
-      request.task.role === 'coordinator' ? [] : (request.writableRoots ?? []);
-    const writableRootsPatch =
-      writableRoots.length > 0
+    const contextPaths =
+      request.task.role === 'coordinator'
+        ? []
+        : (request.contextPaths ?? []).filter((entry) => entry.access === 'write');
+    const contextPathsPatch =
+      contextPaths.length > 0
         ? [
             '- id: sandbox-policy',
             '  config:',
             '    mode: workspace-write',
             '    workspaceRoot: !!js process.cwd()',
             '    additionalWritableRoots:',
-            ...writableRoots.map((root) => `      - ${JSON.stringify(root.path)}`),
+            ...contextPaths.map((root) => `      - ${JSON.stringify(root.path)}`),
           ]
         : [];
     const launchPatch = [
@@ -316,7 +318,7 @@ export class DshAgentRuntime implements AgentRuntime {
       `    root: ${JSON.stringify(sessionsRoot)}`,
       '    compression: none',
       ...coordinatorPatch,
-      ...writableRootsPatch,
+      ...contextPathsPatch,
       '',
     ].join('\n');
     await fs.writeFile(patchPath, launchPatch, 'utf8');
@@ -436,7 +438,7 @@ export class DshAgentRuntime implements AgentRuntime {
       await harness.close();
       return {
         status: 'succeeded',
-        summary: `DSH SDK worker completed node ${request.nodeId} round ${request.round}`,
+        summary: `DSH SDK worker completed agent ${request.agentId} round ${request.round}`,
         sessionRef: sessionId,
         ...(usage ? { usage } : {}),
       };

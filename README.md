@@ -4,7 +4,7 @@ Brook is a local, single-owner product for turning the experience an enterprise 
 reusable, human-readable workflow assets, then letting workflows and multiple AI agents do
 the work. It combines fixed long-running processes, AI automations, human gates, explicit
 rounds, and file-based state: a team writes down how it scopes requirements, reviews a
-design, or applies a house rule once — as a Skill, Node, Workflow, or Blueprint — and every
+design, or applies a house rule once — as a Skill, Agent, Workflow, or Blueprint — and every
 project that uses it executes that knowledge through AI agents, deterministic scripts, file
 transfers, and owner decisions. The Agent drawer lets the owner author those assets and
 operate projects directly through Brook tools, with the same validation and state machine
@@ -19,7 +19,7 @@ non-negotiable storage rules are in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 
 This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
 multi-machine execution and project blueprint features, plus v0.7 single-registration workers
-and project-internal push/pull transfer nodes, plus v0.8 Agent conversations that edit the
+and project-internal push/pull transfer agents, plus v0.8 Agent conversations that edit the
 authoring libraries and operate projects through Brook tools. The v0.9 working tree replaces
 the old rework model with a single manual retry action and a per-workflow coordinator, and
 adds workflow-level loop counts. The documents are:
@@ -37,8 +37,9 @@ adds workflow-level loop counts. The documents are:
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
   is visible to the user, and captured experience is executed through workflows and agents)
 
-The earlier v0.4/v0.5 documents predate the v0.6 vocabulary: node cards are now **Nodes**,
-workflow templates are now **Workflows**, and blueprints and projects keep their names.
+The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps are now
+**Agents**, workflow templates are now **Workflows**, and blueprints and projects keep their
+names.
 The v0.9 coordinator/retry design replaces the v0.4 rework model; old projects are not
 migrated.
 
@@ -53,15 +54,15 @@ Brook's reason to exist is to help an enterprise turn existing experience into w
 workflows and multiple AI agents can execute directly. The loop has three stages:
 
 1. **Capture.** Write existing know-how into the application libraries: a **Skill** for
-   standards and instructions, a **Node** for one step's inputs, parameters, prompt,
+   standards and instructions, an **Agent** for one step's inputs, parameters, prompt,
    automation, runtime, and limits, a **Workflow** for the ordered process and human gates,
    and a **Blueprint** for assembling several workflows into a project. Project-specific
    context stays in the project workspace. Capture is explicit: either the owner edits the
    asset, or the Agent drawer makes the change through validated Brook tools.
-2. **Execute.** A project compiles those definitions into a frozen workflow. Workflow nodes
+2. **Execute.** A project compiles those definitions into a frozen workflow. Workflow agents
    call AI agents, deterministic scripts, or push/pull transfers, with owner submit/review
-   gates where judgment must remain human. Different nodes can select DSH, Codex, or another
-   registered runtime and model, and automated nodes can be dispatched to remote workers.
+   gates where judgment must remain human. Different agents can select DSH, Codex, or another
+   registered runtime and model, and automated agents can be dispatched to remote workers.
    The v0.8 Agent drawer can also operate a project and maintain the authoring libraries
    through the same `ProductService` methods as the UI.
 3. **Improve.** Questions, answers, review comments, coordinator decisions, retry notes, records,
@@ -71,7 +72,7 @@ workflows and multiple AI agents can execute directly. The loop has three stages
    pick up the change; existing projects keep their own frozen snapshot.
 
 "Multi-agent" here means **workflow-coordinated execution**, not an unconstrained agent
-team. One workflow can use different agent runtimes for different nodes, several workers can
+team. One workflow can use different agent runtimes for different agents, several workers can
 run different projects and stages, and the conversation agent can act as an author/operator
 through Brook tools. A single project still has one active automation attempt at a time, and
 owner gates remain the authority for approval and final decisions. See
@@ -91,7 +92,7 @@ pnpm start
 Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
 `./app-data/projects.json`. The built-in workflow selects the `fake` agent runtime and
 model directly, so the whole flow works without a model provider. The generated config also
-provides `dsh` and `codex` runtime entries; each workflow node or reusable node selects its agent runtime
+provides `dsh` and `codex` runtime entries; each workflow agent or reusable agent selects its agent runtime
 and model directly, and each workflow coordinator does the same. Legacy `agentProfiles` entries remain only as a fallback for older
 project workflow copies.
 
@@ -99,7 +100,7 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow library, node library, blueprint library, skill library, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
+| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow library, agent library, blueprint library, skill library, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -110,7 +111,7 @@ Useful environment variables:
 
 ## Coordinator and execution workers
 
-A coordinator owns projects, blueprints, workflows, nodes, the UI, and all scheduling.
+A coordinator owns projects, blueprints, workflows, agents, the UI, and all scheduling.
 The same executable can run as an execution worker:
 
 ```sh
@@ -127,7 +128,7 @@ live registration: a newer process registering the same name replaces the previo
 registration immediately. The displaced process is fenced (its heartbeats, polls, and
 completions are rejected and it stops instead of registering again). Use the same name
 only for the same persistent worker workspace; a replacement process takes over that
-workspace. A node targeting the name is dispatched to the single current registration
+workspace. An agent targeting the name is dispatched to the single current registration
 when it advertises the required runtime and has a free slot. Each worker process has its
 own registration instance id, so heartbeats and job polling stay scoped to that process;
 re-registering with the same instance id updates its existing registration. A worker has no UI and does not hold project state. Each worker keeps a persistent local
@@ -142,9 +143,9 @@ The **Workers** page manages predefined worker names in
 under that name, and workflow editors select execution workers from the local worker,
 these presets, and currently registered worker names rather than accepting free text.
 
-Workflows have a default execution worker and workflow nodes may override it.
-An automated node with no explicit target runs on the built-in `local` worker. A worker
-that is offline or full leaves the node in `waiting_for_worker` without creating an
+Workflows have a default execution worker and workflow agents may override it.
+An automated agent with no explicit target runs on the built-in `local` worker. A worker
+that is offline or full leaves the agent in `waiting_for_worker` without creating an
 attempt or starting its execution timeout. The owner can cancel that wait. An attempt
 lost mid-flight fails with `worker_lost`; a later owner or coordinator retry keeps the same
 target name, so another registration that has since taken over the name may accept it.
@@ -154,10 +155,10 @@ coordinator.
 
 Attempt metadata, file-input seeds, logs, and session records travel as JSON bodies.
 Workspace files written on a worker stay in the worker-local workspace; they are not
-returned to the coordinator. Use **push** and **pull** transfer nodes to move a file or directory between a worker
+returned to the coordinator. Use **push** and **pull** transfer agents to move a file or directory between a worker
 workspace and the coordinator project workspace when another worker needs it. Push copies
-from the node's worker workspace to a coordinator path; pull copies from a coordinator
-path to the node's worker workspace. Transfers use the same workspace-relative paths on
+from the agent's worker workspace to a coordinator path; pull copies from a coordinator
+path to the agent's worker workspace. Transfers use the same workspace-relative paths on
 both sides, overwrite existing targets in place, and do not keep version history.
 Logs and session records remain subject to the coordinator's HTTP request limit; an
 oversized completion reports an explicit `return_payload_rejected` failure.
@@ -239,114 +240,114 @@ apply it first.
    (`artifacts/requirement-brief.md`).
 3. Open **Requirement Intake** and click **Submit**. `PRD Draft` enters `Running` and the
    AI automation drafts automatically — there is no Generate button.
-4. Review and **Approve** or **Reject**. Reject fails the node and does not advance
-   downstream nodes.
+4. Review and **Approve** or **Reject**. Reject fails the agent and does not advance
+   downstream agents.
 5. Review record files appear under `workspace/records/`. They are generated and read-only,
    and are overwritten on the next decision (no version history).
-6. Any passed or failed node can be **Retry**ed from its Node page. A retry resets that node
-   and every reachable downstream node, including passed review gates, and re-executes them
+6. Any passed or failed agent can be **Retry**ed from its Agent page. A retry resets that agent
+   and every reachable downstream agent, including passed review gates, and re-executes them
    in dependency order. An optional retry note is included in the target's next attempt
    prompt.
-7. When a node fails, the workflow's **coordinator** runs automatically. It may retry one
-   eligible node in its workflow segment or take no action, up to its per-node call budget.
-   Reject, Stop agent, and Cancel waiting lock that node and its ancestors from coordinator
+7. When an agent fails, the workflow's **coordinator** runs automatically. It may retry one
+   eligible agent in its workflow segment or take no action, up to its per-agent call budget.
+   Reject, Stop agent, and Cancel waiting lock that agent and its ancestors from coordinator
    retries until the owner retries manually.
 
 The built-in Requirements Development workflow is: Requirement Intake → PRD Draft → PRD
 Review → Technical Design → Technical Review → Final Approval.
 
-## Nodes and workflows
+## Agents and workflows
 
-The Node Library supports **reusable nodes** stored under
-`<app-data>/nodes/` that capture one node's pass method, declared inputs, declared outputs, string parameters, automation
+The Agent Library supports **reusable agents** stored under
+`<app-data>/agents/` that capture one agent's pass method, declared inputs, declared outputs, string parameters, automation
 (none, AI, TypeScript script, or transfer), AI prompt, agent runtime, model, timeout,
-`ask_user_level`, selected skills, and worker override. Workflows store node ids, edges, and
+`ask_user_level`, selected skills, and worker override. Workflows store agent ids, edges, and
 one workflow coordinator plus an optional workflow-level loop count; they
-reference the node library instead of copying node definitions. In the workflow editor,
-click nodes from the **Nodes** palette to reference them, then connect them on the canvas.
-Editing a referenced node opens its Node Library page. Node edits apply to every workflow
-that references the node and to future projects; existing projects keep their own frozen
-snapshot. To create a per-workflow variant, duplicate the node in the library first.
+reference the agent library instead of copying agent definitions. In the workflow editor,
+click agents from the **Agents** palette to reference them, then connect them on the canvas.
+Editing a referenced agent opens its Agent Library page. Agent edits apply to every workflow
+that references the agent and to future projects; existing projects keep their own frozen
+snapshot. To create a per-workflow variant, duplicate the agent in the library first.
 Runtime credentials and endpoints are configured in Settings.
 
 ### Skills
 
 The **Skills** page manages reusable instruction blocks under `<app-data>/skills/`. An AI
-node selects skills by id; the selected instructions are included in its attempt prompt.
+agent selects skills by id; the selected instructions are included in its attempt prompt.
 Skills contain instructions only (no scripts or tools) and are shared live: editing a
-skill changes every node and workflow that selects it. Creating a project snapshots the
+skill changes every agent and workflow that selects it. Creating a project snapshots the
 selected skills under `progress/skills/`, so existing projects keep their original
-instructions. A skill that is still referenced by a node cannot be deleted.
+instructions. A skill that is still referenced by an agent cannot be deleted.
 
-The built-in nodes include `owner-submit`, `ai-draft`, `review`, and the nodes used by
-the built-in Requirements Development workflow. Nodes can be created,
-edited, validated, duplicated, and listed from the **Nodes** page or the API below.
-Node, workflow, and blueprint ids are generated when an entry is created (from a readable
+The built-in agents include `owner-submit`, `ai-draft`, `review`, and the agents used by
+the built-in Requirements Development workflow. Agents can be created,
+edited, validated, duplicated, and listed from the **Agents** page or the API below.
+Agent, workflow, and blueprint ids are generated when an entry is created (from a readable
 name slug, or with a short random suffix when that slug is taken), so the UI only asks for
 a name. Names must be unique within each library; ids stay fixed when a name changes.
 Duplicating an entry generates a new id and a unique `(copy)` name.
-Workflows and nodes can also be deleted from their library pages. A node referenced by a
+Workflows and agents can also be deleted from their library pages. An agent referenced by a
 workflow, or a workflow referenced by a blueprint, cannot be deleted until those
 references are removed. Existing projects keep their own compiled workflow and skill
 snapshots. Deleted built-in entries are not recreated on restart.
 
 ## Blueprints and project composition
 
-A workflow node can select an execution worker, either through the workflow default or a
-node override. The editor uses a selection list containing `local`, worker presets, and
+A workflow agent can select an execution worker, either through the workflow default or a
+agent override. The editor uses a selection list containing `local`, worker presets, and
 currently registered worker names. A preset can be created on the Workers page before a
 worker registers under that name. Remote attempts write files in the worker-local
-workspace; those files are not returned to the coordinator unless a push transfer node
-copies them there. A pull transfer node on the destination worker copies coordinator
+workspace; those files are not returned to the coordinator unless a push transfer agent
+copies them there. A pull transfer agent on the destination worker copies coordinator
 files into its local workspace.
 
 A **blueprint** composes one or more workflow references into a reusable project flow.
-Blueprints follow the same name-uniqueness and generated-id rules as nodes and workflows.
+Blueprints follow the same name-uniqueness and generated-id rules as agents and workflows.
 Blueprints live under `<app-data>/blueprints/`, can include the same workflow more than
 once, and add cross-workflow handoffs. Each
-workflow entry references a workflow by id, so workflow and node edits are visible in the
-blueprint immediately. Project creation compiles the referenced workflows into project-scoped node
+workflow entry references a workflow by id, so workflow and agent edits are visible in the
+blueprint immediately. Project creation compiles the referenced workflows into project-scoped agent
 ids, one frozen workflow, and frozen skill snapshots.
 
 The blueprint editor uses the same drag canvas as the workflow editor. Each workflow is a
-draggable container that shows its workflow nodes and internal edges. Dragging from a node
-to a node in another workflow creates a handoff. Workflow nodes are
+draggable container that shows its workflow agents and internal edges. Dragging from an agent
+to an agent in another workflow creates a handoff. Workflow agents are
 edited in the workflow editor, not inside the blueprint; the right sidebar shows the
-referenced workflow names, connections, and read-only node information without exposing
+referenced workflow names, connections, and read-only agent information without exposing
 internal connection keys or workflow ids.
 
 When a referenced workflow changes, the blueprint follows it; connections that point at a
-removed node are reported as invalid and block project creation until the owner fixes
+removed agent are reported as invalid and block project creation until the owner fixes
 them. Each referenced workflow keeps its own coordinator inside its segment; the blueprint
 itself has no coordinator and no cross-segment coordinator. Each referenced workflow also
 keeps and completes its own loop iterations before its handoffs release. Existing projects never change. Duplicate a blueprint if the old assembly must
 remain available for future projects.
 
-## Node inputs, string parameters, and workspace files
+## Agent inputs, string parameters, and workspace files
 
-Workflows contain only node references, edges, one coordinator, and an optional loop. They have no
-workflow-level inputs, outputs, string parameters, or default configuration. Each node
+Workflows contain only agent references, edges, one coordinator, and an optional loop. They have no
+workflow-level inputs, outputs, string parameters, or default configuration. Each agent
 owns its declared `inputs`, `outputs`, `string_params`, prompt, automation settings, and limits.
-Nodes may declare zero inputs, zero outputs, and zero string parameters.
+Agents may declare zero inputs, zero outputs, and zero string parameters.
 
 **File inputs** are workspace-relative file or directory paths with a required flag and a
 description.
 
 **File outputs** are workspace-relative file or directory paths with a description. Every
-declared output is required. Only nodes with AI or TypeScript-script automation may declare
+declared output is required. Only agents with AI or TypeScript-script automation may declare
 outputs; after automation succeeds, Brook checks that every declared output exists in the
-workspace, and a missing output fails the node with `missing_outputs`.
+workspace, and a missing output fails the agent with `missing_outputs`.
 
-Inputs and outputs are maintained by the Agent drawer through Brook tools; the Node Library
+Inputs and outputs are maintained by the Agent drawer through Brook tools; the Agent Library
 editor displays them read-only.
 
 **String parameters** are entries with a unique name, an initial value, a required flag,
-and an editable description. All string parameters for one node are stored in one workspace JSON file
+and an editable description. All string parameters for one agent are stored in one workspace JSON file
 whose path is `string_params.path` (a flat `{"name":"value"}` object). Creating a project
-writes each node's parameter file at its declared path. Node prompts reference values as
+writes each agent's parameter file at its declared path. Agent prompts reference values as
 `{{name}}`; values are read from the current workspace JSON file at attempt time, so the
-owner can edit them on **Files**. Descriptions are edited in the Node Library and are not
-written into the JSON file. Script nodes can read the parameter file directly (for
+owner can edit them on **Files**. Descriptions are edited in the Agent Library and are not
+written into the JSON file. Script agents can read the parameter file directly (for
 example with `ctx.readArtifact('inputs/params.json')`).
 
 Automation can still create or modify other files in the workspace except system-managed
@@ -354,21 +355,21 @@ Automation can still create or modify other files in the workspace except system
 be named by the prompt so the agent knows where to write it; the engine does not rewrite the
 prompt or inject output paths.
 
-Whichever node is placed first is the starting node; there is no special initial-node
+Whichever agent is placed first is the starting agent; there is no special initial-agent
 type. Its declared inputs are the project's initial inputs: create those files in the
-project's `workspace/` on the **Files** page (or through the files API) before the node
-can run. Before a node starts, Brook checks every required file input and every required
+project's `workspace/` on the **Files** page (or through the files API) before the agent
+can run. Before an agent starts, Brook checks every required file input and every required
 string parameter. If a required file or non-empty directory is absent, or a required
-parameter is missing or empty in its JSON file, the node fails immediately with
+parameter is missing or empty in its JSON file, the agent fails immediately with
 `missing_inputs`; add the files or values and use **Retry** to start a new round. Optional
-items never block the node. Creating a project does not seed file inputs; it only writes each
-node's configured string-parameter JSON file.
+items never block the agent. Creating a project does not seed file inputs; it only writes each
+agent's configured string-parameter JSON file.
 
-The timeout lives on the node that automates the step; unset values use 1800 seconds. There
-is no automatic attempt retry and no max-rounds limit. A node gets one attempt per round;
+The timeout lives on the agent that automates the step; unset values use 1800 seconds. There
+is no automatic attempt retry and no max-rounds limit. An agent gets one attempt per round;
 retry is the explicit owner/coordinator action that starts another execution.
 
-Node inputs accept any workspace-relative path. There is no required folder
+Agent inputs accept any workspace-relative path. There is no required folder
 layout: different teams can keep files in different folders. Only `records/` is reserved
 for system-generated files. Inputs may be files or directories, and automation
 may read and write them in place; the stage prompt tells the agent whether an input should
@@ -376,19 +377,19 @@ be modified. Inputs are not copied into attempt materials and directories are no
 enumerated by the workflow discovery tools.
 
 Each execution worker uses its own persistent local workspace with the same relative folder
-structure. Directory contents must exist locally on the worker that runs the node. File
+structure. Directory contents must exist locally on the worker that runs the agent. File
 inputs that are absent from a remote worker's workspace may be seeded from the coordinator.
-Workspace changes are written directly to the active worker's workspace. **Push** and **pull** nodes
+Workspace changes are written directly to the active worker's workspace. **Push** and **pull** agents
 consequently have a direction: push must run on the worker that holds the source files and
 writes the coordinator workspace; pull runs on the worker that should receive the files.
 
-## Node automation: AI, scripts, and transfers
+## Agent automation: AI, scripts, and transfers
 
-Each workflow node or reusable node selects one automation mode: **None (manual)**, **AI automation**,
+Each workflow agent or reusable agent selects one automation mode: **None (manual)**, **AI automation**,
 **TypeScript script**, **Push files to coordinator**, or **Pull files from coordinator**.
-Automated modes run when a node enters Running (and its required inputs are present), use
-the same timeout and attempt tracking, and follow the node's pass method. Push and
-pull nodes always use `Automation ready` (`ai_ready`) and run on the node's selected
+Automated modes run when an agent enters Running (and its required inputs are present), use
+the same timeout and attempt tracking, and follow the agent's pass method. Push and
+pull agents always use `Automation ready` (`ai_ready`) and run on the agent's selected
 execution worker. Their paths are workspace-relative; a trailing slash marks a directory,
 and a source and target must both be files or both be directories. Existing target files
 are overwritten. `Owner submit` and `Review` still wait for the owner.
@@ -411,69 +412,75 @@ export default async function (ctx) {
 ```
 
 Scripts receive the configured environment as `process.env` (in addition to the same
-values in `ctx.env`). Scripts run with the node workspace as their working directory;
+values in `ctx.env`). Scripts run with the agent workspace as their working directory;
 `BROOK_INPUTS_DIR`, `BROOK_CURRENT_DIR`, `BROOK_STAGING_DIR`, and `BROOK_WORKSPACE_DIR`
 all point at that workspace. `ctx.readInput`, `ctx.readArtifact`, and `ctx.writeArtifact`
 read declared inputs and read or write workspace files directly; `records/` is read-only.
 
-Settings includes an **Environment variables** editor in `.env` format (`KEY=value` per
-line, with `#` comment lines and quoted values). The map is stored under `env` in
-`config.yaml`. Secret-looking names (matching api key / token / secret / password patterns)
-are masked in API responses and the Settings editor; leaving a mask unchanged preserves the
-stored value and deleting a line removes the variable. Scripts always receive the real
-values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
-left literal. Values injected into prompts are sent to the selected agent runtime.
+The **Context** tab is the single management surface for every path, file, and environment
+variable an agent may access. It contains the shared environment variables, accessible
+paths outside the workspace, and each agent's declared workspace files (inputs, outputs,
+string parameter file, and transfer paths). Agent editors link to Context instead of
+duplicating these fields.
 
-Settings also includes a **Node writable paths** editor, stored as `nodeWritableRoots` in
-`config.yaml`. Add paths as rows in the UI; each row is `{ path, desc }`, where `path` is an
-existing absolute directory (no symlinks) and the optional `desc` is shown to AI nodes next
-to that directory. AI node attempts executed on this machine may write there: DSH workers
-receive these directories as `additionalWritableRoots` in the per-attempt sandbox patch,
-and Codex threads receive them as `additionalDirectories`. Reads outside the workspace
-were already unrestricted; this list grants writes. Declared inputs and outputs remain
-workspace-relative, so changes here are not part of project records or review. Remote
-workers read their own `nodeWritableRoots` from their `config.yaml`; script nodes are
-unsandboxed and ignore the list.
+Context environment variables use `.env` format (`KEY=value` per line, with `#` comment
+lines and quoted values) and are stored under `context.env` in `config.yaml`. Secret-looking
+names (matching api key / token / secret / password patterns) are masked in API responses
+and the Context editor; leaving a mask unchanged preserves the stored value and deleting a
+line removes the variable. Scripts always receive the real values. AI stage prompts expand
+`${NAME}` references from the same map; unknown names are left literal. Values injected
+into prompts are sent to the selected agent runtime.
+
+Context accessible paths are stored under `context.paths`. Each row is `{ path, access,
+desc }`, where `path` is an existing absolute path (no symlinks), `access` is `read` or
+`write`, and the optional `desc` is shown to AI agents next to that path. Read/write paths
+are granted to AI attempts executed on this machine: DSH workers receive them as
+`additionalWritableRoots` in the per-attempt sandbox patch, and Codex threads receive them
+as `additionalDirectories`. Reads outside the workspace were already unrestricted; this
+list grants writes. Read-only paths are listed in prompts as context references. Declared
+inputs and outputs remain workspace-relative, so changes here are not part of project
+records or review. Remote workers read their own `context.paths` from their
+`config.yaml`; script agents are unsandboxed and ignore the list.
 
 ## Manual retry and workflow coordinator
 
 Every workflow defines one **coordinator**. It is a workflow-level special role with a
-prompt, agent runtime, optional model options, timeout, and a per-node failure budget
-(default three calls; an optional cumulative token cap is supported). It is not a DAG node and has no pass/fail state. Node definitions no
-longer have `retries` or `max_rounds`; a node automation gets one attempt per round.
+prompt, agent runtime, optional model options, timeout, and a per-agent failure budget
+(default three calls; an optional cumulative token cap is supported). It is not a DAG agent and has no pass/fail state. Agent definitions no
+longer have `retries` or `max_rounds`; an agent automation gets one attempt per round.
 
-When a node enters `failed`, that node's failure episode triggers the coordinator
-automatically. The owner may also ask the coordinator about a failed node. The coordinator
-receives the frozen workflow, the workflow goal/description, its segment's node definitions
+When an agent enters `failed`, that agent's failure episode triggers the coordinator
+automatically. The owner may also ask the coordinator about a failed agent. The coordinator
+receives the frozen workflow, the workflow goal/description, its segment's agent definitions
 with raw prompts, current states, recent failed attempts, comments/questions, eligible
 targets, and previous coordinator decisions. It may read workspace files but cannot create,
 modify, or delete files or change workflow definitions. It submits exactly one structured
-decision through the workflow tool bridge: `retry` one target node, or `noop`. The reason is
-recorded and, for a retry, injected into the target node's next attempt prompt.
-Coordinator attempts use the same agent runtime registry as nodes. The DSH worker plugin and
+decision through the workflow tool bridge: `retry` one target agent, or `noop`. The reason is
+recorded and, for a retry, injected into the target agent's next attempt prompt.
+Coordinator attempts use the same agent runtime registry as agents. The DSH worker plugin and
 the Codex MCP server expose the coordinator decision tool through that bridge; coordinator
 attempts run without workspace write access. DSH, Codex, and the fake runtime report token
 usage when available.
 
 The coordinator runs automatically without owner confirmation. It may target a passed or
-failed node that has already run in its own workflow segment. Retrying resets that target
-and every reachable downstream node that has already run (including passed review gates),
+failed agent that has already run in its own workflow segment. Retrying resets that target
+and every reachable downstream agent that has already run (including passed review gates),
 aborts active attempts in that subtree, and re-executes the target before normal dependency
 gating continues. Parallel branches outside the target subtree are untouched. The
-coordinator may not target a node, or an ancestor whose retry would rerun it, after an owner
+coordinator may not target an agent, or an ancestor whose retry would rerun it, after an owner
 Reject, Stop agent, or Cancel waiting; the owner's manual retry clears those locks.
 
-Coordinator calls are counted independently per triggering node. `max_calls` defaults to 3
+Coordinator calls are counted independently per triggering agent. `max_calls` defaults to 3
 and is configured on the workflow coordinator. An optional `max_tokens` cap counts the
-coordinator runtime's reported token usage for the same node failure episode. A coordinator
-retry that fails again does not reset either budget; a node passing or an owner retry resets
+coordinator runtime's reported token usage for the same agent failure episode. A coordinator
+retry that fails again does not reset either budget; an agent passing or an owner retry resets
 both. When either budget is exhausted, no further automatic coordinator call is scheduled
 and the owner can retry manually.
 
-The owner can **Retry from this node…** on any passed or failed node. Manual retry is
-explicit: it clears human decision locks and coordinator budgets for affected nodes. It
+The owner can **Retry from this agent…** on any passed or failed agent. Manual retry is
+explicit: it clears human decision locks and coordinator budgets for affected agents. It
 accepts an optional note that is injected only into the target's next attempt prompt. The
-target and all affected nodes return through normal dependency gating; rounds count
+target and all affected agents return through normal dependency gating; rounds count
 executions and have no limit.
 
 Blueprints preserve cross-workflow handoffs and have no coordinator of their own. Each
@@ -482,55 +489,55 @@ selection cannot cross segments; cross-segment recovery is an owner decision. No
 dependency propagation through handoffs still applies.
 
 The v0.9 model removes Request changes, Reopen, generic rework, impact tokens, change
-requests, max rounds, per-node retry settings, and automatic node attempt retries. Existing
+requests, max rounds, per-agent retry settings, and automatic agent attempt retries. Existing
 projects are not migrated.
 
 ## Workflow-level loops
 
 A workflow definition may set `loop: { count, budget? }`. `count` is a positive integer
 up to 1000; omitting `loop` means one execution. The whole workflow segment runs `count`
-times. Every node, including owner gates, reruns on every iteration; workspace files are
+times. Every agent, including owner gates, reruns on every iteration; workspace files are
 shared across iterations, and an attempt prompt includes its iteration number and count.
-Node `round` remains an execution counter and keeps increasing.
+Agent `round` remains an execution counter and keeps increasing.
 
-When all nodes of the segment have passed, the loop starts the next iteration by resetting
-its nodes and restarting its entry nodes, or, on the final iteration, marks the loop passed
-and releases every outgoing handoff. A failed node does not advance the loop: owner or
+When all agents of the segment have passed, the loop starts the next iteration by resetting
+its agents and restarting its entry agents, or, on the final iteration, marks the loop passed
+and releases every outgoing handoff. A failed agent does not advance the loop: owner or
 coordinator retry stays within the current iteration. After a loop has passed, an owner
 retry in its segment reopens that final iteration; it does not restart the count.
 
 In a blueprint, each referenced workflow loops independently and releases its handoffs only
 after its final iteration passes. A blueprint has no loop of its own. `loop.budget` may cap
 total coordinator calls and/or tokens across all iterations of that workflow (separate from
-the per-node coordinator budget). An owner retry resets the loop-wide budget for the
+the per-agent coordinator budget). An owner retry resets the loop-wide budget for the
 affected segments.
 
 The project page shows each looping workflow's iteration and a **Stop loop** action. Stop
 loop is workflow-level and immediate: active attempts and coordinator attempts in that
-segment are aborted, running nodes fail with `loop_stopped`, open questions are closed, no
+segment are aborted, running agents fail with `loop_stopped`, open questions are closed, no
 further iteration starts, and handoffs stay held. An owner retry in that segment clears the
 stop and resumes the current iteration. Loop state is stored in `progress/loops.yaml`;
 existing projects without a loop state file are treated as `count = 1`.
 
 ## Agent questions (v0.5 extension)
 
-An AI automation node can pause and ask the project owner one free-text question through its
-node's `ai.ask_user_level` level:
+An AI automation agent can pause and ask the project owner one free-text question through its
+agent's `ai.ask_user_level` level:
 
-| Level | Max questions per node round | Behavior |
+| Level | Max questions per agent round | Behavior |
 |---|---:|---|
 | `off` | 0 | No question tool; the prompt says there is no interactive owner. |
 | `low` | 1 | Ask only when blocked by missing critical information. |
-| `medium` | 3 | Ask about important ambiguities; default for newly created AI nodes. |
+| `medium` | 3 | Ask about important ambiguities; default for newly created AI agents. |
 | `high` | 6 | Ask more proactively about material ambiguities. |
 
-The question is persisted before the attempt waits, shown on the node, Node detail,
-and owner Inbox, and recorded under `progress/questions/<node-id>.json`. The Inbox groups
-pending items by project and lets the owner answer an open question directly; Node detail
-still shows the full Q&A history. The node stays `running` with phase `awaiting_answer`; the
+The question is persisted before the attempt waits, shown on the agent, Agent detail,
+and owner Inbox, and recorded under `progress/questions/<agent-id>.json`. The Inbox groups
+pending items by project and lets the owner answer an open question directly; Agent detail
+still shows the full Q&A history. The agent stays `running` with phase `awaiting_answer`; the
 attempt timeout is paused while waiting. The owner's answer resumes the same attempt, while
-`Stop agent` aborts it and fails the node with `aborted_by_owner`. Answered questions (with
-round/attempt labels) are included in later attempts for the same node. Only the single
+`Stop agent` aborts it and fails the agent with `aborted_by_owner`. Answered questions (with
+round/attempt labels) are included in later attempts for the same agent. Only the single
 owner can answer; questions never approve or advance the workflow. Existing definitions
 without `ask_user_level` behave as `off`, so upgrading does not enable questions for old
 projects.
@@ -548,7 +555,7 @@ keeps the in-memory conversation selection until the page is reloaded. A new con
 selects any registered runtime whose descriptor declares
 `capabilities.conversation: true` (the built-in DSH, Codex, and fake runtimes do), plus
 optional model, provider, and reasoning effort through the same `agentRuntimes` config and
-credentials that workflow Nodes use. Runtime and model are fixed once the first message is
+credentials that workflow Agents use. Runtime and model are fixed once the first message is
 sent; start a new conversation to change them.
 
 Conversation storage is deliberately small:
@@ -578,7 +585,7 @@ Conversation storage is deliberately small:
   UI: library CRUD + validation, project creation and owner actions (including retry and
   asking the coordinator),
   comments, and workspace file access. Library updates require the revision returned by a
-  read; node actions use that node's revision while `start` uses the project revision. A 409
+  read; agent actions use that agent's revision while `start` uses the project revision. A 409
   is returned to the model, which must read again before retrying.
 - **Native filesystem/shell tools are opt-in for DSH.** By default the auto-provisioned
   `brook-agent` profile disables its shell and filesystem tools and runs read-only, so the
@@ -597,8 +604,8 @@ Conversation storage is deliberately small:
   disabled, but the CLI still loads the user's `CODEX_HOME` (`~/.codex`) config, hooks,
   plugins, skills, and MCP servers. Treat it as the local Codex environment rather than a
   DSH-equivalent restricted profile until `CODEX_HOME` isolation is added.
-- **Operator skills** live separately from the Node Skill library: `<app-data>/agent-skills/`
-  contains `brook-core`, `brook-author-skill`, `brook-author-node`, `brook-author-workflow`,
+- **Operator skills** live separately from the Agent Skill library: `<app-data>/agent-skills/`
+  contains `brook-core`, `brook-author-skill`, `brook-author-agent`, `brook-author-workflow`,
   `brook-author-blueprint`, and `brook-operate-project`. The system prompt carries the core
   guide and an index; the agent calls `brook_load_skill` before editing each type. They are
   instructions, not a security boundary. MVP has no server-enforced confirmation UI — the
@@ -669,8 +676,8 @@ DSH_HOME=/path/to/dsh-home node deploy/adapters/dsh/install-profile.mjs
 The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minimal` and:
 
 - enables native file and shell tools (`tool-fs` with read/write/edit, and the persistent
-  shell) with the sandbox set to `workspace-write` on the node workspace plus any
-  configured `nodeWritableRoots`; native file tools use the sandbox-enforcing
+  shell) with the sandbox set to `workspace-write` on the agent workspace plus any
+  configured read/write `context.paths`; native file tools use the sandbox-enforcing
   `@deepseek-ai/dsh-fs-sandbox` backend;
 - mounts `@brook/dsh-worker-plugin`, which exposes the four workflow I/O tools and the
   conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API;
@@ -684,7 +691,7 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
 
 The default config includes `dsh` and `codex` runtime entries so built-in SDKs are
 selectable immediately; runtime credentials and endpoints are edited in the Settings page or
-`<app-data>/config.yaml`. Nodes and nodes select the agent runtime and model directly.
+`<app-data>/config.yaml`. Workflow agents and reusable agents select the agent runtime and model directly.
 `provider` and `model` are optional: omitted values use the SDK defaults. Minimal example:
 
 ```yaml
@@ -697,12 +704,12 @@ agentRuntimes:
       # defaults to `home` (the deployment DSH_HOME). A separate profileHome
       # lets a read-only deployment DSH_HOME share credentials.
       # profileHome: "/path/to/app-data/dsh-home"
-      # Optional: explicit DSH Node CLI entry. When omitted, the SDK resolves its
+      # Optional: explicit DSH Agent CLI entry. When omitted, the SDK resolves its
       # same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
 ```
 
-A node or node configures the agent/model directly, for example:
+An agent configures the agent/model directly, for example:
 
 ```yaml
 ai:
@@ -716,7 +723,7 @@ The DSH adapter launches one DSH runtime process per attempt through the SDK wit
 worker profile and a per-attempt launch patch:
 
 ```text
-node <dsh-bin> --profile workflow-worker --patch <project>/progress/runtime/attempts/<attempt>/dsh-launch.patch.yml
+agent <dsh-bin> --profile workflow-worker --patch <project>/progress/runtime/attempts/<attempt>/dsh-launch.patch.yml
 ```
 
 The launch patch points the DSH JSONL session root at
@@ -724,21 +731,21 @@ The launch patch points the DSH JSONL session root at
 are passed only through the child environment; neither is written to project files or
 logs. On timeout/abort the SDK closes/reaps the runtime process (protocol shutdown, then
 stdin EOF, SIGTERM, and SIGKILL ladders) and the core has already revoked the token.
-The legacy `executable` option is still accepted when it points at the DSH Node CLI
+The legacy `executable` option is still accepted when it points at the DSH Agent CLI
 entry; `dshBin` is the direct, preferred option.
 
-When node `provider` / `model` are omitted, the DSH SDK applies its own default route
+When agent `provider` / `model` are omitted, the DSH SDK applies its own default route
 (`deepseek-official` / `deepseek-v4-flash` in DSH 0.3.x). Explicit ids must come from the
-installed DSH DeepSeek adapter catalog; adjust the node or node configuration if your
+installed DSH DeepSeek adapter catalog; adjust the agent or agent configuration if your
 deployment exposes a different model route.
 
 ## Codex SDK worker setup
 
 Codex support is built in (`@brook/adapter-codex`) and uses the official
-`@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the node
+`@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the agent
 workspace with `workspace-write`, no network, no web search, and no approval prompts.
 Workspace files are read and written in place; `records/` is read-only. Configured
-`nodeWritableRoots` are passed to the thread as `--add-dir` directories.
+Read/write `context.paths` are passed to the thread as `--add-dir` directories.
 
 ```yaml
 agentRuntimes:
@@ -748,7 +755,7 @@ agentRuntimes:
       sandboxMode: "workspace-write"
 ```
 
-A node or node configures Codex directly:
+An agent configures Codex directly:
 
 ```yaml
 ai:
@@ -765,9 +772,9 @@ Codex API key/base URL in `config.yaml`; stored secrets are never returned by th
 stored API key is shown as `********`: entering a new value replaces it, and clearing the
 field and saving removes the stored key. Environment variables and DSH credential files are
 not modified by that removal. Use
-`deploy/config.codex.example.yaml` as a starting point. Each workflow node or reusable node selects its
-agent runtime directly, so one workflow can mix DSH-backed and Codex-backed nodes (for
-example a Codex node for implementation and a DSH node for specification drafts). Existing
+`deploy/config.codex.example.yaml` as a starting point. Each workflow agent or reusable agent selects its
+agent runtime directly, so one workflow can mix DSH-backed and Codex-backed agents (for
+example a Codex agent for implementation and a DSH agent for specification drafts). Existing
 projects whose workflow copies still contain legacy profile ids continue to resolve through
 `agentProfiles` when no runtime with that id exists.
 
@@ -779,8 +786,8 @@ apps/
                            bridge, coordinator/worker roles
   web/                     React + Vite SPA (English-first)
 packages/
-  contracts/               Zod schemas and shared types (workflows, nodes, state, events, API)
-  core/                    Node, workflow, and blueprint libraries and validation, state machine,
+  contracts/               Zod schemas and shared types (workflows, agents, state, events, API)
+  core/                    Agent, workflow, and blueprint libraries and validation, state machine,
                            ProjectActor, journal, projections, scheduler, worker manager, Attempt Tool API
                            tools, files
   agent-runtime/           AgentRuntime + conversation SPI, protocol version, registry
@@ -800,42 +807,42 @@ e2e/                       Playwright specs (browser binary is a separate instal
 
 Core rules implemented:
 
-- Four top-level node states: `not_run`, `running`, `passed`, `failed`; `round` is a
-  separate numeric field; `running` nodes have a `phase`.
-- The single recovery action is `retry(nodeId, note?)`. It resets the target and every
+- Four top-level agent states: `not_run`, `running`, `passed`, `failed`; `round` is a
+  separate numeric field; `running` agents have a `phase`.
+- The single recovery action is `retry(agentId, note?)`. It resets the target and every
   reachable descendant that has run, aborts their active attempts, leaves not-yet-run
   descendants alone, and re-executes through normal dependency gating. Parallel branches
   outside the target subtree are untouched. A manual retry clears human decision locks and
-  coordinator budgets for affected nodes.
-- `Reject` fails the node with reason `rejected` and does not advance downstream nodes.
-- Each workflow has one workflow-level coordinator, not a DAG node. It runs automatically
-  when any node enters `failed` and may request one retry in its segment or take no action.
-  Per-node budgets default to three coordinator calls and reset on pass or owner retry.
-  Human Reject, Stop agent, and Cancel waiting lock that node and its ancestors from
+  coordinator budgets for affected agents.
+- `Reject` fails the agent with reason `rejected` and does not advance downstream agents.
+- Each workflow has one workflow-level coordinator, not a DAG agent. It runs automatically
+  when any agent enters `failed` and may request one retry in its segment or take no action.
+  Per-agent budgets default to three coordinator calls and reset on pass or owner retry.
+  Human Reject, Stop agent, and Cancel waiting lock that agent and its ancestors from
   coordinator retries until the owner retries manually.
-- There are no automatic node attempt retries and no max-rounds limit. Timeout, automation
-  failure, and restart loss fail the node after its single attempt for that round.
+- There are no automatic agent attempt retries and no max-rounds limit. Timeout, automation
+  failure, and restart loss fail the agent after its single attempt for that round.
 - Attempts read and write workspace files directly; a failed attempt can leave partial
   changes. After AI/script automation succeeds, Brook checks that every declared output
-  exists and fails the node with `missing_outputs` when one is absent.
+  exists and fails the agent with `missing_outputs` when one is absent.
 - The service is the only writer of `progress/`; owner API, AI completion, watcher input
   unlocks, and recovery run through one serial `ProjectActor` per project. Mutations use
-  node/project/workflow revisions for optimistic concurrency.
+  agent/project/workflow revisions for optimistic concurrency.
 - Every state change is journaled (`progress/runtime/journal/`), appended to
   `progress/events.jsonl` with a sequence number (deduplicated on replay), and written
   atomically. Startup replays unfinished journals, rebuilds inbox and record projections,
   and treats interrupted attempts as failed attempts (`agent_lost_on_restart`).
 - Per-project AI attempts are serialized (one attempt per project); the global cap is
   `ai.concurrency` (default 1).
-- File edits never pass/fail/retry a node. Workspace edits remain possible while an
+- File edits never pass/fail/retry an agent. Workspace edits remain possible while an
   automation runs and may be overwritten by a successful attempt. Records are read-only
   through the API.
-- Workflow, node, blueprint, and skill libraries live in the application-level data
+- Workflow, agent, blueprint, and skill libraries live in the application-level data
   directory and reference each other by id. Project creation resolves those references
   into one frozen `progress/workflow.yaml`, copies selected skills into `progress/skills/`,
   and records the workflow SHA-256; later library edits do not affect existing projects.
   Tampering with the copied workflow makes the project read-only (digest mismatch).
-- Worker dispatch preserves the single project attempt rule. A node waits for its named
+- Worker dispatch preserves the single project attempt rule. An agent waits for its named
   worker without starting an execution timeout. Remote workspace files stay in the
   worker-local project workspace instead of being returned to the coordinator.
 
@@ -843,15 +850,15 @@ Project layout:
 
 ```text
 workspace/
-  ...            # arbitrary workspace paths, including node parameter files
+  ...            # arbitrary workspace paths, including agent parameter files
   records/       # system-generated records (read-only through the API)
 progress/
   project.yaml
   workflow.yaml
   loops.yaml
   skills/<skill-id>.yaml
-  nodes/<node-id>/node.yaml
-  comments/<node-id>.json
+  agents/<agent-id>/agent.yaml
+  comments/<agent-id>.json
   inbox/inbox.json
   events.jsonl
   runtime/
@@ -867,9 +874,9 @@ notification or @mention subsystem.
 
 Main endpoints (all JSON except SSE):
 
-- Node library: `GET/POST /api/nodes`, `GET/PUT /api/nodes/:id`,
-  `DELETE /api/nodes/:id`, `POST /api/nodes/:id/duplicate`,
-  `POST /api/nodes/validate`
+- Agent library: `GET/POST /api/agents`, `GET/PUT /api/agents/:id`,
+  `DELETE /api/agents/:id`, `POST /api/agents/:id/duplicate`,
+  `POST /api/agents/validate`
 - Skill library: `GET/POST /api/skills`, `GET/PUT /api/skills/:id`,
   `DELETE /api/skills/:id`, `POST /api/skills/:id/duplicate`,
   `POST /api/skills/validate`
@@ -888,6 +895,8 @@ Main endpoints (all JSON except SSE):
 - Worker presets: `GET/POST /api/worker-presets` and `DELETE /api/worker-presets/:name`
   manage the predefined worker names available to workflows.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
+- Context: `GET/PUT /api/context` — shared environment variables, accessible paths, and
+  each agent's declared files; secrets are masked in responses.
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
@@ -900,10 +909,10 @@ Main endpoints (all JSON except SSE):
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`. Project creation accepts either `workflowId` or
   `blueprintId`.
-- Project nodes: `GET /api/projects/:id/nodes/:nodeId`, plus `submit`, `approve`,
+- Project agents: `GET /api/projects/:id/agents/:agentId`, plus `submit`, `approve`,
   `reject`, `retry` (optional `note`), `coordinator` (ask the workflow coordinator about a
-  failed node), `stop-agent`, `cancel-waiting`, `comments`, and
-  `POST /api/projects/:id/nodes/:nodeId/questions/:questionId/answer`
+  failed agent), `stop-agent`, `cancel-waiting`, `comments`, and
+  `POST /api/projects/:id/agents/:agentId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
 - Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox`
@@ -920,10 +929,10 @@ Main endpoints (all JSON except SSE):
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 
-State-changing node/workflow/blueprint/skill/project requests require `If-Match` with the
+State-changing agent/workflow/blueprint/skill/project requests require `If-Match` with the
 current revision. `GET /api/workflows/:id` returns the reference entry plus its resolved
-nodes; `GET /api/blueprints/:id` returns the reference entry plus resolved workflows and
-nodes. Authoring libraries are edited as current definitions; projects
+agents; `GET /api/blueprints/:id` returns the reference entry plus resolved workflows and
+agents. Authoring libraries are edited as current definitions; projects
 always keep their own compiled snapshot.
 
 ## Testing and verification
@@ -939,36 +948,36 @@ Implemented test layers:
   activations, review/AI phases, missing-input/parameter start failures, retry subtree
   reset, human decision locks, coordinator budget reset, not_run gating, and execution
   counting without a round limit.
-- `packages/core/test/nodes.test.ts` — node tests: validation (including the
-  question level and string parameters), built-in nodes, revisioned updates, and duplication.
+- `packages/core/test/agents.test.ts` — agent tests: validation (including the
+  question level and string parameters), built-in agents, revisioned updates, and duplication.
 - `packages/core/test/workflow-planning.test.ts` — worker placement precedence, return
   return-path inheritance, and rejection of a missing downstream return selection.
 - `packages/core/test/config-migration.test.ts` — legacy library path-key and directory
-  migration to `workflows` and `nodes`.
+  migration to `workflows` and `agents`.
 - `packages/agent-adapter-kit/test/kit.test.ts` — shared adapter-kit tests for prompt
   sections (including skills), environment filtering, and health caching.
 - `apps/server/test/integration.test.ts` — service/API integration tests with the fake
   agent: full Requirements Development flow, review records, event audit, AI timeout,
-  reject and manual retry, coordinator retry/no-op and human-decision locks, per-node
+  reject and manual retry, coordinator retry/no-op and human-decision locks, per-agent
   coordinator call budgets, blueprint coordinator scoping,
   workspace edits during AI drafting, direct input upload, same-origin host-mapping access, workflow
-  validation/optimistic concurrency, node CRUD plus assembly into a workflow, agent
+  validation/optimistic concurrency, agent CRUD plus assembly into a workflow, agent
   questions (answer/resume, paused timeout, level cap, legacy-off behavior, stop agent,
   retry context, service-restart recovery),
   agent settings redaction/update/hot-reload, plus the adapter catalog and
   default SDK profile/runtime health, skill CRUD and project skill snapshots, live
-  node/workflow/blueprint references and reference deletion protection, blueprint
+  agent/workflow/blueprint references and reference deletion protection, blueprint
   assembly/validation, worker
   registration/dispatch/completion, and waiting-worker
   cancellation.
 - `packages/adapters/dsh/test/adapter.test.ts` — 12 DSH SDK adapter tests with a stub DSH
-  Node CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
+  Agent CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
   abort/process termination, question prompt/env injection, and automatic worker-profile
   provisioning with default provider/model, coordinator mode prompt/env/read-only patch, and
   token-usage reporting.
 - `packages/adapters/codex/test/adapter.test.ts` — 8 Codex SDK adapter tests with a stub
-  Codex CLI: health, thread execution in the node workspace, directory inputs, MCP
+  Codex CLI: health, thread execution in the agent workspace, directory inputs, MCP
   configuration, and stdio `workflow_ask_user` / coordinator-decision protocol tests.
 - `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 3 plugin tests for
   conditional question/coordinator-tool registration and Attempt Tool API forwarding.
@@ -988,12 +997,12 @@ Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 - Installed the worker profile into a temporary deployment `DSH_HOME`, verified with
   `dsh --profile workflow-worker --dump-config` that shell/file tool rows are disabled and
   the Brook worker row is composed.
-- Started the product server bound to DSH profiles, created a single-node AI smoke project
+- Started the product server bound to DSH profiles, created a single-agent AI smoke project
   through the HTTP API, and observed the real DSH worker produce `artifacts/smoke.md`
-  through `workflow_write_artifact`; the node passed in round 1. DSH JSONL session files
+  through `workflow_write_artifact`; the agent passed in round 1. DSH JSONL session files
   were written under `<project>/progress/runtime/dsh/sessions`, and no credential or
   profile files were placed in the project.
-- Started a real coordinator and a separate worker process. The node first parked in
+- Started a real coordinator and a separate worker process. The agent first parked in
   `waiting_for_worker`; after registration it ran on the worker, answered a coordinator-side
   agent question, and wrote workspace files into the worker-local project workspace.
 
@@ -1013,11 +1022,11 @@ pnpm e2e
 This is the v0.9 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
 no Run layer, no Office/PDF generation, and no external notifications. Agent conversations
-have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Node and
+have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Agent and
 workflow libraries and blueprints are local to the application data directory. Worker
 execution is supported only on a trusted private network with no worker authentication;
 the coordinator's UI must not be exposed to untrusted networks. Blueprints have no history
 or nested blueprints: projects keep their own resolved snapshot, and duplicating a
 blueprint is the way to preserve an old composition. Multi-user collaboration remains future
 work and is prioritized only where it strengthens the experience-to-execution loop;
-project/node ids and the Agent Runtime SPI are kept ready for it.
+project/agent ids and the Agent Runtime SPI are kept ready for it.

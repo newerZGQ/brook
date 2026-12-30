@@ -3,13 +3,13 @@ import path from 'node:path';
 
 export interface DshAgentRuntimeOptions {
   /**
-   * Path to the DSH Node CLI entry passed to `@deepseek-ai/dsh-sdk-client`.
+   * Path to the DSH Agent CLI entry passed to `@deepseek-ai/dsh-sdk-client`.
    * Optional: when omitted the SDK resolves its same-version bundled DSH.
    */
   dshBin?: string;
   /**
    * Legacy executable name or path. Kept for configuration compatibility when
-   * it points at the DSH Node entry (for example the `dsh` bin symlink).
+   * it points at the DSH Agent entry (for example the `dsh` bin symlink).
    */
   executable?: string;
   /** Deployment-layer DSH_HOME (profiles, plugins, credentials). Never a project path. */

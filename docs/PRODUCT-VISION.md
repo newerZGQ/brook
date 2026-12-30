@@ -32,7 +32,7 @@ Brook 的初衷是**辅助企业沉淀已有的经验，然后让工作流和多
 ```text
 已有经验
   ↓ 显式整理，或由 Agent 对话协助整理
-Skill → Node → Workflow → Blueprint
+Skill → Agent → Workflow → Blueprint
   ↓ 创建项目时解析并冻结
 AI Agent / 脚本 / 文件转运 / 人工门禁
   ↓ 直接读写项目 workspace，产出并评审结果
@@ -46,15 +46,15 @@ AI Agent / 脚本 / 文件转运 / 人工门禁
 企业已有的经验不只包括“怎么做”，还包括“什么时候做”“需要什么输入”“做到什么程度算通过”和“由谁负责决定”。Brook 把这些内容放进四类应用级资产：
 
 - **Skill**：可复用的指令和判断标准，例如写作规范、评审清单或领域规则；AI 节点按 id 选用并注入执行提示词。
-- **Node**：一个工作步骤的完整定义，包括文件输入、字符串参数、提示词、自动化方式、Agent runtime/model、选用的 Skill、重试、超时、最大轮次和通过方式。
-- **Workflow**：把 Node 按依赖、人工门禁和返工关系组织成可重复执行的流程。
+- **Agent**：一个工作步骤的完整定义，包括文件输入、字符串参数、提示词、自动化方式、Agent runtime/model、选用的 Skill、重试、超时、最大轮次和通过方式。
+- **Workflow**：把 Agent 按依赖、人工门禁和返工关系组织成可重复执行的流程。
 - **Blueprint**：把多个 Workflow 组装成更完整的项目流程，支持跨流程交接和返工。
 
 项目自己的资料、约定和产物放在项目 `workspace/`。经验库保存可复用定义，项目 workspace 保存这一次工作的上下文。
 
 ### 2.2 执行
 
-项目创建时，Brook 把引用到的 Workflow、Node 和 Skill 解析为项目自己的冻结快照。节点进入运行后：
+项目创建时，Brook 把引用到的 Workflow、Agent 和 Skill 解析为项目自己的冻结快照。节点进入运行后：
 
 - AI 节点通过 Agent Runtime SPI 调用 DSH、Codex 或其他适配器，直接读取和写入 workspace 文件；
 - TypeScript 脚本节点执行确定性的处理；
@@ -73,7 +73,7 @@ AI Agent / 脚本 / 文件转运 / 人工门禁
 - 节点轮次、失败原因、重试和完成产物；
 - 事件日志与 AI 会话记录。
 
-owner 可以在经验库中修改 Skill、Node、Workflow 或 Blueprint，也可以复制一份做变体。已有项目继续使用自己的冻结快照，不会被库编辑悄悄改变；下一次创建项目时才会采用新的定义。
+owner 可以在经验库中修改 Skill、Agent、Workflow 或 Blueprint，也可以复制一份做变体。已有项目继续使用自己的冻结快照，不会被库编辑悄悄改变；下一次创建项目时才会采用新的定义。
 
 ### 2.4 人工负责
 
@@ -92,7 +92,7 @@ Agent 对话可以通过 Brook 工具协助完成这些作者和运营动作，�
 | 经验内容 | 存放位置 | 主要用途 |
 |---|---|---|
 | 规范、判断标准和操作说明 | `<app-data>/skills/<id>.yaml` | 被 AI 节点选用，注入执行提示词 |
-| 单个步骤的输入、提示词、自动化和限制 | `<app-data>/nodes/<id>.yaml` | 被 Workflow 引用并实例化到项目 |
+| 单个步骤的输入、提示词、自动化和限制 | `<app-data>/agents/<id>.yaml` | 被 Workflow 引用并实例化到项目 |
 | 端到端流程、门禁和返工关系 | `<app-data>/workflows/<id>.yaml` | 被 Blueprint 引用，或直接创建项目 |
 | 跨流程的项目组装 | `<app-data>/blueprints/<id>.yaml` | 创建由多个 Workflow 组成的项目 |
 | 某次项目的业务材料和结果 | `<project>/workspace/` | 作为 AI 输入、owner 编辑对象和最终产物 |
@@ -122,7 +122,7 @@ Brook 中的多 Agent 是**由工作流组织的多 Agent 执行**，不是没�
 
 ## 6. 如何衡量是否达到初衷
 
-- **沉淀是否发生**：有多少可复用的 Skill、Node、Workflow 和 Blueprint 被创建、更新和复用；
+- **沉淀是否发生**：有多少可复用的 Skill、Agent、Workflow 和 Blueprint 被创建、更新和复用；
 - **复用是否真实**：新项目能否不必重新交代同一套经验就启动；
 - **执行是否直接**：Agent 是否真的产出或修改 workspace 文件、执行脚本和完成节点，而不只是给出建议；
 - **人工负担是否下降**：owner 的重复操作、澄清和返工次数是否减少；

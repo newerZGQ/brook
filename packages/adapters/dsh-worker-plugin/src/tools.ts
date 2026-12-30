@@ -164,19 +164,19 @@ export function registerTools(ctx: PluginContext): void {
     register(ctx, {
       name: 'workflow_coordinator_decide',
       description:
-        'Submit the coordinator decision for the current failed workflow node. Call exactly once with action "retry" and a target_node_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+        'Submit the coordinator decision for the current failed workflow agent. Call exactly once with action "retry" and a target_agent_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
             enum: ['retry', 'noop'],
-            description: 'Whether to retry one workflow node or take no action.',
+            description: 'Whether to retry one workflow agent or take no action.',
           },
-          target_node_id: {
+          target_agent_id: {
             type: 'string',
             description:
-              'Node id to retry when action is "retry". Omit or set null when action is "noop".',
+              'Agent id to retry when action is "retry". Omit or set null when action is "noop".',
           },
           reason: {
             type: 'string',
@@ -194,17 +194,17 @@ export function registerTools(ctx: PluginContext): void {
         }
         const reason = stringArg(args, 'reason');
         const target =
-          typeof args.target_node_id === 'string' && args.target_node_id.length > 0
-            ? args.target_node_id
+          typeof args.target_agent_id === 'string' && args.target_agent_id.length > 0
+            ? args.target_agent_id
             : action === 'retry'
               ? ''
               : null;
         if (action === 'retry' && !target) {
-          throw new Error('"target_node_id" is required when action is "retry"');
+          throw new Error('"target_agent_id" is required when action is "retry"');
         }
         const result = await callBridge(
           'coordinatorDecide',
-          { action, target_node_id: target, reason },
+          { action, target_agent_id: target, reason },
           exec?.signal,
         );
         return { text: JSON.stringify(result) };

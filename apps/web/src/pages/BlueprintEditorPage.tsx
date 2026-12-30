@@ -27,7 +27,7 @@ import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../componen
 import type { ResolvedBlueprintSegmentView } from '../types';
 
 const SEGMENT_PREFIX = 'segment:';
-const WORKFLOW_NODE_PREFIX = 'node:';
+const WORKFLOW_NODE_PREFIX = 'agent:';
 const INNER_NODE_WIDTH = 190;
 const INNER_NODE_HEIGHT = 84;
 const SEGMENT_HEADER_HEIGHT = 52;
@@ -39,11 +39,11 @@ const ROW_GAP = 36;
 interface SegmentFlowData {
   title: string;
   revision: number;
-  nodeCount: number;
+  agentCount: number;
   selected: boolean;
 }
 
-interface WorkflowNodeFlowData {
+interface WorkflowAgentFlowData {
   title: string;
   passMethod: string;
   worker: string;
@@ -82,25 +82,25 @@ function segmentFlowId(key: string): string {
   return `${SEGMENT_PREFIX}${key}`;
 }
 
-function workflowNodeFlowId(segmentKey: string, nodeId: string): string {
-  return `${WORKFLOW_NODE_PREFIX}${segmentKey}:${nodeId}`;
+function workflowAgentFlowId(segmentKey: string, agentId: string): string {
+  return `${WORKFLOW_NODE_PREFIX}${segmentKey}:${agentId}`;
 }
 
-function parseWorkflowNodeFlowId(id: string): BlueprintEndpoint | null {
+function parseWorkflowAgentFlowId(id: string): BlueprintEndpoint | null {
   if (!id.startsWith(WORKFLOW_NODE_PREFIX)) return null;
   const rest = id.slice(WORKFLOW_NODE_PREFIX.length);
   const separator = rest.indexOf(':');
   if (separator <= 0 || separator === rest.length - 1) return null;
-  return { segment: rest.slice(0, separator), node: rest.slice(separator + 1) };
+  return { segment: rest.slice(0, separator), agent: rest.slice(separator + 1) };
 }
 
-function workflowNodePositions(
+function workflowAgentPositions(
   view: ResolvedBlueprintSegmentView,
   vertical: boolean,
 ): Record<string, { x: number; y: number }> {
-  const ids = view.nodes.map((node) => node.id);
+  const ids = view.agents.map((agent) => agent.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-  for (let index = 0; index < view.nodes.length; index += 1) {
+  for (let index = 0; index < view.agents.length; index += 1) {
     let changed = false;
     for (const edge of view.workflow.edges) {
       if (!layer.has(edge.from) || !layer.has(edge.to)) continue;
@@ -140,7 +140,7 @@ function segmentLayout(
   view: ResolvedBlueprintSegmentView,
   vertical: boolean,
 ): SegmentLayout {
-  const positions = workflowNodePositions(view, vertical);
+  const positions = workflowAgentPositions(view, vertical);
   let width = INNER_NODE_WIDTH;
   let height = INNER_NODE_HEIGHT;
   for (const position of Object.values(positions)) {
@@ -169,37 +169,37 @@ function autoSegmentPositions(
   return positions;
 }
 
-function BlueprintSegmentNode({ data }: NodeProps<SegmentFlowData>) {
+function BlueprintSegmentAgent({ data }: NodeProps<SegmentFlowData>) {
   return (
-    <div className={`blueprint-segment-node ${data.selected ? 'selected' : ''}`}>
+    <div className={`blueprint-segment-agent ${data.selected ? 'selected' : ''}`}>
       <div className="blueprint-segment-header">
         <div className="blueprint-segment-title">
           <span>{data.title}</span>
         </div>
         <div className="blueprint-segment-meta">
-          rev {data.revision} · {data.nodeCount} workflow node{data.nodeCount === 1 ? '' : 's'}
+          rev {data.revision} · {data.agentCount} workflow agent{data.agentCount === 1 ? '' : 's'}
         </div>
       </div>
-      {data.nodeCount === 0 && <div className="blueprint-segment-empty">No workflow nodes</div>}
+      {data.agentCount === 0 && <div className="blueprint-segment-empty">No workflow agents</div>}
     </div>
   );
 }
 
-function BlueprintWorkflowNode({ data }: NodeProps<WorkflowNodeFlowData>) {
+function BlueprintWorkflowAgent({ data }: NodeProps<WorkflowAgentFlowData>) {
   return (
-    <div className={`flow-node blueprint-workflow-node ${data.selected ? 'selected' : ''}`}>
+    <div className={`flow-agent blueprint-workflow-agent ${data.selected ? 'selected' : ''}`}>
       <Handle type="target" position={Position.Top} />
-      <div className="flow-node-title">{data.title}</div>
-      <div className="flow-node-meta">{data.passMethod}</div>
-      <div className="flow-node-pass">Runs on: {data.worker}</div>
+      <div className="flow-agent-title">{data.title}</div>
+      <div className="flow-agent-meta">{data.passMethod}</div>
+      <div className="flow-agent-pass">Runs on: {data.worker}</div>
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
 }
 
 const nodeTypes = {
-  blueprintSegment: BlueprintSegmentNode,
-  blueprintWorkflowNode: BlueprintWorkflowNode,
+  blueprintSegment: BlueprintSegmentAgent,
+  blueprintWorkflowAgent: BlueprintWorkflowAgent,
 };
 
 function endpointLabel(
@@ -207,9 +207,9 @@ function endpointLabel(
   endpoint: BlueprintEndpoint,
 ): string {
   const view = views.get(endpoint.segment);
-  const node = view?.nodes.find((item) => item.id === endpoint.node);
-  if (!view) return `Missing workflow / ${endpoint.node}`;
-  return `${view.workflow.name} / ${node?.name ?? endpoint.node}`;
+  const agent = view?.agents.find((item) => item.id === endpoint.agent);
+  if (!view) return `Missing workflow / ${endpoint.agent}`;
+  return `${view.workflow.name} / ${agent?.name ?? endpoint.agent}`;
 }
 
 export function BlueprintEditorPage() {
@@ -226,7 +226,7 @@ export function BlueprintEditorPage() {
   const [workflowToAdd, setWorkflowToAdd] = useState('');
   const [adding, setAdding] = useState(false);
   const [selectedSegmentKey, setSelectedSegmentKey] = useState<string | null>(null);
-  const [selectedNode, setSelectedNode] = useState<BlueprintEndpoint | null>(null);
+  const [selectedAgent, setSelectedAgent] = useState<BlueprintEndpoint | null>(null);
   const [groupPositions, setGroupPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [flowKey, setFlowKey] = useState(0);
   const layoutModeRef = useRef(narrowLayout);
@@ -279,13 +279,13 @@ export function BlueprintEditorPage() {
     if (!selectedSegmentKey || !draft.segments.some((segment) => segment.key === selectedSegmentKey)) {
       setSelectedSegmentKey(draft.segments[0]?.key ?? null);
     }
-    if (selectedNode) {
-      const view = views.get(selectedNode.segment);
-      if (!view?.nodes.some((node) => node.id === selectedNode.node)) {
-        setSelectedNode(null);
+    if (selectedAgent) {
+      const view = views.get(selectedAgent.segment);
+      if (!view?.agents.some((agent) => agent.id === selectedAgent.agent)) {
+        setSelectedAgent(null);
       }
     }
-  }, [draft, segmentLayouts, selectedNode, selectedSegmentKey, views]);
+  }, [draft, segmentLayouts, selectedAgent, selectedSegmentKey, views]);
 
   useEffect(() => {
     if (!draft) return;
@@ -374,7 +374,7 @@ export function BlueprintEditorPage() {
         [key]: {
           key,
           workflow: detail.workflow,
-          nodes: detail.nodes,
+          agents: detail.agents,
         },
       }));
       updateDraft((previous) => ({
@@ -388,7 +388,7 @@ export function BlueprintEditorPage() {
         ],
       }));
       setSelectedSegmentKey(key);
-      setSelectedNode(null);
+      setSelectedAgent(null);
     } catch (err) {
       setFormError(errorMessage(err));
     } finally {
@@ -440,12 +440,12 @@ export function BlueprintEditorPage() {
 
   const onConnect = (connection: Connection) => {
     if (!draft || !connection.source || !connection.target) return;
-    const from = parseWorkflowNodeFlowId(connection.source);
-    const to = parseWorkflowNodeFlowId(connection.target);
+    const from = parseWorkflowAgentFlowId(connection.source);
+    const to = parseWorkflowAgentFlowId(connection.target);
     if (!from || !to) return;
     if (from.segment === to.segment) {
       setFormError(
-        'Blueprint connections must link two different workflow segments. Edit internal node edges in the workflow.',
+        'Blueprint connections must link two different workflow segments. Edit internal agent edges in the workflow.',
       );
       return;
     }
@@ -453,9 +453,9 @@ export function BlueprintEditorPage() {
       draft.handoffs.some(
         (edge) =>
           edge.from.segment === from.segment &&
-          edge.from.node === from.node &&
+          edge.from.agent === from.agent &&
           edge.to.segment === to.segment &&
-          edge.to.node === to.node,
+          edge.to.agent === to.agent,
       )
     ) {
       setFormError('This handoff already exists.');
@@ -474,34 +474,34 @@ export function BlueprintEditorPage() {
     setFlowKey((key) => key + 1);
   };
 
-  const selectedNodeInfo = useMemo(() => {
-    if (!draft || !selectedNode) return null;
-    const view = views.get(selectedNode.segment);
-    const node = view?.nodes.find((item) => item.id === selectedNode.node);
-    return view && node ? { view, node } : null;
-  }, [draft, selectedNode, views]);
+  const selectedAgentInfo = useMemo(() => {
+    if (!draft || !selectedAgent) return null;
+    const view = views.get(selectedAgent.segment);
+    const agent = view?.agents.find((item) => item.id === selectedAgent.agent);
+    return view && agent ? { view, agent } : null;
+  }, [draft, selectedAgent, views]);
 
   const fallbackPositions = useMemo(
     () => autoSegmentPositions(draft?.segments ?? [], segmentLayouts),
     [draft, segmentLayouts],
   );
 
-  const rfNodes: Node[] = useMemo(() => {
+  const rfAgents: Node[] = useMemo(() => {
     if (!draft) return [];
-    const nodes: Node[] = [];
+    const flowAgents: Node[] = [];
     for (const segment of draft.segments) {
       const view = views.get(segment.key);
       const layout = segmentLayouts.get(segment.key);
       if (!layout || !view) continue;
       const position = groupPositions[segment.key] ?? fallbackPositions[segment.key] ?? { x: 0, y: 0 };
-      nodes.push({
+      flowAgents.push({
         id: segmentFlowId(segment.key),
         type: 'blueprintSegment',
         position,
         data: {
           title: view.workflow.name,
           revision: view.workflow.revision,
-          nodeCount: view.nodes.length,
+          agentCount: view.agents.length,
           selected: selectedSegmentKey === segment.key,
         } satisfies SegmentFlowData,
         style: { width: layout.width, height: layout.height },
@@ -516,11 +516,11 @@ export function BlueprintEditorPage() {
       const view = views.get(segment.key);
       const layout = segmentLayouts.get(segment.key);
       if (!layout || !view) continue;
-      for (const node of view.nodes) {
-        const inner = layout.positions[node.id] ?? { x: 0, y: 0 };
-        nodes.push({
-          id: workflowNodeFlowId(segment.key, node.id),
-          type: 'blueprintWorkflowNode',
+      for (const agent of view.agents) {
+        const inner = layout.positions[agent.id] ?? { x: 0, y: 0 };
+        flowAgents.push({
+          id: workflowAgentFlowId(segment.key, agent.id),
+          type: 'blueprintWorkflowAgent',
           parentId: segmentFlowId(segment.key),
           extent: 'parent',
           position: {
@@ -528,12 +528,12 @@ export function BlueprintEditorPage() {
             y: SEGMENT_HEADER_HEIGHT + SEGMENT_PADDING + inner.y,
           },
           data: {
-            title: node.name,
-            passMethod: passMethodLabel(node.pass_method),
-            worker: node.worker ?? view.workflow.worker ?? 'local',
+            title: agent.name,
+            passMethod: passMethodLabel(agent.pass_method),
+            worker: agent.worker ?? view.workflow.worker ?? 'local',
             selected:
-              selectedNode?.segment === segment.key && selectedNode.node === node.id,
-          } satisfies WorkflowNodeFlowData,
+              selectedAgent?.segment === segment.key && selectedAgent.agent === agent.id,
+          } satisfies WorkflowAgentFlowData,
           style: { width: INNER_NODE_WIDTH, height: INNER_NODE_HEIGHT },
           draggable: false,
           selectable: true,
@@ -542,37 +542,37 @@ export function BlueprintEditorPage() {
         });
       }
     }
-    return nodes;
+    return flowAgents;
   }, [
     draft,
     segmentLayouts,
     groupPositions,
     fallbackPositions,
     selectedSegmentKey,
-    selectedNode,
+    selectedAgent,
     views,
   ]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
     const edges: Edge[] = [];
-    const segmentHasNode = (segmentKey: string, nodeId: string) =>
-      !!views.get(segmentKey)?.nodes.some((node) => node.id === nodeId);
+    const segmentHasAgent = (segmentKey: string, agentId: string) =>
+      !!views.get(segmentKey)?.agents.some((agent) => agent.id === agentId);
 
     for (const segment of draft.segments) {
       const view = views.get(segment.key);
       if (!view) continue;
       for (const edge of view.workflow.edges) {
         if (
-          !segmentHasNode(segment.key, edge.from) ||
-          !segmentHasNode(segment.key, edge.to)
+          !segmentHasAgent(segment.key, edge.from) ||
+          !segmentHasAgent(segment.key, edge.to)
         ) {
           continue;
         }
         edges.push({
           id: `internal:${segment.key}:${edge.from}->${edge.to}`,
-          source: workflowNodeFlowId(segment.key, edge.from),
-          target: workflowNodeFlowId(segment.key, edge.to),
+          source: workflowAgentFlowId(segment.key, edge.from),
+          target: workflowAgentFlowId(segment.key, edge.to),
           type: 'smoothstep',
           focusable: false,
           deletable: false,
@@ -583,12 +583,12 @@ export function BlueprintEditorPage() {
     }
 
     draft.handoffs.forEach((edge, index) => {
-      if (!segmentHasNode(edge.from.segment, edge.from.node)) return;
-      if (!segmentHasNode(edge.to.segment, edge.to.node)) return;
+      if (!segmentHasAgent(edge.from.segment, edge.from.agent)) return;
+      if (!segmentHasAgent(edge.to.segment, edge.to.agent)) return;
       edges.push({
-        id: `handoff:${index}:${edge.from.segment}:${edge.from.node}->${edge.to.segment}:${edge.to.node}`,
-        source: workflowNodeFlowId(edge.from.segment, edge.from.node),
-        target: workflowNodeFlowId(edge.to.segment, edge.to.node),
+        id: `handoff:${index}:${edge.from.segment}:${edge.from.agent}->${edge.to.segment}:${edge.to.agent}`,
+        source: workflowAgentFlowId(edge.from.segment, edge.from.agent),
+        target: workflowAgentFlowId(edge.to.segment, edge.to.agent),
         type: 'smoothstep',
         label: 'handoff',
         deletable: false,
@@ -634,7 +634,7 @@ export function BlueprintEditorPage() {
       )}
       <InfoBanner>
         Blueprints assemble workflows from the Workflow Library. Drag a workflow header to move
-        the whole workflow. Drag between workflow nodes on the canvas to add a handoff. Edit nodes
+        the whole workflow. Drag between workflow agents on the canvas to add a handoff. Edit agents
         and workflows in their own library pages. Each referenced workflow keeps its own
         coordinator inside its segment; the blueprint has no cross-segment coordinator.
       </InfoBanner>
@@ -682,26 +682,26 @@ export function BlueprintEditorPage() {
           <div className="flow-canvas blueprint-flow-canvas">
             <ReactFlow
               key={flowKey}
-              nodes={rfNodes}
+              nodes={rfAgents}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               fitView
               minZoom={0.15}
               onNodesChange={onNodesChange}
               onConnect={onConnect}
-              onNodeClick={(_event, node) => {
-                if (node.id.startsWith(SEGMENT_PREFIX)) {
-                  setSelectedSegmentKey(node.id.slice(SEGMENT_PREFIX.length));
-                  setSelectedNode(null);
+              onNodeClick={(_event, agent) => {
+                if (agent.id.startsWith(SEGMENT_PREFIX)) {
+                  setSelectedSegmentKey(agent.id.slice(SEGMENT_PREFIX.length));
+                  setSelectedAgent(null);
                   return;
                 }
-                const endpoint = parseWorkflowNodeFlowId(node.id);
+                const endpoint = parseWorkflowAgentFlowId(agent.id);
                 if (endpoint) {
-                  setSelectedNode(endpoint);
+                  setSelectedAgent(endpoint);
                   setSelectedSegmentKey(endpoint.segment);
                 }
               }}
-              onPaneClick={() => setSelectedNode(null)}
+              onPaneClick={() => setSelectedAgent(null)}
               deleteKeyCode={null}
               proOptions={{ hideAttribution: true }}
             >
@@ -743,7 +743,7 @@ export function BlueprintEditorPage() {
                   key={segment.key}
                   onClick={() => {
                     setSelectedSegmentKey(segment.key);
-                    setSelectedNode(null);
+                    setSelectedAgent(null);
                   }}
                 >
                   <div className="blueprint-workflow-name">
@@ -751,8 +751,8 @@ export function BlueprintEditorPage() {
                   </div>
                   <div className="muted small">
                     {view
-                      ? `rev ${view.workflow.revision} · ${view.nodes.length} workflow node${
-                          view.nodes.length === 1 ? '' : 's'
+                      ? `rev ${view.workflow.revision} · ${view.agents.length} workflow agent${
+                          view.agents.length === 1 ? '' : 's'
                         }`
                       : 'This workflow is no longer available in the Workflow Library.'}
                   </div>
@@ -804,7 +804,7 @@ export function BlueprintEditorPage() {
               <h2>Connections</h2>
             </div>
             <p className="muted small blueprint-connections-hint">
-              Drag from a node in one workflow to a node in another to add a handoff.
+              Drag from an agent in one workflow to an agent in another to add a handoff.
             </p>
             <section className="blueprint-connections-group">
               <div className="blueprint-connections-group-head">
@@ -842,51 +842,51 @@ export function BlueprintEditorPage() {
             </section>
           </div>
 
-          {selectedNodeInfo && (
+          {selectedAgentInfo && (
             <div className="card">
               <div className="card-head">
-                <h2>Workflow node</h2>
+                <h2>Workflow agent</h2>
               </div>
-              <h3>{selectedNodeInfo.node.name}</h3>
+              <h3>{selectedAgentInfo.agent.name}</h3>
               <p className="muted small">
-                {selectedNodeInfo.view.workflow.name} · rev{' '}
-                {selectedNodeInfo.view.workflow.revision}
+                {selectedAgentInfo.view.workflow.name} · rev{' '}
+                {selectedAgentInfo.view.workflow.revision}
               </p>
               <dl className="definition-list">
                 <dt>Pass method</dt>
-                <dd>{passMethodLabel(selectedNodeInfo.node.pass_method)}</dd>
+                <dd>{passMethodLabel(selectedAgentInfo.agent.pass_method)}</dd>
                 <dt>Worker</dt>
                 <dd>
-                  {selectedNodeInfo.node.worker ??
-                    selectedNodeInfo.view.workflow.worker ??
+                  {selectedAgentInfo.agent.worker ??
+                    selectedAgentInfo.view.workflow.worker ??
                     'local'}
                 </dd>
                 <dt>Inputs</dt>
                 <dd>
-                  {selectedNodeInfo.node.inputs.map((input) => input.path).join(', ') || 'None'}
+                  {selectedAgentInfo.agent.inputs.map((input) => input.path).join(', ') || 'None'}
                 </dd>
                 <dt>String params</dt>
                 <dd>
-                  {selectedNodeInfo.node.string_params
-                    ? `${selectedNodeInfo.node.string_params.path} (${selectedNodeInfo.node.string_params.entries
+                  {selectedAgentInfo.agent.string_params
+                    ? `${selectedAgentInfo.agent.string_params.path} (${selectedAgentInfo.agent.string_params.entries
                         .map((entry) => entry.name)
                         .join(', ')})`
                     : 'None'}
                 </dd>
               </dl>
               <p className="muted small">
-                Node configuration is owned by the Node Library. Workflow edges and workflow
+                Agent configuration is owned by the Agent Library. Workflow edges and workflow
                 settings are owned by the Workflow Library.
               </p>
               <div className="button-row">
                 <Link
-                  to={`/nodes/${encodeURIComponent(selectedNodeInfo.node.id)}`}
+                  to={`/agents/${encodeURIComponent(selectedAgentInfo.agent.id)}`}
                   className="button small"
                 >
-                  Edit node
+                  Edit agent
                 </Link>
                 <Link
-                  to={`/workflows/${encodeURIComponent(selectedNodeInfo.view.workflow.id)}`}
+                  to={`/workflows/${encodeURIComponent(selectedAgentInfo.view.workflow.id)}`}
                   className="button small"
                 >
                   Open workflow

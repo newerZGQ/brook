@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { NodeLibrary } from '../src/node-library.js';
-import { validateNode } from '../src/node-definition.js';
+import { AgentLibrary } from '../src/agent-library.js';
+import { validateAgent } from '../src/agent-definition.js';
 
 const dirs: string[] = [];
 
@@ -14,40 +14,40 @@ afterEach(async () => {
 });
 
 async function setupLibrary() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-nodes-'));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-agent-agents-'));
   dirs.push(dir);
-  const library = new NodeLibrary({ dir, profileIds: () => ['default', 'engineering'] });
+  const library = new AgentLibrary({ dir, profileIds: () => ['default', 'engineering'] });
   await library.init();
   return library;
 }
 
-describe('reusable nodes', () => {
-  it('installs built-in reusable nodes and lists them', async () => {
+describe('reusable agents', () => {
+  it('installs built-in reusable agents and lists them', async () => {
     const library = await setupLibrary();
-    const nodes = await library.list();
-    expect(nodes.map((node) => node.id)).toEqual(
+    const agents = await library.list();
+    expect(agents.map((agent) => agent.id)).toEqual(
       expect.arrayContaining(['owner-submit', 'ai-draft', 'review']),
     );
-    const aiCard = nodes.find((node) => node.id === 'ai-draft');
+    const aiCard = agents.find((agent) => agent.id === 'ai-draft');
     expect(aiCard?.hasAi).toBe(true);
     expect(aiCard?.defaultAgent).toBe('fake');
     expect(aiCard?.ai?.ask_user_level).toBe('medium');
   });
 
-  it('validates the node-level agent question level', () => {
+  it('validates the agent-level agent question level', () => {
     const base = {
-      schema: 'node/v1',
-      id: 'question-node',
-      name: 'Question Node',
+      schema: 'agent/v1',
+      id: 'question-agent',
+      name: 'Question Agent',
       pass_method: 'ai_ready',
       inputs: [],
       ai: { agent: 'default', prompt: 'Draft it.', ask_user_level: 'high' },
     } as const;
-    const valid = validateNode(base, { profileIds: ['default'] });
+    const valid = validateAgent(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.ai?.ask_user_level).toBe('high');
+    expect(valid.agent?.ai?.ask_user_level).toBe('high');
 
-    const invalid = validateNode(
+    const invalid = validateAgent(
       {
         ...base,
         ai: { ...base.ai, ask_user_level: 'sometimes' },
@@ -58,10 +58,10 @@ describe('reusable nodes', () => {
     expect(invalid.result.errors.map((issue) => issue.code)).toContain('schema');
   });
 
-  it('validates local node rules and warns about unknown agent profiles', () => {
-    const invalid = validateNode(
+  it('validates local agent rules and warns about unknown agent profiles', () => {
+    const invalid = validateAgent(
       {
-        schema: 'node/v1',
+        schema: 'agent/v1',
         id: 'broken',
         name: 'Broken',
         pass_method: 'ai_ready',
@@ -74,9 +74,9 @@ describe('reusable nodes', () => {
       expect.arrayContaining(['invalid_input_path', 'ai_ready_without_ai']),
     );
 
-    const arbitraryPaths = validateNode(
+    const arbitraryPaths = validateAgent(
       {
-        schema: 'node/v1',
+        schema: 'agent/v1',
         id: 'team-folders',
         name: 'Team Folders',
         pass_method: 'ai_ready',
@@ -87,9 +87,9 @@ describe('reusable nodes', () => {
     );
     expect(arbitraryPaths.result.valid).toBe(true);
 
-    const unknownAgent = validateNode(
+    const unknownAgent = validateAgent(
       {
-        schema: 'node/v1',
+        schema: 'agent/v1',
         id: 'draft',
         name: 'Draft',
         pass_method: 'ai_ready',
@@ -102,22 +102,22 @@ describe('reusable nodes', () => {
     expect(unknownAgent.result.warnings.map((issue) => issue.code)).toContain('unknown_agent');
   });
 
-  it('validates push and pull transfer nodes', () => {
+  it('validates push and pull transfer agents', () => {
     const base = {
-      schema: 'node/v1',
+      schema: 'agent/v1',
       id: 'publish',
       name: 'Publish',
       pass_method: 'ai_ready',
       inputs: [],
     } as const;
-    const valid = validateNode({
+    const valid = validateAgent({
       ...base,
       push: { source: 'artifacts/report/', target: 'shared/report/' },
     });
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.push?.source).toBe('artifacts/report/');
+    expect(valid.agent?.push?.source).toBe('artifacts/report/');
 
-    const invalid = validateNode({
+    const invalid = validateAgent({
       ...base,
       pass_method: 'owner_submit',
       push: { source: 'artifacts/report/', target: 'shared/report.md' },
@@ -127,7 +127,7 @@ describe('reusable nodes', () => {
       expect.arrayContaining(['transfer_kind_mismatch', 'transfer_pass_method']),
     );
 
-    const notReady = validateNode({
+    const notReady = validateAgent({
       ...base,
       pass_method: 'review',
       pull: { source: 'records/report.md', target: '../outside.md' },
@@ -141,11 +141,11 @@ describe('reusable nodes', () => {
     );
   });
 
-  it('validates a node string-parameters file and entry names', () => {
+  it('validates an agent string-parameters file and entry names', () => {
     const base = {
-      schema: 'node/v1',
-      id: 'params-node',
-      name: 'Params Node',
+      schema: 'agent/v1',
+      id: 'params-agent',
+      name: 'Params Agent',
       pass_method: 'ai_ready',
       inputs: [],
       string_params: {
@@ -156,11 +156,11 @@ describe('reusable nodes', () => {
       },
       ai: { agent: 'default', prompt: 'Tone={{tone}}' },
     } as const;
-    const valid = validateNode(base, { profileIds: ['default'] });
+    const valid = validateAgent(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.string_params?.entries[0]?.description).toBe('Tone of the document');
+    expect(valid.agent?.string_params?.entries[0]?.description).toBe('Tone of the document');
 
-    const invalid = validateNode(
+    const invalid = validateAgent(
       {
         ...base,
         string_params: {
@@ -186,9 +186,9 @@ describe('reusable nodes', () => {
 
   it('validates TypeScript script workers and rejects competing workers', () => {
     const base = {
-      schema: 'node/v1',
-      id: 'script-node',
-      name: 'Script Node',
+      schema: 'agent/v1',
+      id: 'script-agent',
+      name: 'Script Agent',
       pass_method: 'ai_ready',
       inputs: [],
       script: {
@@ -196,11 +196,11 @@ describe('reusable nodes', () => {
         source: "export default async function (ctx) { await ctx.writeArtifact('artifacts/scripted.md', 'ok'); }",
       },
     } as const;
-    const valid = validateNode(base);
+    const valid = validateAgent(base);
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.script?.language).toBe('typescript');
+    expect(valid.agent?.script?.language).toBe('typescript');
 
-    const emptySource = validateNode({
+    const emptySource = validateAgent({
       ...base,
       script: { ...base.script, source: '   ' },
     });
@@ -209,14 +209,14 @@ describe('reusable nodes', () => {
       'script_source_missing',
     );
 
-    const bothWorkers = validateNode({
+    const bothWorkers = validateAgent({
       ...base,
       ai: { agent: 'default', prompt: 'Draft it.' },
     });
     expect(bothWorkers.result.valid).toBe(false);
     expect(bothWorkers.result.errors.map((issue) => issue.code)).toContain('multiple_workers');
 
-    const noOutputs = validateNode({
+    const noOutputs = validateAgent({
       ...base,
     });
     expect(noOutputs.result.valid).toBe(true);
@@ -224,21 +224,21 @@ describe('reusable nodes', () => {
 
   it('validates declared outputs and automation constraints', () => {
     const base = {
-      schema: 'node/v1',
-      id: 'output-node',
-      name: 'Output Node',
+      schema: 'agent/v1',
+      id: 'output-agent',
+      name: 'Output Agent',
       pass_method: 'ai_ready',
       inputs: [],
       outputs: [{ path: 'artifacts/out.md', description: 'Result file' }],
       ai: { agent: 'default', prompt: 'Write the result to artifacts/out.md.' },
     } as const;
-    const valid = validateNode(base, { profileIds: ['default'] });
+    const valid = validateAgent(base, { profileIds: ['default'] });
     expect(valid.result.valid).toBe(true);
-    expect(valid.node?.outputs).toEqual([
+    expect(valid.agent?.outputs).toEqual([
       { path: 'artifacts/out.md', description: 'Result file' },
     ]);
 
-    const reserved = validateNode(
+    const reserved = validateAgent(
       {
         ...base,
         outputs: [{ path: 'records/out.md', description: 'Reserved' }],
@@ -250,7 +250,7 @@ describe('reusable nodes', () => {
       'invalid_output_path',
     );
 
-    const escaping = validateNode(
+    const escaping = validateAgent(
       {
         ...base,
         outputs: [{ path: '../outside.md', description: 'Escaping' }],
@@ -262,8 +262,8 @@ describe('reusable nodes', () => {
       'invalid_output_path',
     );
 
-    const human = validateNode({
-      schema: 'node/v1',
+    const human = validateAgent({
+      schema: 'agent/v1',
       id: 'human-output',
       name: 'Human Output',
       pass_method: 'owner_submit',
@@ -275,8 +275,8 @@ describe('reusable nodes', () => {
       'outputs_without_automation',
     );
 
-    const script = validateNode({
-      schema: 'node/v1',
+    const script = validateAgent({
+      schema: 'agent/v1',
       id: 'script-output',
       name: 'Script Output',
       pass_method: 'ai_ready',
@@ -290,10 +290,10 @@ describe('reusable nodes', () => {
     expect(script.result.valid).toBe(true);
   });
 
-  it('creates, updates with revision checks, and duplicates nodes', async () => {
+  it('creates, updates with revision checks, and duplicates agents', async () => {
     const library = await setupLibrary();
     const created = await library.create({
-      schema: 'node/v1',
+      schema: 'agent/v1',
       id: 'tech-draft',
       name: 'Technical Draft',
       revision: 1,
@@ -325,7 +325,7 @@ describe('reusable nodes', () => {
   it('generates ids from names, keeps ids immutable, and rejects duplicate names', async () => {
     const library = await setupLibrary();
     const created = await library.create({
-      schema: 'node/v1',
+      schema: 'agent/v1',
       name: 'Technical Draft',
       pass_method: 'owner_submit',
       inputs: [],
@@ -335,7 +335,7 @@ describe('reusable nodes', () => {
 
     await expect(
       library.create({
-        schema: 'node/v1',
+        schema: 'agent/v1',
         name: ' technical draft ',
         pass_method: 'owner_submit',
         inputs: [],
@@ -343,12 +343,12 @@ describe('reusable nodes', () => {
     ).rejects.toMatchObject({ code: 'bad_request' });
 
     const unicode = await library.create({
-      schema: 'node/v1',
+      schema: 'agent/v1',
       name: '技术方案',
       pass_method: 'owner_submit',
       inputs: [],
     });
-    expect(unicode.id).toMatch(/^node-[0-9a-f]{6}$/);
+    expect(unicode.id).toMatch(/^agent-[0-9a-f]{6}$/);
 
     const renamed = await library.update(
       created.id,
@@ -369,10 +369,10 @@ describe('reusable nodes', () => {
     expect(secondCopy.name).toBe('Technical Draft Renamed (copy 2)');
   });
 
-  it('deletes nodes and does not reinstall a deleted built-in node', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-node-nodes-'));
+  it('deletes agents and does not reinstall a deleted built-in agent', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-agent-agents-'));
     dirs.push(dir);
-    const library = new NodeLibrary({ dir, profileIds: () => ['default'] });
+    const library = new AgentLibrary({ dir, profileIds: () => ['default'] });
     await library.init();
     await library.delete('owner-submit', 2);
     await expect(library.get('owner-submit')).rejects.toMatchObject({ code: 'not_found' });
@@ -380,10 +380,10 @@ describe('reusable nodes', () => {
       code: 'revision_conflict',
     });
 
-    const restarted = new NodeLibrary({ dir, profileIds: () => ['default'] });
+    const restarted = new AgentLibrary({ dir, profileIds: () => ['default'] });
     await restarted.init();
-    const nodes = await restarted.list();
-    expect(nodes.some((node) => node.id === 'owner-submit')).toBe(false);
-    expect(nodes.some((node) => node.id === 'review')).toBe(true);
+    const agents = await restarted.list();
+    expect(agents.some((agent) => agent.id === 'owner-submit')).toBe(false);
+    expect(agents.some((agent) => agent.id === 'review')).toBe(true);
   });
 });

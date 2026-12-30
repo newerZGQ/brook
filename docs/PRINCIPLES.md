@@ -107,7 +107,7 @@
   app-data-location.yaml   # 可选：把下一次启动重定向到另一个应用级目录
   config.yaml              # 服务配置、runtime 绑定、非敏感环境变量
   workflows/<id>.yaml      # 应用级工作流库（只引用节点）
-  nodes/<id>.yaml          # 应用级节点库
+  agents/<id>.yaml          # 应用级节点库
   blueprints/<id>.yaml     # 应用级蓝图库（只引用工作流）
   skills/<id>.yaml         # 应用级 Skill 库（可复用指令）
   projects.json            # 项目注册表：id、name、path、来源、时间
@@ -122,14 +122,14 @@
 ├── workspace/                         # 用户文件与产物
 │   ├── inputs/ ...                    # 约定目录，不强制；路径可任意
 │   ├── artifacts/ ...                 # 约定目录，不强制
-│   └── records/<node-id>.md           # 系统生成的只读记录
+│   └── records/<agent-id>.md           # 系统生成的只读记录
 └── progress/                          # 工作流状态，Service 独占写入
     ├── project.yaml                   # 项目元数据
     ├── workflow.yaml                  # 创建时解析出的完整流程定义，摘要校验
     ├── skills/<skill-id>.yaml         # 创建时解析出的 Skill 快照
-    ├── nodes/<node-id>/node.yaml      # 节点状态、轮次、阶段、失败原因
-    ├── comments/<node-id>.json        # 评论
-    ├── questions/<node-id>.json       # AI 问题与回答
+    ├── agents/<agent-id>/agent.yaml      # 节点状态、轮次、阶段、失败原因
+    ├── comments/<agent-id>.json        # 评论
+    ├── questions/<agent-id>.json       # AI 问题与回答
     ├── inbox/inbox.json               # 派生收件箱投影
     ├── events.jsonl                   # 只追加的动作与状态事件
     └── runtime/
@@ -214,7 +214,7 @@
 
 **经验**包括企业已经在使用的流程步骤、输入与输出位置、判断标准、评审准则、提示词、脚本、领域知识和历史决定。经验可以来自人、文档或过往项目，但必须能被写成可读文件。
 
-**沉淀**指 owner 或受控的 Agent 对话把经验显式写入 Brook 的应用级资产：Skill、Node、Workflow、Blueprint，或项目 workspace 中的上下文文件。沉淀不是自动学习；它需要明确的编辑、校验和保存。
+**沉淀**指 owner 或受控的 Agent 对话把经验显式写入 Brook 的应用级资产：Skill、Agent、Workflow、Blueprint，或项目 workspace 中的上下文文件。沉淀不是自动学习；它需要明确的编辑、校验和保存。
 
 **执行**指项目引用这些资产后，由工作流驱动节点，通过 AI Agent、TypeScript 脚本、文件转运或人工动作直接读取和写入 workspace，产出、检查或交付实际结果。Agent 负责执行，工作流负责调度，owner 负责批准和承担责任。
 
@@ -228,7 +228,7 @@
 
 | 经验内容 | Brook 资产 | 怎样被使用 |
 |---|---|---|
-| 流程步骤、输入要求、提示词、通过方式 | Node | 被 Workflow 引用，项目创建时实例化 |
+| 流程步骤、输入要求、提示词、通过方式 | Agent | 被 Workflow 引用，项目创建时实例化 |
 | 规范、判断标准、写作或评审要求 | Skill | AI 节点选用并注入执行提示词 |
 | 端到端流程、依赖、门禁和返工关系 | Workflow | 被 Blueprint 引用，或直接创建项目 |
 | 多工作流组成一个完整项目 | Blueprint | 创建项目时编译为完整流程 |
@@ -266,7 +266,7 @@
 
 ### 8.5 验收清单
 
-- [ ] 一个新项目能直接引用已有 Skill、Node、Workflow 或 Blueprint，不必重新交代同一套经验。
+- [ ] 一个新项目能直接引用已有 Skill、Agent、Workflow 或 Blueprint，不必重新交代同一套经验。
 - [ ] 自动节点产生的实际结果落在 workspace，不只是对话文本或界面提示。
 - [ ] 同一个工作流可以按节点使用不同 Agent runtime，或按项目/阶段路由到不同 worker。
 - [ ] Agent 对话修改经验库或操作项目时，仍经过校验、revision 和状态机。

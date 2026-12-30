@@ -6,7 +6,7 @@ export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowLibraryEntry = {
   name: 'Requirements Development',
   revision: 5,
   description: 'Requirements intake to final approval.',
-  nodes: [
+  agents: [
     'requirement-intake',
     'prd-draft',
     'prd-review',
@@ -24,7 +24,7 @@ export const REQUIREMENTS_DEVELOPMENT_WORKFLOW: WorkflowLibraryEntry = {
   coordinator: {
     agent: 'fake',
     prompt:
-      'You are the workflow coordinator. Diagnose the failed node and decide either to retry one eligible node (its downstream nodes rerun too) or to take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
+      'You are the workflow coordinator. Diagnose the failed agent and decide either to retry one eligible agent (its downstream agents rerun too) or to take no action. Never edit workflow definitions, prompts, parameters, or workspace files.',
     timeout_seconds: 1800,
     budget: { max_calls: 3 },
   },

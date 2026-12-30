@@ -11,7 +11,7 @@ import ReactFlow, {
   type Node,
   type NodeProps,
 } from 'reactflow';
-import { formatNodeStatus, type NodeState } from '@brook/contracts';
+import { formatAgentStatus, type AgentState } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { useEvents, useMediaQuery, useProject } from '../hooks';
 import {
@@ -19,7 +19,7 @@ import {
   formatDateTime,
   InfoBanner,
   Loading,
-  NodeStatusBadge,
+  AgentStatusBadge,
   PageHeader,
   PassMethodLabel,
   ProjectStatusBadge,
@@ -29,25 +29,25 @@ import type { ProjectResponse } from '../types';
 
 interface FlowNodeData {
   title: string;
-  status: NodeState['status'];
+  status: AgentState['status'];
   round: number;
-  phase: NodeState['phase'] | null;
-  passMethod: ProjectResponse['workflow']['nodes'][number]['pass_method'];
+  phase: AgentState['phase'] | null;
+  passMethod: ProjectResponse['workflow']['agents'][number]['pass_method'];
   questionPreview: string | null;
 }
 
 function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
   return (
-    <div className={`flow-node flow-${data.status}`}>
+    <div className={`flow-agent flow-${data.status}`}>
       <Handle type="target" position={Position.Top} />
-      <div className="flow-node-title">{data.title}</div>
-      <div className="flow-node-meta">{formatNodeStatus(data)}</div>
+      <div className="flow-agent-title">{data.title}</div>
+      <div className="flow-agent-meta">{formatAgentStatus(data)}</div>
       {data.questionPreview && (
-        <div className="flow-node-question" title={data.questionPreview}>
+        <div className="flow-agent-question" title={data.questionPreview}>
           Q: {data.questionPreview}
         </div>
       )}
-      <div className="flow-node-pass">
+      <div className="flow-agent-pass">
         <PassMethodLabel method={data.passMethod} />
       </div>
       <Handle type="source" position={Position.Bottom} />
@@ -61,9 +61,9 @@ function layoutWorkflow(
   project: ProjectResponse,
   vertical: boolean,
 ): Record<string, { x: number; y: number }> {
-  const ids = project.workflow.nodes.map((n) => n.id);
+  const ids = project.workflow.agents.map((n) => n.id);
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-  for (let i = 0; i < project.workflow.nodes.length; i += 1) {
+  for (let i = 0; i < project.workflow.agents.length; i += 1) {
     let changed = false;
     for (const edge of project.workflow.edges) {
       const next = (layer.get(edge.from) ?? 0) + 1;
@@ -93,12 +93,12 @@ function layoutWorkflow(
 }
 
 function eventLabel(
-  event: { type: string; nodeId?: string; data?: Record<string, unknown> },
-  nodeTitles: Map<string, string>,
+  event: { type: string; agentId?: string; data?: Record<string, unknown> },
+  agentTitles: Map<string, string>,
   segmentNames: Map<string, string>,
 ): string {
-  const nodeName = event.nodeId ? nodeTitles.get(event.nodeId) ?? event.nodeId : undefined;
-  const node = nodeName ? ` · ${nodeName}` : '';
+  const agentName = event.agentId ? agentTitles.get(event.agentId) ?? event.agentId : undefined;
+  const agent = agentName ? ` · ${agentName}` : '';
   const segment =
     typeof event.data?.segment === 'string'
       ? segmentNames.get(event.data.segment) ?? event.data.segment
@@ -113,34 +113,34 @@ function eventLabel(
       return 'Project created';
     case 'project.started':
       return 'Project started';
-    case 'node.started':
-      return `Node started${node}`;
-    case 'node.phase_changed':
-      return `Phase changed${node}`;
-    case 'node.ai.attempt_started':
-      return `Automation run started${node}`;
-    case 'node.ai.attempt_finished':
-      return `Automation run finished${node}`;
-    case 'node.ai.attempt_aborted_by_owner':
-      return `Automation run stopped by owner${node}`;
-    case 'node.ai.question_asked':
-      return `Agent question asked${node}`;
-    case 'node.ai.question_answered':
-      return `Agent question answered${node}`;
-    case 'node.ai.question_closed':
-      return `Agent question closed${node}`;
-    case 'node.passed':
-      return `Node passed${node}`;
-    case 'node.failed':
-      return `Node failed${node}`;
-    case 'node.retried':
-      return `Node retried${node}`;
+    case 'agent.started':
+      return `Agent started${agent}`;
+    case 'agent.phase_changed':
+      return `Phase changed${agent}`;
+    case 'agent.ai.attempt_started':
+      return `Automation run started${agent}`;
+    case 'agent.ai.attempt_finished':
+      return `Automation run finished${agent}`;
+    case 'agent.ai.attempt_aborted_by_owner':
+      return `Automation run stopped by owner${agent}`;
+    case 'agent.ai.question_asked':
+      return `Agent question asked${agent}`;
+    case 'agent.ai.question_answered':
+      return `Agent question answered${agent}`;
+    case 'agent.ai.question_closed':
+      return `Agent question closed${agent}`;
+    case 'agent.passed':
+      return `Agent passed${agent}`;
+    case 'agent.failed':
+      return `Agent failed${agent}`;
+    case 'agent.retried':
+      return `Agent retried${agent}`;
     case 'coordinator.started':
-      return `Coordinator started${node}`;
+      return `Coordinator started${agent}`;
     case 'coordinator.decided':
-      return `Coordinator decided${node}`;
+      return `Coordinator decided${agent}`;
     case 'coordinator.failed':
-      return `Coordinator failed${node}`;
+      return `Coordinator failed${agent}`;
     case 'loop.iteration.started':
       return `Loop iteration started${loop}`;
     case 'loop.iteration.completed':
@@ -150,15 +150,15 @@ function eventLabel(
     case 'loop.stopped':
       return `Loop stopped${loop}`;
     case 'review.approved':
-      return `Approved${node}`;
+      return `Approved${agent}`;
     case 'review.rejected':
-      return `Rejected${node}`;
+      return `Rejected${agent}`;
     case 'comment.added':
-      return `Comment added${node}`;
+      return `Comment added${agent}`;
     case 'comment.resolved':
-      return `Comment resolved${node}`;
+      return `Comment resolved${agent}`;
     default:
-      return `${event.type}${node}`;
+      return `${event.type}${agent}`;
   }
 }
 
@@ -230,8 +230,8 @@ export function ProjectPage() {
   const flow = useMemo(() => {
     if (!project.data) return { nodes: [] as Node<FlowNodeData>[], edges: [] as Edge[] };
     const positions = layoutWorkflow(project.data, narrowLayout);
-    const nodes: Node<FlowNodeData>[] = project.data.workflow.nodes.map((def) => {
-      const state = project.data!.nodes[def.id];
+    const nodes: Node<FlowNodeData>[] = project.data.workflow.agents.map((def) => {
+      const state = project.data!.agents[def.id];
       const questions = project.data!.questions?.[def.id] ?? [];
       const openQuestion = questions.find((question) => question.status === 'open');
       return {
@@ -263,14 +263,14 @@ export function ProjectPage() {
   if (project.isLoading) return <Loading label="Loading project…" />;
   if (project.error) return <ErrorBanner message={errorMessage(project.error)} />;
   if (!project.data) return null;
-  const { project: meta, nodes, workflow, loops, status, corrupt } = project.data;
-  const nodeTitles = new Map(workflow.nodes.map((node) => [node.id, node.title]));
+  const { project: meta, agents: agentStates, workflow, loops, status, corrupt } = project.data;
+  const agentTitles = new Map(workflow.agents.map((agent) => [agent.id, agent.title]));
   const segmentNames = new Map(
     meta.source.segments.map((segment) => [segment.key, segment.workflow.name]),
   );
   const loopingSegments = loops.filter((loop) => loop.count > 1);
   const canStart =
-    !meta.started_at && !corrupt && Object.values(nodes).every((n) => n.status === 'not_run');
+    !meta.started_at && !corrupt && Object.values(agentStates).every((n) => n.status === 'not_run');
 
   const sortedEvents = [...(events.data ?? [])].sort((a, b) => b.seq - a.seq).slice(0, 20);
 
@@ -341,8 +341,8 @@ export function ProjectPage() {
         <div className="stat-card">
           <span className="stat-label">Running / Failed</span>
           <span>
-            {Object.values(nodes).filter((n) => n.status === 'running').length} running ·{' '}
-            {Object.values(nodes).filter((n) => n.status === 'failed').length} failed
+            {Object.values(agentStates).filter((n) => n.status === 'running').length} running ·{' '}
+            {Object.values(agentStates).filter((n) => n.status === 'failed').length} failed
           </span>
         </div>
       </div>
@@ -352,7 +352,7 @@ export function ProjectPage() {
           <div className="card-head">
             <h2>Workflow loops</h2>
             <span className="muted small">
-              All nodes rerun each iteration. Handoffs release after the final iteration passes.
+              All agents rerun each iteration. Handoffs release after the final iteration passes.
             </span>
           </div>
           <div className="loop-list">
@@ -369,8 +369,8 @@ export function ProjectPage() {
               }
               return (
                 <div className="loop-row" key={loop.segment}>
-                  <div className="node-list-main">
-                    <div className="node-list-title">{label}</div>
+                  <div className="agent-list-main">
+                    <div className="agent-list-title">{label}</div>
                     <div className="muted small">
                       {loop.status === 'not_run'
                         ? 'Not started'
@@ -420,7 +420,7 @@ export function ProjectPage() {
                 panOnDrag
                 zoomOnDoubleClick={false}
                 proOptions={{ hideAttribution: true }}
-                onNodeClick={(_event, node) => navigate(`/projects/${projectId}/nodes/${node.id}`)}
+                onNodeClick={(_event, node) => navigate(`/projects/${projectId}/agents/${node.id}`)}
               >
                 <Background gap={18} color="#e2e8f0" />
                 <Controls showInteractive={false} />
@@ -430,13 +430,13 @@ export function ProjectPage() {
 
           <div className="card">
             <div className="card-head">
-              <h2>Nodes</h2>
+              <h2>Agents</h2>
             </div>
-            <div className="node-list">
-              {workflow.nodes.map((def) => {
-                const node = nodes[def.id];
-                const nodeQuestions = project.data.questions?.[def.id] ?? [];
-                const openQuestion = nodeQuestions.find((question) => question.status === 'open');
+            <div className="agent-list">
+              {workflow.agents.map((def) => {
+                const agent = agentStates[def.id];
+                const agentQuestions = project.data.questions?.[def.id] ?? [];
+                const openQuestion = agentQuestions.find((question) => question.status === 'open');
                 const preview = openQuestion
                   ? openQuestion.question.length > 160
                     ? `${openQuestion.question.slice(0, 160)}…`
@@ -445,11 +445,11 @@ export function ProjectPage() {
                 return (
                   <Link
                     key={def.id}
-                    className="node-list-row"
-                    to={`/projects/${projectId}/nodes/${def.id}`}
+                    className="agent-list-row"
+                    to={`/projects/${projectId}/agents/${def.id}`}
                   >
-                    <div className="node-list-main">
-                      <div className="node-list-title">{def.title}</div>
+                    <div className="agent-list-main">
+                      <div className="agent-list-title">{def.title}</div>
                       <div className="muted small">
                         <PassMethodLabel method={def.pass_method} /> · Runs on{' '}
                         <code>{def.worker ?? 'local'}</code>
@@ -459,17 +459,17 @@ export function ProjectPage() {
                           Waiting for your answer: {preview}
                         </div>
                       )}
-                      {!preview && nodeQuestions.length > 0 && (
+                      {!preview && agentQuestions.length > 0 && (
                         <div className="muted small">
-                          {nodeQuestions.length} agent question{nodeQuestions.length === 1 ? '' : 's'}
+                          {agentQuestions.length} agent question{agentQuestions.length === 1 ? '' : 's'}
                         </div>
                       )}
                     </div>
-                    <NodeStatusBadge
-                      node={{
-                        status: node?.status ?? 'not_run',
-                        round: node?.round ?? 0,
-                        phase: node?.phase ?? null,
+                    <AgentStatusBadge
+                      agent={{
+                        status: agent?.status ?? 'not_run',
+                        round: agent?.round ?? 0,
+                        phase: agent?.phase ?? null,
                       }}
                     />
                   </Link>
@@ -491,8 +491,8 @@ export function ProjectPage() {
                 <li key={event.seq}>
                   <div>
                     {eventLabel(
-                      event as { type: string; nodeId?: string; data?: Record<string, unknown> },
-                      nodeTitles,
+                      event as { type: string; agentId?: string; data?: Record<string, unknown> },
+                      agentTitles,
                       segmentNames,
                     )}
                   </div>

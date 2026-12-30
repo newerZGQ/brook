@@ -7,7 +7,7 @@ import type {
 import type {
   AttemptRequest,
   AttemptResult,
-  AttemptWritableRoot,
+  AttemptContextPath,
   ResolvedAgentProfile,
   TaskPackage,
 } from '@brook/agent-runtime';
@@ -36,13 +36,13 @@ export interface WorkerJobFile {
 export interface WorkerJobRequest {
   attemptId: string;
   projectId: string;
-  nodeId: string;
+  agentId: string;
   round: number;
   attempt: number;
   profile: ResolvedAgentProfile;
   task: TaskPackage;
-  /** Optional local writable roots for nodes executed remotely. */
-  writableRoots?: AttemptWritableRoot[];
+  /** Optional local writable roots for agents executed remotely. */
+  contextPaths?: AttemptContextPath[];
   timeoutMs: number;
 }
 

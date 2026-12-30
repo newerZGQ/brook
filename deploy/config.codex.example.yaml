@@ -38,8 +38,11 @@ agentProfiles:
       reasoningEffort: "high"
 ai:
   concurrency: 1
+context:
+  env: {}
+  paths: []
 paths:
   workflows: workflows
-  nodes: nodes
+  agents: agents
   blueprints: blueprints
   projects: projects

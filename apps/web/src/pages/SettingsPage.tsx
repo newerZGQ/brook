@@ -5,7 +5,6 @@ import type {
   AgentSettings,
   AgentSettingsUpdate,
   AppDataLocationInfo,
-  NodeWritableRoot,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
@@ -31,13 +30,10 @@ interface RuntimeDraft {
   home: string;
   profileHome: string;
   workerProfile: string;
-  conversationWritableRoots: string;
 }
 
 interface SettingsDraft {
   runtimes: RuntimeDraft[];
-  nodeWritableRoots: NodeWritableRoot[];
-  envText: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -48,76 +44,14 @@ function stringValue(value: unknown): string {
   return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
 }
 
-const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const STORED_API_KEY_MASK = '********';
 const MASK_ONLY = /^\*+$/;
 
-function serializeEnvValue(value: string): string {
-  if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(value)) return value;
-  return JSON.stringify(value);
-}
-
-function serializeEnv(env: Record<string, string>): string {
-  return (
-    Object.entries(env)
-      .map(([key, value]) => `${key}=${serializeEnvValue(value)}`)
-      .join('\n') + (Object.keys(env).length > 0 ? '\n' : '')
-  );
-}
-
-function parseEnvText(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const line = trimmed.replace(/^export\s+/, '');
-    const equals = line.indexOf('=');
-    if (equals <= 0) {
-      throw new Error(`Environment line ${i + 1}: expected KEY=value`);
-    }
-    const key = line.slice(0, equals).trim();
-    if (!ENV_KEY_PATTERN.test(key)) {
-      throw new Error(`Environment line ${i + 1}: invalid variable name "${key}"`);
-    }
-    const rawValue = line.slice(equals + 1).trim();
-    let value: string;
-    if (rawValue.startsWith('"')) {
-      try {
-        const parsed: unknown = JSON.parse(rawValue);
-        if (typeof parsed !== 'string') throw new Error('not a string');
-        value = parsed;
-      } catch {
-        throw new Error(`Environment line ${i + 1}: invalid double-quoted value`);
-      }
-    } else if (rawValue.startsWith("'")) {
-      if (rawValue.length < 2 || !rawValue.endsWith("'")) {
-        throw new Error(`Environment line ${i + 1}: unterminated single-quoted value`);
-      }
-      value = rawValue.slice(1, -1);
-    } else {
-      value = rawValue;
-    }
-    env[key] = value;
-  }
-  return env;
-}
-
 function settingsDraft(settings: AgentSettings): SettingsDraft {
   return {
-    envText: serializeEnv(settings.env ?? {}),
-    nodeWritableRoots: (settings.nodeWritableRoots ?? []).map((root) => ({
-      path: root.path,
-      desc: root.desc,
-    })),
     runtimes: settings.runtimes.map((runtime) => {
       const options = runtime.options;
       const env = isRecord(options.env) ? options.env : {};
-      const writableRoots = Array.isArray(options.conversationWritableRoots)
-        ? options.conversationWritableRoots.filter(
-            (value): value is string => typeof value === 'string',
-          )
-        : [];
       const baseUrl =
         runtime.adapter === 'builtin:codex'
           ? stringValue(options.baseUrl)
@@ -136,7 +70,6 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
         home: stringValue(options.home),
         profileHome: stringValue(options.profileHome),
         workerProfile: stringValue(options.workerProfile),
-        conversationWritableRoots: writableRoots.join('\n'),
       };
     }),
   };
@@ -162,10 +95,6 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
     if (runtime.adapter === 'builtin:codex') {
       runtimes.push({ id: runtime.id, apiKey, baseUrl });
     } else if (runtime.adapter === 'builtin:dsh') {
-      const writableRoots = runtime.conversationWritableRoots
-        .split(/\r?\n/)
-        .map((value) => value.trim())
-        .filter(Boolean);
       runtimes.push({
         id: runtime.id,
         apiKey,
@@ -173,18 +102,12 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
         home: runtime.home.trim() ? runtime.home.trim() : null,
         profileHome: runtime.profileHome.trim() ? runtime.profileHome.trim() : null,
         workerProfile: runtime.workerProfile.trim() ? runtime.workerProfile.trim() : null,
-        conversationWritableRoots: writableRoots.length > 0 ? writableRoots : null,
       });
     }
   }
-  const nodeWritableRoots = draft.nodeWritableRoots
-    .map((root) => ({ path: root.path.trim(), desc: root.desc.trim() }))
-    .filter((root) => root.path.length > 0);
   return {
     runtimes,
     profiles: [],
-    nodeWritableRoots,
-    env: parseEnvText(draft.envText),
   };
 }
 
@@ -295,7 +218,7 @@ export function SettingsPage() {
       setDraft(settingsDraft(data));
       setLocalError(null);
       setFeedback(
-        'Runtime, node writable path, and environment configuration saved. New attempts use the updated values.',
+        'Runtime configuration saved. New attempts use the updated values.',
       );
       void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
       void queryClient.invalidateQueries({ queryKey: ['runtimes'] });
@@ -354,54 +277,6 @@ export function SettingsPage() {
     save.mutate(update);
   };
 
-  const updateEnvText = (envText: string) => {
-    setDraft((prev) => (prev ? { ...prev, envText } : prev));
-    setFeedback(null);
-  };
-
-  const updateNodeWritableRoot = (
-    index: number,
-    patch: Partial<NodeWritableRoot>,
-  ) => {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            nodeWritableRoots: prev.nodeWritableRoots.map((root, current) =>
-              current === index ? { ...root, ...patch } : root,
-            ),
-          }
-        : prev,
-    );
-    setFeedback(null);
-  };
-
-  const addNodeWritableRoot = () => {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            nodeWritableRoots: [...prev.nodeWritableRoots, { path: '', desc: '' }],
-          }
-        : prev,
-    );
-    setFeedback(null);
-  };
-
-  const removeNodeWritableRoot = (index: number) => {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            nodeWritableRoots: prev.nodeWritableRoots.filter(
-              (_root, current) => current !== index,
-            ),
-          }
-        : prev,
-    );
-    setFeedback(null);
-  };
-
   const reloadDraft = async () => {
     const result = await settingsQuery.refetch();
     if (result.data) {
@@ -419,7 +294,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, node writable paths, environment variables, and application data."
+        subtitle="Provider credentials, endpoints, and application data."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -511,110 +386,11 @@ export function SettingsPage() {
                           }
                         />
                       </Field>
-                      <Field
-                        label="Conversation writable paths"
-                        hint="Existing absolute directories, one per line. When set, the DSH conversation profile enables native file and shell tools in workspace-write mode. Writes are allowed only in these directories, the conversation workspace, and OS temp directories; other paths are read-only. DSH reads are not confined once these tools are enabled. Leave empty to keep native file and shell tools disabled."
-                      >
-                        <textarea
-                          rows={3}
-                          value={runtime.conversationWritableRoots}
-                          placeholder={'/Users/you/project\n/Users/you/notes'}
-                          onChange={(event) =>
-                            updateRuntime(runtime.id, {
-                              conversationWritableRoots: event.target.value,
-                            })
-                          }
-                        />
-                      </Field>
                     </details>
                   )}
                 </div>
               );
             })}
-
-            <div className="card">
-              <div className="card-head">
-                <h2>Node writable paths</h2>
-                <span className="muted small">AI node attempts</span>
-              </div>
-              <p className="muted small">
-                Existing absolute directories. Add one path per row; each row can include a short
-                description that AI nodes see next to the path. AI node attempts executed on this
-                machine may also read and write files here; the sandbox otherwise limits writes to
-                the project workspace. Declared inputs and outputs remain workspace-relative, so
-                changes here are not tracked by the project. Remote workers use their own{' '}
-                <code>nodeWritableRoots</code>; script nodes are not sandboxed.
-              </p>
-              {draft.nodeWritableRoots.length === 0 ? (
-                <p className="muted small writable-root-empty">
-                  No writable paths configured.
-                </p>
-              ) : (
-                <div className="writable-root-list">
-                  {draft.nodeWritableRoots.map((root, index) => (
-                    <div className="writable-root-row" key={index}>
-                      <Field label="Path">
-                        <input
-                          value={root.path}
-                          placeholder="/Users/you/repo"
-                          onChange={(event) =>
-                            updateNodeWritableRoot(index, { path: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label="Description">
-                        <input
-                          value={root.desc}
-                          placeholder="Optional description"
-                          onChange={(event) =>
-                            updateNodeWritableRoot(index, { desc: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <button
-                        type="button"
-                        className="button danger small"
-                        onClick={() => removeNodeWritableRoot(index)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="button small"
-                  disabled={draft.nodeWritableRoots.length >= 64}
-                  onClick={addNodeWritableRoot}
-                >
-                  Add path
-                </button>
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="card-head">
-                <h2>Environment variables</h2>
-                <span className="muted small">.env format</span>
-              </div>
-              <p className="muted small">
-                One <code>KEY=value</code> per line; <code>#</code> starts a comment. Scripts read them from{' '}
-                <code>process.env</code>; prompts expand <code>{'${KEY}'}</code>. Secret values are masked
-                after saving, and prompt values are sent to the selected agent runtime.
-              </p>
-              <Field label="Variables">
-                <textarea
-                  className="mono-textarea"
-                  rows={8}
-                  spellCheck={false}
-                  value={draft.envText}
-                  placeholder={'API_BASE=https://example.com\nMY_TOKEN=replace-me'}
-                  onChange={(event) => updateEnvText(event.target.value)}
-                />
-              </Field>
-            </div>
 
             <div className="button-row settings-actions">
               <button
@@ -771,9 +547,9 @@ export function SettingsPage() {
               <dd>
                 <code>{system.data.workflowsDir}</code>
               </dd>
-              <dt>Nodes</dt>
+              <dt>Agents</dt>
               <dd>
-                <code>{system.data.nodesDir}</code>
+                <code>{system.data.agentsDir}</code>
               </dd>
               <dt>Blueprints</dt>
               <dd>
@@ -847,7 +623,7 @@ export function SettingsPage() {
           <ul className="scope-list">
             <li>Single owner, local trusted machine; there is no login or multi-user access control.</li>
             <li>No artifact versions, diffs, or rollback; overwritten content is gone.</li>
-            <li>No Run layer; rounds count executions and each workflow coordinator can retry one node.</li>
+            <li>No Run layer; rounds count executions and each workflow coordinator can retry one agent.</li>
             <li>No realtime collaboration, mentions, or external notifications.</li>
             <li>No user/team/permission management UI or API.</li>
             <li>

@@ -7,7 +7,6 @@ import {
   type AgentSettings,
   type AgentSettingsUpdate,
   type AppConfig,
-  type NodeWritableRoot,
 } from '@brook/contracts';
 import { AppError, type ProductService } from '@brook/core';
 
@@ -156,22 +155,6 @@ function normalizeWritableRoots(
   return roots.length > 0 ? roots : null;
 }
 
-function normalizeNodeWritableRoots(
-  value: NodeWritableRoot[] | null | undefined,
-): NodeWritableRoot[] | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  const roots: NodeWritableRoot[] = [];
-  const seen = new Set<string>();
-  for (const entry of value) {
-    const physical = normalizedWritableDirectory(entry.path, 'node');
-    if (!physical || seen.has(physical)) continue;
-    seen.add(physical);
-    roots.push({ path: physical, desc: entry.desc.trim() });
-  }
-  return roots.length > 0 ? roots : null;
-}
-
 function setOrDelete(record: Record<string, unknown>, key: string, value: unknown): void {
   if (value === undefined) return;
   if (value === null) {
@@ -187,14 +170,6 @@ function ensureRecord(record: Record<string, unknown>, key: string): Record<stri
   const created: Record<string, unknown> = {};
   record[key] = created;
   return created;
-}
-
-function maskedEnvironment(env: AppConfig['env'] | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env ?? {})) {
-    out[key] = isSecretKey(key) && value.length > 0 ? ENV_SECRET_MASK : value;
-  }
-  return out;
 }
 
 export function buildAgentSettings(service: ProductService): AgentSettings {
@@ -217,11 +192,6 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
       runtime: profile.runtime,
       options: redactSecrets(profile.options) as Record<string, unknown>,
     })),
-    nodeWritableRoots: (config.nodeWritableRoots ?? []).map((root) => ({
-      path: root.path,
-      desc: root.desc,
-    })),
-    env: maskedEnvironment(config.env),
   };
 }
 
@@ -300,38 +270,6 @@ export async function updateAgentSettings(
     nextProfiles[update.id] = profile;
   }
 
-  let nextEnv: AppConfig['env'] = structuredClone(config.env ?? {});
-  if (input.env !== undefined) {
-    const existing = config.env ?? {};
-    const next: Record<string, string> = {};
-    for (const [key, value] of Object.entries(input.env)) {
-      if (value === ENV_SECRET_MASK && isSecretKey(key)) {
-        if (!Object.prototype.hasOwnProperty.call(existing, key)) {
-          throw new AppError(
-            'bad_request',
-            `environment variable ${key} is masked; enter a value before saving`,
-            undefined,
-            400,
-          );
-        }
-        next[key] = existing[key]!;
-      } else {
-        next[key] = value;
-      }
-    }
-    nextEnv = next;
-  }
-
-  let nextNodeWritableRoots: AppConfig['nodeWritableRoots'] | undefined;
-  if (input.nodeWritableRoots !== undefined) {
-    nextNodeWritableRoots = normalizeNodeWritableRoots(input.nodeWritableRoots) ?? [];
-  }
-
-  await service.applyAgentSettings(
-    nextRuntimes,
-    nextProfiles,
-    nextEnv,
-    nextNodeWritableRoots,
-  );
+  await service.applyAgentSettings(nextRuntimes, nextProfiles);
   return buildAgentSettings(service);
 }

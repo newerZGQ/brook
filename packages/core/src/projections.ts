@@ -2,8 +2,8 @@ import type {
   AgentQuestion,
   InboxFile,
   InboxItem,
-  WorkflowNode,
-  NodeState,
+  WorkflowAgent,
+  AgentState,
   ProjectMeta,
   ProjectStatus,
   ProjectWorkflow,
@@ -14,11 +14,11 @@ export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
   review_due: 1,
   draft_ready: 2,
-  node_failed: 3,
+  agent_failed: 3,
 };
 
-export function deriveProjectStatus(nodes: Iterable<NodeState>): ProjectStatus {
-  const list = [...nodes];
+export function deriveProjectStatus(agents: Iterable<AgentState>): ProjectStatus {
+  const list = [...agents];
   if (list.length === 0) return 'not_run';
   if (list.every((n) => n.status === 'not_run')) return 'not_run';
   if (list.some((n) => n.status === 'failed')) return 'failed';
@@ -29,31 +29,31 @@ export function deriveProjectStatus(nodes: Iterable<NodeState>): ProjectStatus {
 export function buildInbox(
   project: ProjectMeta,
   workflow: ProjectWorkflow,
-  nodes: Map<string, NodeState>,
+  agents: Map<string, AgentState>,
   now: string,
   questions?: Map<string, AgentQuestion[]>,
 ): InboxFile {
   const items: InboxItem[] = [];
-  for (const def of workflow.nodes) {
-    const node = nodes.get(def.id);
-    if (!node) continue;
+  for (const def of workflow.agents) {
+    const agent = agents.get(def.id);
+    if (!agent) continue;
     const base = {
       projectId: project.id,
       projectName: project.name,
-      nodeId: def.id,
-      nodeTitle: def.title,
+      agentId: def.id,
+      agentTitle: def.title,
       createdAt: now,
     };
-    if (node.status === 'failed') {
+    if (agent.status === 'failed') {
       items.push({
         ...base,
-        id: `${project.id}:${def.id}:failed:${node.round}`,
-        kind: 'node_failed',
-        round: node.round,
+        id: `${project.id}:${def.id}:failed:${agent.round}`,
+        kind: 'agent_failed',
+        round: agent.round,
       });
       continue;
     }
-    if (node.status !== 'running') continue;
+    if (agent.status !== 'running') continue;
     for (const question of questions?.get(def.id) ?? []) {
       if (question.status !== 'open') continue;
       items.push({
@@ -66,33 +66,33 @@ export function buildInbox(
         createdAt: question.asked_at,
       });
     }
-    if (def.pass_method === 'review' && node.phase === 'awaiting_review') {
+    if (def.pass_method === 'review' && agent.phase === 'awaiting_review') {
       items.push({
         ...base,
-        id: `${project.id}:${def.id}:review:${node.round}`,
+        id: `${project.id}:${def.id}:review:${agent.round}`,
         kind: 'review_due',
-        round: node.round,
-        aiDraft: hasAutomatedWorker(def) && node.ai.completed_round === node.round,
+        round: agent.round,
+        aiDraft: hasAutomatedWorker(def) && agent.ai.completed_round === agent.round,
       });
     }
     if (
       def.pass_method === 'owner_submit' &&
-      node.phase === 'human_work' &&
+      agent.phase === 'human_work' &&
       hasAutomatedWorker(def) &&
-      node.ai.completed_round === node.round
+      agent.ai.completed_round === agent.round
     ) {
       items.push({
         ...base,
-        id: `${project.id}:${def.id}:draft:${node.round}`,
+        id: `${project.id}:${def.id}:draft:${agent.round}`,
         kind: 'draft_ready',
-        round: node.round,
+        round: agent.round,
         aiDraft: true,
       });
     }
   }
   items.sort(
     (a, b) =>
-      inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.nodeTitle.localeCompare(b.nodeTitle),
+      inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.agentTitle.localeCompare(b.agentTitle),
   );
   return { schema: 'inbox/v1', generated_at: now, items };
 }
@@ -104,19 +104,19 @@ const decisionLabels: Record<string, string> = {
 
 export function buildRecord(
   project: ProjectMeta,
-  def: WorkflowNode,
-  node: NodeState,
+  def: WorkflowAgent,
+  agent: AgentState,
 ): string {
-  const decision = node.last_decision;
+  const decision = agent.last_decision;
   const lines: string[] = [];
   lines.push(`# Review record — ${def.title}`);
   lines.push('');
   if (!decision) {
-    lines.push('No review decision has been recorded for this node yet.');
+    lines.push('No review decision has been recorded for this agent yet.');
     return `${lines.join('\n')}\n`;
   }
   lines.push(`- Project: ${project.name} (\`${project.id}\`)`);
-  lines.push(`- Node: ${def.title} (\`${def.id}\`)`);
+  lines.push(`- Agent: ${def.title} (\`${def.id}\`)`);
   lines.push(`- Round: ${decision.round}`);
   lines.push(`- Decision: ${decisionLabels[decision.decision] ?? decision.decision}`);
   lines.push(`- At: ${decision.at}`);
@@ -154,15 +154,15 @@ export function buildRecord(
   return `${lines.join('\n')}\n`;
 }
 
-export function nodeStatusSummary(nodes: Map<string, NodeState>): {
+export function agentStatusSummary(agents: Map<string, AgentState>): {
   running: string[];
   failed: string[];
 } {
   const running: string[] = [];
   const failed: string[] = [];
-  for (const [id, node] of nodes) {
-    if (node.status === 'running') running.push(id);
-    if (node.status === 'failed') failed.push(id);
+  for (const [id, agent] of agents) {
+    if (agent.status === 'running') running.push(id);
+    if (agent.status === 'failed') failed.push(id);
   }
   return { running, failed };
 }

@@ -200,7 +200,11 @@ export class CodexAgentRuntime implements AgentRuntime {
         )
       : this.options.config;
     const additionalDirectories =
-      coordinator ? [] : (request.writableRoots ?? []).map((root) => root.path);
+      coordinator
+        ? []
+        : (request.contextPaths ?? [])
+            .filter((root) => root.access === 'write')
+            .map((root) => root.path);
 
     const codex = new Codex({
       codexPathOverride: codexBinary,
@@ -239,7 +243,7 @@ export class CodexAgentRuntime implements AgentRuntime {
         status: 'succeeded',
         summary:
           turn.finalResponse.trim().slice(0, 2000) ||
-          `Codex SDK worker completed node ${request.nodeId} round ${request.round}`,
+          `Codex SDK worker completed agent ${request.agentId} round ${request.round}`,
         sessionRef: thread.id ?? undefined,
         ...(usage ? { usage } : {}),
       };

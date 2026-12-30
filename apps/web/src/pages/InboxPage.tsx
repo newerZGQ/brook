@@ -5,13 +5,13 @@ import { api, errorMessage } from '../api';
 import { useInbox } from '../hooks';
 import { EmptyState, ErrorBanner, Field, Loading, PageHeader } from '../components';
 import type { InboxItem } from '@brook/contracts';
-import type { NodeDetail, ProjectResponse } from '../types';
+import type { AgentDetail, ProjectResponse } from '../types';
 
 const kindLabels: Record<InboxItem['kind'], string> = {
   review_due: 'Review due',
   agent_question: 'Agent question',
   draft_ready: 'AI draft ready',
-  node_failed: 'Node failed',
+  agent_failed: 'Agent failed',
 };
 
 function InboxQuestionItem({
@@ -24,13 +24,13 @@ function InboxQuestionItem({
   const queryClient = useQueryClient();
   const [answer, setAnswer] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const nodeUrl = `/api/projects/${encodeURIComponent(item.projectId)}/nodes/${encodeURIComponent(
-    item.nodeId,
+  const agentUrl = `/api/projects/${encodeURIComponent(item.projectId)}/agents/${encodeURIComponent(
+    item.agentId,
   )}`;
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-    void queryClient.invalidateQueries({ queryKey: ['node', item.projectId, item.nodeId] });
+    void queryClient.invalidateQueries({ queryKey: ['agent', item.projectId, item.agentId] });
     void queryClient.invalidateQueries({ queryKey: ['project', item.projectId] });
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
     void queryClient.invalidateQueries({ queryKey: ['events', item.projectId] });
@@ -38,11 +38,11 @@ function InboxQuestionItem({
 
   const submitAnswer = useMutation({
     mutationFn: async (text: string) => {
-      // Use the node's current revision rather than a revision cached with the
+      // Use the agent's current revision rather than a revision cached with the
       // inbox item; the question may have been closed or answered elsewhere.
-      const detail = await api<NodeDetail>(nodeUrl);
+      const detail = await api<AgentDetail>(agentUrl);
       return api<ProjectResponse>(
-        `${nodeUrl}/questions/${encodeURIComponent(questionId)}/answer`,
+        `${agentUrl}/questions/${encodeURIComponent(questionId)}/answer`,
         { method: 'POST', body: { answer: text }, ifMatch: detail.state.revision },
       );
     },
@@ -72,7 +72,7 @@ function InboxQuestionItem({
             <div className="inbox-kind">
               <span className={`pill kind-${item.kind}`}>{kindLabels[item.kind]}</span>
             </div>
-            <div className="inbox-title">{item.nodeTitle}</div>
+            <div className="inbox-title">{item.agentTitle}</div>
           </div>
           <div className="muted small">Round {item.round}</div>
         </div>
@@ -82,14 +82,14 @@ function InboxQuestionItem({
         <form className="inbox-answer" onSubmit={submit}>
           <Field
             label="Your answer"
-            hint="Sent to the waiting agent attempt. Answering does not approve the node."
+            hint="Sent to the waiting agent attempt. Answering does not approve the agent."
           >
             <textarea
               rows={3}
               value={answer}
               onChange={(event) => setAnswer(event.target.value)}
               placeholder="Type your answer…"
-              aria-label={`Answer question for ${item.nodeTitle}`}
+              aria-label={`Answer question for ${item.agentTitle}`}
             />
           </Field>
           <div className="button-row">
@@ -102,9 +102,9 @@ function InboxQuestionItem({
             </button>
             <Link
               className="button ghost small"
-              to={`/projects/${item.projectId}/nodes/${item.nodeId}`}
+              to={`/projects/${item.projectId}/agents/${item.agentId}`}
             >
-              Open node →
+              Open agent →
             </Link>
           </div>
         </form>
@@ -157,7 +157,7 @@ export function InboxPage() {
                   ) : (
                     <li key={item.id}>
                       <Link
-                        to={`/projects/${projectId}/nodes/${item.nodeId}`}
+                        to={`/projects/${projectId}/agents/${item.agentId}`}
                         className="inbox-row"
                       >
                         <div>
@@ -166,7 +166,7 @@ export function InboxPage() {
                               {kindLabels[item.kind]}
                             </span>
                           </div>
-                          <div className="inbox-title">{item.nodeTitle}</div>
+                          <div className="inbox-title">{item.agentTitle}</div>
                           {item.kind === 'review_due' && item.aiDraft && (
                             <div className="muted small">AI draft available</div>
                           )}

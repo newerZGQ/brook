@@ -2,11 +2,11 @@ import type {
   LoopBudget,
   LoopSegmentState,
   LoopStateFile,
-  NodeState,
+  AgentState,
   ProjectLoop,
   ProjectWorkflow,
 } from '@brook/contracts';
-import { segmentOfNode } from './workflow.js';
+import { segmentOfAgent } from './workflow.js';
 
 /** Runtime loop state for one workflow segment, including its frozen config. */
 export interface LoopSegmentRuntime extends LoopSegmentState {
@@ -23,8 +23,8 @@ export function loopSegments(workflow: ProjectWorkflow): string[] {
     seen.add(loop.segment);
     ordered.push(loop.segment);
   }
-  for (const node of workflow.nodes) {
-    const segment = segmentOfNode(node);
+  for (const agent of workflow.agents) {
+    const segment = segmentOfAgent(agent);
     if (seen.has(segment)) continue;
     seen.add(segment);
     ordered.push(segment);
@@ -64,16 +64,16 @@ export function loopRuntimeForSegment(
  */
 export function deriveLoopRuntime(
   workflow: ProjectWorkflow,
-  nodes: Map<string, NodeState>,
+  agents: Map<string, AgentState>,
   segment: string,
   config: ProjectLoop | undefined,
   now: string,
 ): LoopSegmentRuntime {
   const runtime = loopRuntimeForSegment(segment, config, now);
-  const states = workflow.nodes
-    .filter((def) => segmentOfNode(def) === segment)
-    .map((def) => nodes.get(def.id))
-    .filter((state): state is NodeState => Boolean(state));
+  const states = workflow.agents
+    .filter((def) => segmentOfAgent(def) === segment)
+    .map((def) => agents.get(def.id))
+    .filter((state): state is AgentState => Boolean(state));
   if (states.length === 0 || states.every((state) => state.status === 'not_run')) {
     return runtime;
   }

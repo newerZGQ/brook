@@ -47,7 +47,7 @@
 
 Brook 的长期目标是**让企业已有的经验变成可执行的生产力**：
 
-- 经验资产化：把流程步骤、输入要求、判断标准、提示词、脚本和评审方式沉淀为可读、可复用的 Skill、Node、Workflow 和 Blueprint；
+- 经验资产化：把流程步骤、输入要求、判断标准、提示词、脚本和评审方式沉淀为可读、可复用的 Skill、Agent、Workflow 和 Blueprint；
 - 工作流复用：让同一份经验通过工作流和蓝图反复进入不同项目，而不是每次重新讲解；
 - 多 Agent 执行：由工作流按节点调度不同的 Agent runtime、脚本和执行 worker，直接产出、修改和检查项目文件；
 - 反馈闭环：把执行中的提问、评论、返工、评审和产物沉淀回经验库，持续改进下一版流程；
@@ -67,7 +67,7 @@ v0.4 是一个**单负责人验证版**：
 - 不需要把产品暴露给不信任的网络；
 - 未来的多用户版本需要在产品层增加后端和认证；DSH Host 本身是单 owner，不能充当团队身份和权限系统。
 
-核心版旨在验证：固定流程、模板复用、AI 自动生成、节点状态、轮次、评审/返工、文件存储和 Node 状态机是否成立。没有这层基础，后续的多人协作、多机执行和更多 Agent 能力就无法安全地复用同一套经验。
+核心版旨在验证：固定流程、模板复用、AI 自动生成、节点状态、轮次、评审/返工、文件存储和 Agent 状态机是否成立。没有这层基础，后续的多人协作、多机执行和更多 Agent 能力就无法安全地复用同一套经验。
 
 ## 2. 已确认决策
 
@@ -142,7 +142,7 @@ v0.4 是一个**单负责人验证版**：
 
 ## 4. 第一个流程模板：Requirements Development
 
-The owner is the only human actor; all review actions are by the owner. The table describes the template; pass methods and AI workers are configurable per node.
+The owner is the only human actor; all review actions are by the owner. The table describes the template; pass methods and AI workers are configurable per agent.
 
 | Stage | AI Worker | 必需输入 | 必需产物 | 通过方式 | Request changes 去向 |
 |---|---|---|---|---|---|
@@ -170,7 +170,7 @@ The owner is the only human actor; all review actions are by the owner. The tabl
 | 模板库（Template Library） | 应用级本地文件夹中的流程模板集合；可跨项目复用。 |
 | 流程模板（Workflow Template） | 固定的流程定义：节点、转移、AI Worker、输入输出、通过方式、最大轮次和重试设置。 |
 | 项目（Project） | 一次流程实例，拥有唯一 owner、固定流程定义、产物和节点实例。 |
-| 节点实例（Node instance） | 流程模板节点在项目中的运行实例，带 status、round、phase、输入输出和当前记录。 |
+| 节点实例（Agent instance） | 流程模板节点在项目中的运行实例，带 status、round、phase、输入输出和当前记录。 |
 | AI Worker | 节点作用域的 DSH Agent 执行，根据节点提示词和声明输入生成/修改产物。 |
 | 产物（Artifact） | 工作区中的用户文件，例如 Requirement Brief、PRD、Technical Design；只有当前文件，不保存版本。 |
 | 评审记录文件（Record File） | 系统在评审/批准后自动写入 workspace 的可读文件；另有结构化系统记录。 |
@@ -324,7 +324,7 @@ owner 在评审节点可执行：
 
 ### 8.5 评审/批准记录
 
-- 每次 Approve / Request changes / Reject 后，系统自动生成或更新可读记录文件到 `workspace/records/`（例如 `<node-id>-review.md` 或等价路径）。
+- 每次 Approve / Request changes / Reject 后，系统自动生成或更新可读记录文件到 `workspace/records/`（例如 `<agent-id>-review.md` 或等价路径）。
 - 系统同时在 progress 的结构化事件/节点记录中保存决策、时间、意见和当前内容；记录文件是派生的人读文件，不是版本。
 - 没有评审记录的版本历史；再次评审会更新当前记录文件。
 - 评论保留在结构中；不提供 @mention。
@@ -350,9 +350,9 @@ owner 在评审节点可执行：
 └── progress/
     ├── project.yaml             # 项目元数据与 owner（本机）
     ├── workflow.yaml            # 从模板复制的固定流程定义
-    ├── nodes/
+    ├── agents/
     │   └── prd-review/
-    │       └── node.yaml        # status / round / phase / 当前引用
+    │       └── agent.yaml        # status / round / phase / 当前引用
     ├── comments/
     ├── inbox/
     ├── events.jsonl
@@ -367,7 +367,7 @@ owner 在评审节点可执行：
 - 没有 `runs/`、没有版本目录、没有共享参与者清单；核心版只有一个本机 owner。
 - 模板库在应用级本地目录，不在项目内；项目只保存流程副本。
 
-节点状态示例（`progress/nodes/<node>/node.yaml`）：
+节点状态示例（`progress/agents/<agent>/agent.yaml`）：
 
 ```yaml
 status: running        # not_run | running | passed | failed
@@ -377,7 +377,7 @@ phase: awaiting_review # 只在 running 时有意义
 
 - `status`、`round`、`phase` 是持久字段；评审意见、评论、AI 输出和事件共同构成当前节点详情。
 - 当前产物是 `workspace/` 里的文件；不保存版本快照。
-- 直接编辑文件不改变 `node.yaml` 的节点状态；只有显式动作会改变状态。
+- 直接编辑文件不改变 `agent.yaml` 的节点状态；只有显式动作会改变状态。
 - 项目状态由节点状态派生，见 6.5。
 
 ### 9.2 DSH 状态与部署层
@@ -453,7 +453,7 @@ DSH Host 是单 owner。当前核心版正好是单 Owner、单机、可信本�
 
 1. **Projects** — 项目列表、模板来源、当前节点/状态/round/phase。
 2. **Project** — 固定流程节点图，显示每个节点的 status、round、phase；owner；流程只读；Start 按钮。
-3. **Node / Review** — 当前节点输入、必需产物、AI Worker 状态、通过方式、Approve / Request changes / Reject / Reopen / Retry 操作、评论、评审记录文件。
+3. **Agent / Review** — 当前节点输入、必需产物、AI Worker 状态、通过方式、Approve / Request changes / Reject / Reopen / Retry 操作、评论、评审记录文件。
 4. **Artifacts / Files** — Markdown/文本查看与编辑；打开 workspace 文件；当前记录文件；不提供版本历史或 diff。
 5. **Inbox** — owner 的待办：待评审、AI 草稿就绪、失败节点、缺输入。
 6. **Template Library** — 本地模板列表、新建/复制、编辑；拖拽节点、转移和返工边；配置通过方式、AI Worker、输入输出、最大轮次、重试。

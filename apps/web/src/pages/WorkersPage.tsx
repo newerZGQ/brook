@@ -62,7 +62,7 @@ export function WorkersPage() {
     <div>
       <PageHeader
         title="Workers"
-        subtitle="Predefined worker names and the execution processes registered with this coordinator. Workflow nodes select a worker name from these options; when several workers share a name, the most recent registration is preferred."
+        subtitle="Predefined worker names and the execution processes registered with this coordinator. Workflow agents select a worker name from these options; when several workers share a name, the most recent registration is preferred."
         actions={
           <button
             type="button"

@@ -19,7 +19,7 @@ import type {
   CoordinatorSpec,
   LoopBudget,
   LoopSpec,
-  NodeSummary,
+  AgentSummary,
   ValidationIssue,
   ValidationResult,
   WorkflowLibraryEntry,
@@ -29,7 +29,7 @@ import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import {
   useMediaQuery,
-  useNodes,
+  useAgents,
   useRuntimes,
   useWorkflow,
   useWorkerPresets,
@@ -44,27 +44,27 @@ interface WorkflowFlowData {
   selected: boolean;
 }
 
-function WorkflowFlowNode({ data }: NodeProps<WorkflowFlowData>) {
+function WorkflowFlowAgent({ data }: NodeProps<WorkflowFlowData>) {
   return (
-    <div className={`flow-node workflow-flow-node ${data.selected ? 'selected' : ''}`}>
+    <div className={`flow-agent workflow-flow-agent ${data.selected ? 'selected' : ''}`}>
       <Handle type="target" position={Position.Top} />
-      <div className="flow-node-title">{data.title}</div>
-      <div className="flow-node-meta">{data.passMethod}</div>
-      {data.automation && <div className="flow-node-pass">Automation: {data.automation}</div>}
+      <div className="flow-agent-title">{data.title}</div>
+      <div className="flow-agent-meta">{data.passMethod}</div>
+      {data.automation && <div className="flow-agent-pass">Automation: {data.automation}</div>}
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
 }
 
-const nodeTypes = { workflow: WorkflowFlowNode };
+const nodeTypes = { workflow: WorkflowFlowAgent };
 
 function autoLayout(
   workflow: WorkflowLibraryEntry,
   vertical: boolean,
 ): Record<string, { x: number; y: number }> {
-  const ids = workflow.nodes;
+  const ids = workflow.agents;
   const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-  for (let i = 0; i < workflow.nodes.length; i += 1) {
+  for (let i = 0; i < workflow.agents.length; i += 1) {
     let changed = false;
     for (const edge of workflow.edges) {
       if (!layer.has(edge.from) || !layer.has(edge.to)) continue;
@@ -94,13 +94,13 @@ function autoLayout(
   return positions;
 }
 
-const passMethods: Array<{ value: NodeSummary['pass_method']; label: string }> = [
+const passMethods: Array<{ value: AgentSummary['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
   { value: 'ai_ready', label: 'Automation ready' },
   { value: 'review', label: 'Review' },
 ];
 
-function passMethodLabel(method: NodeSummary['pass_method']): string {
+function passMethodLabel(method: AgentSummary['pass_method']): string {
   return passMethods.find((entry) => entry.value === method)?.label ?? method;
 }
 
@@ -112,7 +112,7 @@ export function WorkflowEditorPage() {
   const { workflowId = '' } = useParams();
   const workflowQuery = useWorkflow(workflowId);
   const runtimes = useRuntimes();
-  const nodesQuery = useNodes();
+  const agentsQuery = useAgents();
   const workersQuery = useWorkers();
   const workerPresetsQuery = useWorkerPresets();
   const queryClient = useQueryClient();
@@ -131,8 +131,8 @@ export function WorkflowEditorPage() {
   const [flowKey, setFlowKey] = useState(0);
   const loadedRevisionRef = useRef<number | null>(null);
   const layoutModeRef = useRef(narrowLayout);
-  const [nodePickerOpen, setNodePickerOpen] = useState(false);
-  const [nodeFilter, setNodeFilter] = useState('');
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [agentFilter, setAgentFilter] = useState('');
 
   useEffect(() => {
     const data = workflowQuery.data;
@@ -142,7 +142,7 @@ export function WorkflowEditorPage() {
     const clone = structuredClone(data.workflow);
     setDraft(clone);
     setPositions(autoLayout(clone, narrowLayout));
-    setSelectedId(clone.nodes[0] ?? null);
+    setSelectedId(clone.agents[0] ?? null);
     setIssues([]);
     setFeedback(null);
     setFormError(null);
@@ -158,28 +158,28 @@ export function WorkflowEditorPage() {
   }, [draft, narrowLayout]);
 
   const runtimeList = runtimes.data ?? [];
-  const nodeList = nodesQuery.data ?? [];
-  const nodeQuery = nodeFilter.trim().toLowerCase();
-  const pickerNodes = nodeQuery
-    ? nodeList.filter(
-        (node) =>
-          node.name.toLowerCase().includes(nodeQuery) ||
-          node.id.toLowerCase().includes(nodeQuery) ||
-          (node.description ?? '').toLowerCase().includes(nodeQuery),
+  const agentList = agentsQuery.data ?? [];
+  const agentQuery = agentFilter.trim().toLowerCase();
+  const pickerAgents = agentQuery
+    ? agentList.filter(
+        (agent) =>
+          agent.name.toLowerCase().includes(agentQuery) ||
+          agent.id.toLowerCase().includes(agentQuery) ||
+          (agent.description ?? '').toLowerCase().includes(agentQuery),
       )
-    : nodeList;
-  const nodeById = useMemo(
-    () => new Map(nodeList.map((node) => [node.id, node])),
-    [nodeList],
+    : agentList;
+  const agentById = useMemo(
+    () => new Map(agentList.map((agent) => [agent.id, agent])),
+    [agentList],
   );
-  const selectedNode = selectedId ? nodeById.get(selectedId) ?? null : null;
+  const selectedAgent = selectedId ? agentById.get(selectedId) ?? null : null;
   const selectedEdge =
     draft?.edges.find((edge) => transitionId(edge) === selectedEdgeId) ?? null;
   const selectedEdgeSource = selectedEdge
-    ? nodeById.get(selectedEdge.from) ?? null
+    ? agentById.get(selectedEdge.from) ?? null
     : null;
   const selectedEdgeTarget = selectedEdge
-    ? nodeById.get(selectedEdge.to) ?? null
+    ? agentById.get(selectedEdge.to) ?? null
     : null;
   const runtimeName = (id: string | null | undefined): string => {
     if (!id) return 'Agent';
@@ -261,7 +261,7 @@ export function WorkflowEditorPage() {
     return current && !ids.includes(current) ? [...ids, current] : ids;
   })();
 
-  const nextNodePosition = (): { x: number; y: number } => {
+  const nextAgentPosition = (): { x: number; y: number } => {
     const existing = Object.values(positions);
     if (narrowLayout) {
       const maxY = Math.max(0, ...existing.map((position) => position.y));
@@ -286,26 +286,26 @@ export function WorkflowEditorPage() {
     return { x, y };
   };
 
-  const addNode = (node: NodeSummary) => {
+  const addAgent = (agent: AgentSummary) => {
     if (!draft) return;
-    if (draft.nodes.includes(node.id)) {
-      setFormError(`Node "${node.name}" is already in this workflow.`);
+    if (draft.agents.includes(agent.id)) {
+      setFormError(`Agent "${agent.name}" is already in this workflow.`);
       return;
     }
-    const position = nextNodePosition();
-    updateDraft((prev) => ({ ...prev, nodes: [...prev.nodes, node.id] }));
-    setPositions((prev) => ({ ...prev, [node.id]: position }));
-    setSelectedId(node.id);
+    const position = nextAgentPosition();
+    updateDraft((prev) => ({ ...prev, agents: [...prev.agents, agent.id] }));
+    setPositions((prev) => ({ ...prev, [agent.id]: position }));
+    setSelectedId(agent.id);
     setFormError(null);
   };
 
-  const deleteSelectedNode = () => {
-    if (!draft || !selectedId || draft.nodes.length <= 1) return;
+  const deleteSelectedAgent = () => {
+    if (!draft || !selectedId || draft.agents.length <= 1) return;
     const id = selectedId;
     updateDraft((prev) => {
       return {
         ...prev,
-        nodes: prev.nodes.filter((nodeId) => nodeId !== id),
+        agents: prev.agents.filter((agentId) => agentId !== id),
         edges: prev.edges.filter((edge) => edge.from !== id && edge.to !== id),
       };
     });
@@ -314,7 +314,7 @@ export function WorkflowEditorPage() {
       delete next[id];
       return next;
     });
-    const remaining = draft.nodes.filter((nodeId) => nodeId !== id);
+    const remaining = draft.agents.filter((agentId) => agentId !== id);
     setSelectedId(remaining[0] ?? null);
     setSelectedEdgeId(null);
   };
@@ -360,7 +360,7 @@ export function WorkflowEditorPage() {
       setDraft((prev) => (prev ? { ...prev, revision: saved.revision } : prev));
       queryClient.setQueryData(
         ['workflow', workflowId],
-        (previous: { workflow: WorkflowLibraryEntry; nodes: NodeSummary[] } | undefined) =>
+        (previous: { workflow: WorkflowLibraryEntry; agents: AgentSummary[] } | undefined) =>
           previous ? { ...previous, workflow: saved } : previous,
       );
       await queryClient.invalidateQueries({ queryKey: ['workflows'] });
@@ -373,34 +373,34 @@ export function WorkflowEditorPage() {
     }
   };
 
-  const rfNodes: Node<WorkflowFlowData>[] = useMemo(() => {
+  const rfAgents: Node<WorkflowFlowData>[] = useMemo(() => {
     if (!draft) return [];
-    return draft.nodes.map((nodeId) => {
-      const node = nodeById.get(nodeId);
+    return draft.agents.map((agentId) => {
+      const agent = agentById.get(agentId);
       return {
-      id: nodeId,
+      id: agentId,
       type: 'workflow',
-      position: positions[nodeId] ?? { x: 0, y: 0 },
+      position: positions[agentId] ?? { x: 0, y: 0 },
       data: {
-        title: node?.name ?? nodeId,
-        passMethod: node ? passMethodLabel(node.pass_method) : 'Missing node',
-        automation: node?.ai
-          ? runtimeName(node.ai.agent)
-          : node?.script
+        title: agent?.name ?? agentId,
+        passMethod: agent ? passMethodLabel(agent.pass_method) : 'Missing agent',
+        automation: agent?.ai
+          ? runtimeName(agent.ai.agent)
+          : agent?.script
             ? 'Script'
-            : node?.push
+            : agent?.push
               ? 'Push'
-              : node?.pull
+              : agent?.pull
                 ? 'Pull'
                 : null,
-        selected: nodeId === selectedId,
+        selected: agentId === selectedId,
       },
-      selected: nodeId === selectedId,
+      selected: agentId === selectedId,
       draggable: true,
       connectable: true,
       };
     });
-  }, [draft, positions, selectedId, nodeById, runtimes.data]);
+  }, [draft, positions, selectedId, agentById, runtimes.data]);
 
   const rfEdges: Edge[] = useMemo(() => {
     if (!draft) return [];
@@ -438,7 +438,7 @@ export function WorkflowEditorPage() {
   const onConnect = (connection: Connection) => {
     if (!draft || !connection.source || !connection.target) return;
     if (connection.source === connection.target) {
-      setFormError('An edge must connect two different nodes.');
+      setFormError('An edge must connect two different agents.');
       return;
     }
     if (draft.edges.some((e) => e.from === connection.source && e.to === connection.target)) {
@@ -462,18 +462,18 @@ export function WorkflowEditorPage() {
       <button
         type="button"
         className="button small"
-        title="Add a node from the Node Library"
+        title="Add an agent from the Agent Library"
         onClick={() => {
-          setNodeFilter('');
-          setNodePickerOpen(true);
+          setAgentFilter('');
+          setAgentPickerOpen(true);
         }}
       >
-        Add node
+        Add agent
       </button>
       <button
         type="button"
         className="button small"
-        title="Recompute node positions from the workflow edges"
+        title="Recompute agent positions from the workflow edges"
         onClick={() => {
           setPositions(autoLayout(draft, narrowLayout));
           setFlowKey((key) => key + 1);
@@ -511,7 +511,7 @@ export function WorkflowEditorPage() {
         <div className={`banner ${feedback.startsWith('Validation failed') ? 'error' : 'success'}`}>{feedback}</div>
       )}
       <InfoBanner>
-        Workflows reference shared nodes from the Node Library. Editing a node changes every
+        Workflows reference shared agents from the Agent Library. Editing an agent changes every
         workflow that uses it; existing projects keep their own workflow snapshot.
       </InfoBanner>
 
@@ -554,7 +554,7 @@ export function WorkflowEditorPage() {
                 </Field>
                 <Field
                   label="Execution worker"
-                  hint="Automated nodes run on this execution worker unless they override it. Add worker presets on the Workers page to extend these options."
+                  hint="Automated agents run on this execution worker unless they override it. Add worker presets on the Workers page to extend these options."
                 >
                   <select
                     value={draft.worker ?? 'local'}
@@ -579,8 +579,8 @@ export function WorkflowEditorPage() {
               <section className="workflow-config-group">
                 <h3 className="workflow-config-group-title">Loop</h3>
                 <p className="muted small">
-                  Run every node in this workflow this many times. Each iteration reruns all
-                  nodes, including owner gates. Handoffs to other workflows release only after the
+                  Run every agent in this workflow this many times. Each iteration reruns all
+                  agents, including owner gates. Handoffs to other workflows release only after the
                   final iteration passes. 1 means no loop.
                 </p>
                 <Field
@@ -642,8 +642,8 @@ export function WorkflowEditorPage() {
               <section className="workflow-config-group">
                 <h3 className="workflow-config-group-title">Coordinator</h3>
                 <p className="muted small">
-                  The coordinator runs automatically when any node in this workflow fails. It can
-                  retry one eligible node (and its downstream nodes) or take no action. It never
+                  The coordinator runs automatically when any agent in this workflow fails. It can
+                  retry one eligible agent (and its downstream agents) or take no action. It never
                   edits the workflow.
                 </p>
                 <Field label="Agent runtime">
@@ -682,8 +682,8 @@ export function WorkflowEditorPage() {
                   />
                 </Field>
                 <Field
-                  label="Calls per failed node"
-                  hint="Coordinator calls allowed for one node failure episode."
+                  label="Calls per failed agent"
+                  hint="Coordinator calls allowed for one agent failure episode."
                 >
                   <input
                     type="number"
@@ -698,7 +698,7 @@ export function WorkflowEditorPage() {
                 </Field>
                 <Field
                   label="Token budget (optional)"
-                  hint="Cumulative coordinator tokens allowed for one node failure episode. Leave blank for no token cap."
+                  hint="Cumulative coordinator tokens allowed for one agent failure episode. Leave blank for no token cap."
                 >
                   <input
                     type="number"
@@ -756,7 +756,7 @@ export function WorkflowEditorPage() {
           <div className="flow-canvas workflow-flow-canvas">
             <ReactFlow
               key={`${flowKey}-${narrowLayout ? 'vertical' : 'horizontal'}`}
-              nodes={rfNodes}
+              nodes={rfAgents}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               fitView
@@ -764,8 +764,8 @@ export function WorkflowEditorPage() {
               minZoom={0.15}
               onNodesChange={onNodesChange}
               onConnect={onConnect}
-              onNodeClick={(_event, node) => {
-                setSelectedId(node.id);
+              onNodeClick={(_event, agent) => {
+                setSelectedId(agent.id);
                 setSelectedEdgeId(null);
               }}
               onEdgeClick={(_event, edge) => {
@@ -789,29 +789,29 @@ export function WorkflowEditorPage() {
         </div>
 
         <div className="workflow-sidebar">
-          <div className="card quick-node-card">
+          <div className="card quick-agent-card">
             <div className="card-head">
-              <h2>Nodes</h2>
+              <h2>Agents</h2>
               <span className="muted small">
-                {draft.nodes.length} node{draft.nodes.length === 1 ? '' : 's'}
+                {draft.agents.length} agent{draft.agents.length === 1 ? '' : 's'}
               </span>
             </div>
-            <div className="node-chip-row">
-              {draft.nodes.map((nodeId) => {
-                const node = nodeById.get(nodeId);
+            <div className="agent-chip-row">
+              {draft.agents.map((agentId) => {
+                const agent = agentById.get(agentId);
                 return (
                 <button
-                  key={nodeId}
+                  key={agentId}
                   type="button"
-                  className={`node-chip ${nodeId === selectedId ? 'selected' : ''}`}
+                  className={`agent-chip ${agentId === selectedId ? 'selected' : ''}`}
                   onClick={() => {
-                    setSelectedId(nodeId);
+                    setSelectedId(agentId);
                     setSelectedEdgeId(null);
                   }}
                 >
-                  <span className="node-chip-title">{node?.name ?? nodeId}</span>
+                  <span className="agent-chip-title">{agent?.name ?? agentId}</span>
                   <span className="muted small">
-                    {node ? passMethodLabel(node.pass_method) : 'Missing node'}
+                    {agent ? passMethodLabel(agent.pass_method) : 'Missing agent'}
                   </span>
                 </button>
                 );
@@ -840,86 +840,86 @@ export function WorkflowEditorPage() {
                 <strong>{selectedEdgeTarget?.name ?? selectedEdge.to}</strong>
               </p>
             </div>
-          ) : selectedNode ? (
+          ) : selectedAgent ? (
             <div className="card">
               <div className="card-head">
-                <h2>Node: {selectedNode.name}</h2>
+                <h2>Agent: {selectedAgent.name}</h2>
                 <button
                   type="button"
                   className="button small danger"
-                  disabled={draft.nodes.length <= 1}
-                  title={draft.nodes.length <= 1 ? 'A workflow needs at least one node' : undefined}
-                  onClick={deleteSelectedNode}
+                  disabled={draft.agents.length <= 1}
+                  title={draft.agents.length <= 1 ? 'A workflow needs at least one agent' : undefined}
+                  onClick={deleteSelectedAgent}
                 >
-                  Delete node
+                  Delete agent
                 </button>
               </div>
               <p className="muted small">
-                This workflow references the shared node “{selectedNode.name}”. Node
-                configuration is owned by the Node Library.
+                This workflow references the shared agent “{selectedAgent.name}”. Agent
+                configuration is owned by the Agent Library.
               </p>
               <Link
-                to={`/nodes/${encodeURIComponent(selectedNode.id)}`}
+                to={`/agents/${encodeURIComponent(selectedAgent.id)}`}
                 className="button small"
               >
-                Edit node
+                Edit agent
               </Link>
               <dl className="definition-list">
                 <dt>Pass method</dt>
-                <dd>{passMethodLabel(selectedNode.pass_method)}</dd>
+                <dd>{passMethodLabel(selectedAgent.pass_method)}</dd>
                 <dt>Inputs</dt>
-                <dd>{selectedNode.inputs.map((input) => input.path).join(', ') || 'None'}</dd>
+                <dd>{selectedAgent.inputs.map((input) => input.path).join(', ') || 'None'}</dd>
                 <dt>String params</dt>
                 <dd>
-                  {selectedNode.string_params
-                    ? `${selectedNode.string_params.path} (${selectedNode.string_params.entries
+                  {selectedAgent.string_params
+                    ? `${selectedAgent.string_params.path} (${selectedAgent.string_params.entries
                         .map((entry) => entry.name)
                         .join(', ')})`
                     : 'None'}
                 </dd>
                 <dt>Automation</dt>
                 <dd>
-                  {selectedNode.ai
-                    ? `AI (${selectedNode.ai.agent})`
-                    : selectedNode.script
+                  {selectedAgent.ai
+                    ? `AI (${selectedAgent.ai.agent})`
+                    : selectedAgent.script
                       ? 'TypeScript script'
-                      : selectedNode.push
-                        ? `Push (${selectedNode.push.source} → ${selectedNode.push.target})`
-                        : selectedNode.pull
-                          ? `Pull (${selectedNode.pull.source} → ${selectedNode.pull.target})`
+                      : selectedAgent.push
+                        ? `Push (${selectedAgent.push.source} → ${selectedAgent.push.target})`
+                        : selectedAgent.pull
+                          ? `Pull (${selectedAgent.pull.source} → ${selectedAgent.pull.target})`
                           : 'None (manual)'}
                 </dd>
                 <dt>Skills</dt>
-                <dd>{selectedNode.ai?.skills?.join(', ') || 'None'}</dd>
+                <dd>{selectedAgent.ai?.skills?.join(', ') || 'None'}</dd>
               </dl>
             </div>
           ) : (
             <div className="card">
-              <p className="muted">Select a node or transition on the canvas or in the node list.</p>
+              <p className="muted">Select an agent or transition on the canvas or in the agent list.</p>
             </div>
           )}
 
         </div>
       </div>
 
-      {nodePickerOpen && (
+      {agentPickerOpen && (
         <Modal
           wide
-          title="Add node"
-          onClose={() => setNodePickerOpen(false)}
+          title="Add agent"
+          onClose={() => setAgentPickerOpen(false)}
           footer={
             <>
               <Link
-                to="/nodes"
+                to="/agents"
                 className="button"
-                onClick={() => setNodePickerOpen(false)}
+                onClick={() => setAgentPickerOpen(false)}
               >
-                Manage nodes
+                Manage agents
               </Link>
               <button
                 type="button"
                 className="button"
-                onClick={() => setNodePickerOpen(false)}
+                onClick={() => setAgentPickerOpen(false)}
               >
                 Done
               </button>
@@ -927,50 +927,50 @@ export function WorkflowEditorPage() {
           }
         >
           <p className="muted small">
-            Choose a node from the Node Library to add to this workflow.
+            Choose an agent from the Agent Library to add to this workflow.
           </p>
-          <Field label="Search nodes">
+          <Field label="Search agents">
             <input
-              value={nodeFilter}
-              onChange={(event) => setNodeFilter(event.target.value)}
+              value={agentFilter}
+              onChange={(event) => setAgentFilter(event.target.value)}
               placeholder="Search by name or description"
               autoFocus
             />
           </Field>
-          {nodeList.length === 0 ? (
-            <p className="muted small">No nodes yet. Create one in the Node Library.</p>
-          ) : pickerNodes.length === 0 ? (
-            <p className="muted small">No nodes match this search.</p>
+          {agentList.length === 0 ? (
+            <p className="muted small">No agents yet. Create one in the Agent Library.</p>
+          ) : pickerAgents.length === 0 ? (
+            <p className="muted small">No agents match this search.</p>
           ) : (
-            <div className="node-picker-list">
-              {pickerNodes.map((node) => {
-                const added = draft.nodes.includes(node.id);
+            <div className="agent-picker-list">
+              {pickerAgents.map((agent) => {
+                const added = draft.agents.includes(agent.id);
                 return (
                   <button
-                    key={node.id}
+                    key={agent.id}
                     type="button"
-                    className="node-picker-item"
+                    className="agent-picker-item"
                     disabled={added}
-                    title={node.description || `Add node from ${node.name}`}
+                    title={agent.description || `Add agent from ${agent.name}`}
                     onClick={() => {
-                      addNode(node);
-                      setNodeFilter('');
-                      setNodePickerOpen(false);
+                      addAgent(agent);
+                      setAgentFilter('');
+                      setAgentPickerOpen(false);
                     }}
                   >
-                    <span className="node-picker-item-main">
-                      <span className="node-picker-item-title">{node.name}</span>
+                    <span className="agent-picker-item-main">
+                      <span className="agent-picker-item-title">{agent.name}</span>
                       <span className="muted small">
-                        {passMethodLabel(node.pass_method)}
-                        {node.hasAi
-                          ? ` · ${runtimeName(node.ai?.agent ?? node.defaultAgent)}${
-                              node.ai?.model ? ` / ${node.ai.model}` : ''
+                        {passMethodLabel(agent.pass_method)}
+                        {agent.hasAi
+                          ? ` · ${runtimeName(agent.ai?.agent ?? agent.defaultAgent)}${
+                              agent.ai?.model ? ` / ${agent.ai.model}` : ''
                             }`
-                          : node.script
+                          : agent.script
                             ? ' · TypeScript script'
-                            : node.push
+                            : agent.push
                               ? ' · Push to coordinator'
-                              : node.pull
+                              : agent.pull
                                 ? ' · Pull from coordinator'
                                 : ''}
                       </span>
