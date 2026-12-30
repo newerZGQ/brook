@@ -54,6 +54,115 @@ Rules:
 `,
   },
   {
+    id: 'brook-asset-examples',
+    name: 'Asset JSON examples',
+    description:
+      'Minimal valid JSON shapes for Agents, Skills, Workflows, Blueprints, and MCP servers.',
+    content: `# Asset JSON examples
+
+These are minimal valid drafts. Replace ids and names with real library objects; every
+referenced Agent, Skill, MCP server, or Workflow must already exist. Keep the revision
+returned by brook_get when updating and send the whole object. Validate before writing.
+Omit optional fields unless they are needed.
+
+Optional fields worth knowing:
+
+- \`worker\` on an Agent or Workflow must be \`local\` or a worker/preset name shown in
+  brook_overview. A Workflow \`worker\` is the default; an Agent \`worker\` overrides it.
+- \`ai.model\`, \`ai.provider\`, \`ai.reasoningEffort\`, and \`ai.maxTokens\` are optional.
+  Use values from brook_overview runtime details or agentProfiles when the owner has a
+  specific route in mind; otherwise omit them.
+- A Workflow \`loop\` is \`{ "count": 3, "budget": { "max_calls": 4 } }\`; omit it for one
+  execution.
+
+## Agent
+
+\`\`\`json
+{
+  "schema": "agent/v1",
+  "id": "draft-requirements",
+  "name": "Draft requirements",
+  "revision": 1,
+  "pass_method": "ai_ready",
+  "inputs": [],
+  "outputs": [
+    { "path": "artifacts/requirements.md", "description": "Requirements draft" }
+  ],
+  "ai": {
+    "agent": "dsh",
+    "prompt": "Draft the requirements into artifacts/requirements.md."
+  }
+}
+\`\`\`
+
+## Skill
+
+\`\`\`json
+{
+  "schema": "skill/v1",
+  "id": "write-clear-specs",
+  "name": "Write clear specs",
+  "revision": 1,
+  "instructions": "Use concrete, testable acceptance criteria and mark open questions."
+}
+\`\`\`
+
+## MCP server
+
+\`\`\`json
+{
+  "schema": "mcp-server/v1",
+  "id": "github",
+  "name": "GitHub",
+  "revision": 1,
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-github"],
+  "env": { "GITHUB_TOKEN": "GITHUB_TOKEN" }
+}
+\`\`\`
+
+## Workflow
+
+\`\`\`json
+{
+  "schema": "workflow-definition/v2",
+  "id": "draft-review",
+  "name": "Draft and review",
+  "revision": 1,
+  "agents": ["draft-requirements", "review-requirements"],
+  "edges": [{ "from": "draft-requirements", "to": "review-requirements" }],
+  "coordinator": {
+    "agent": "dsh",
+    "prompt": "Diagnose failures and retry only fixable agents.",
+    "budget": { "max_calls": 2 }
+  }
+}
+\`\`\`
+
+## Blueprint
+
+\`\`\`json
+{
+  "schema": "blueprint/v2",
+  "id": "delivery",
+  "name": "Delivery",
+  "revision": 1,
+  "segments": [
+    { "key": "draft", "workflow_id": "draft-review" },
+    { "key": "delivery", "workflow_id": "publish-review" }
+  ],
+  "handoffs": [
+    {
+      "from": { "segment": "draft", "agent": "review-requirements" },
+      "to": { "segment": "delivery", "agent": "publish-notes" }
+    }
+  ]
+}
+\`\`\`
+`,
+  },
+  {
     id: 'brook-author-skill',
     name: 'Author a Skill',
     description: 'When creating, editing, duplicating or deleting a reusable Skill.',

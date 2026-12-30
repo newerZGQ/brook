@@ -178,10 +178,32 @@ export function chatProfilePatch(
   credentialsPath?: string,
   contextPaths: string[] = [],
   providerRoutes?: Record<string, Record<string, unknown>>,
+  hasReadableContextPaths = false,
 ): string {
+  const toolsEnabled = contextPaths.length > 0 || hasReadableContextPaths;
   const fileAndShellTools =
     contextPaths.length === 0
-      ? `# Conversation-only sdk-minimal profile. Native shell and filesystem tools are
+      ? hasReadableContextPaths
+        ? `# Shared Context read-only paths are configured. Native file reads are enabled;
+# writes and shell remain disabled.
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: filesystem
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+`
+        : `# Conversation-only sdk-minimal profile. Native shell and filesystem tools are
 # disabled; model writes go through the per-turn Brook MCP tool bridge.
 - id: persistent-bash
   disabled: true
@@ -222,7 +244,7 @@ ${contextPaths.map((root) => `      - ${JSON.stringify(root)}`).join('\n')}
 `;
   return `# ${CHAT_PROFILE_MARKER}
 ${fileAndShellTools}- insert:
-${contextPaths.length > 0 ? `    # Replace fs-local with the sandbox-enforcing backend. A loader patch\n    # cannot rename an existing row, so disable it and insert the provider.\n    - id: brook-conversation-filesystem\n      name: "@deepseek-ai/dsh-fs-sandbox"\n      config:\n        cwd: !!js process.cwd()\n` : ''}    # Resolve deployment-layer credentials when the profile home is separate.
+${toolsEnabled ? `    # Replace fs-local with the sandbox-enforcing backend. A loader patch\n    # cannot rename an existing row, so disable it and insert the provider.\n    - id: brook-conversation-filesystem\n      name: "@deepseek-ai/dsh-fs-sandbox"\n      config:\n        cwd: !!js process.cwd()\n` : ''}    # Resolve deployment-layer credentials when the profile home is separate.
     # This uses the same DSH credentials store as the workflow worker profile.
     - id: credentials
       name: "@deepseek-ai/dsh-credentials-local"
@@ -248,6 +270,7 @@ export interface ChatProfileInstall {
 export function ensureChatProfile(
   options: DshAgentRuntimeOptions,
   writableRoots: string[] = [],
+  hasReadableContextPaths = false,
 ): ChatProfileInstall {
   const profileHome = resolveDshProfileHome(options);
   const profileName = resolveChatProfileName(options);
@@ -282,6 +305,7 @@ export function ensureChatProfile(
     resolveCredentialsPath(options),
     resolveConversationWritableRoots(writableRoots),
     options.providerRoutes,
+    hasReadableContextPaths,
   );
   if (!existsSync(patchPath)) {
     writeFileSync(patchPath, desiredPatch);

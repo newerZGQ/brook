@@ -402,6 +402,7 @@ export class ConversationManager {
       '- For each candidate Agent, inspect its title, prompt, inputs and outputs, automation (ai, script, or transfer), runtime/model, Skills, MCP grants, pass method, question policy, worker, and limits. Decide whether it covers the needed step.',
       '- For each candidate Skill, read its instructions and decide whether its rules apply. For MCP servers, inspect the available tools and required environment variables.',
       '- Identify coverage and gaps. Prefer reusing existing assets over duplicating them; create or update only what is missing.',
+      '- Use brook_overview to inspect runtime details and profiles, shared environment variable names, workers, and worker presets before choosing a runtime, model, worker, or environment variable.',
       '- Assemble dependencies in order: MCP servers and Skills, then Agents, then Workflows and Blueprints. Validate each complete object and respect revisions.',
       '- Explain which assets you reused, changed, or created and why, then report the resulting workflow or blueprint.',
       '',
@@ -411,6 +412,7 @@ export class ConversationManager {
       '',
       '## Operator skills',
       'Use brook_load_skill({id}) to load a guide before editing that resource type or operating a project.',
+      'For minimal valid JSON shapes of Agents, Skills, Workflows, Blueprints, and MCP servers, load `brook-asset-examples` before drafting.',
       index,
       ...(meta.project_id
         ? [

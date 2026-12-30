@@ -67,7 +67,10 @@ afterEach(async () => {
   }
 });
 
-async function setup(extraEnv: Record<string, string> = {}) {
+async function setup(
+  extraEnv: Record<string, string> = {},
+  extraOptions: Partial<CodexAgentRuntimeOptions> = {},
+) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-codex-test-'));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const codexPath = path.join(dir, 'fake-codex.mjs');
@@ -86,6 +89,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
   const captureFile = path.join(dir, 'capture.json');
   const runtime = new CodexAgentRuntime(
     {
+      ...extraOptions,
       env: {
         TEST_OUTPUT_PATH: 'artifacts/draft.md',
         TEST_OUTPUT_CONTENT: '# Draft\nCodex SDK output.\n',
@@ -141,6 +145,36 @@ describe('CodexAgentRuntime', () => {
     const health = await runtime.health(request.profile);
     expect(health.ok).toBe(true);
     expect(health.version).toContain('0.179.0-fake');
+  });
+
+  it('uses defaultModel when the profile leaves model blank', async () => {
+    const { runtime, request, captureFile } = await setup({}, { defaultModel: 'gpt-6.2-sol' });
+    const result = await runtime.start(
+      { ...request, profile: { ...request.profile, options: {} } },
+      {
+        signal: new AbortController().signal,
+        runtimeDir: path.join(request.materials.attemptDir, 'runtime-default-model'),
+        tools: {
+          async listInputs() {
+            return [];
+          },
+          async readInput() {
+            throw new Error('not used');
+          },
+          async readArtifact() {
+            throw new Error('not used');
+          },
+          async writeArtifact() {
+            // The fake CLI writes the output directly into the sandbox.
+          },
+        },
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as { args: string[] };
+    const modelIndex = capture.args.indexOf('--model');
+    expect(modelIndex).toBeGreaterThanOrEqual(0);
+    expect(capture.args[modelIndex + 1]).toBe('gpt-6.2-sol');
   });
 
   it('runs a Codex SDK thread in the project workspace and writes workspace files directly', async () => {
@@ -524,6 +558,8 @@ describe('CodexAgentRuntime', () => {
 
   it('runs and resumes a conversation with the Brook MCP tool server and operator guide', async () => {
     const { runtime, dir, captureFile } = await setup();
+    const sharedPath = path.join(dir, 'shared-context');
+    await mkdir(sharedPath, { recursive: true });
     const conversationId = 'conv-codex-test';
     const workspaceDir = path.join(dir, 'conversations', conversationId, 'workspace');
     const runtimeDir = path.join(dir, 'conversations', conversationId, 'runtime');
@@ -552,6 +588,7 @@ describe('CodexAgentRuntime', () => {
       prompt,
       systemPrompt: '# Brook core\nUse only Brook tools.',
       ...(sessionRef ? { sessionRef } : {}),
+      contextPaths: [{ path: sharedPath, desc: 'Shared docs', access: 'read' }],
       workspaceDir,
       runtimeDir,
       tools,
@@ -574,6 +611,9 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args).toContain('read-only');
     expect(capture.args).toContain('--skip-git-repo-check');
     expect(capture.cwd).toBe(workspaceDir);
+    const addDirIndex = capture.args.indexOf('--add-dir');
+    expect(addDirIndex).toBeGreaterThanOrEqual(0);
+    expect(capture.args[addDirIndex + 1]).toBe(sharedPath);
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook.command'))).toBe(true);
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook.env_vars'))).toBe(true);
     expect(capture.args.some((arg) => arg.includes('features.shell_tool=false'))).toBe(true);

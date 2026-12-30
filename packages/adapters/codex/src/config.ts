@@ -1,4 +1,6 @@
 export interface CodexAgentRuntimeOptions {
+  /** Model used when an agent or conversation leaves its model blank. */
+  defaultModel?: string;
   /** Extra deployment-layer environment variables. */
   env?: Record<string, string>;
   /** Codex CLI config overrides (structured). */

@@ -489,9 +489,10 @@ The **Context** tab manages the three shared context items for this Brook instan
   DSH Assistant conversation turns: DSH workers and the Assistant receive them as
   `additionalWritableRoots` in the sandbox patch, and Codex threads receive them as
   `additionalDirectories`. Reads outside the workspace were already unrestricted; this
-  list grants writes. Read-only paths are listed in prompts as context references. Remote
-  workers read their own `context.paths` and prompt from their `config.yaml`; script agents
-  are unsandboxed and ignore the path list.
+  list grants writes. Read-only paths are listed in prompts as context references and
+  enable read-only native file tools for DSH Assistant conversations. Remote workers read
+  their own `context.paths` and prompt from their `config.yaml`; script agents are
+  unsandboxed and ignore the path list.
 - **Application data directory** — the storage directory for config, libraries, project
   registry, and projects. The active directory is shown in Context; changing it uses the
   restart behavior described under Application data location below.
@@ -658,21 +659,23 @@ Conversation storage is deliberately small:
   tools and runs read-only, so the conversation writes only through Brook tools. Add
   existing absolute directories (no symlinks) as **Read / write** entries under **Context
   → Accessible paths**; the same list feeds DSH workflow attempts and the Assistant. When
-  at least one read/write path exists, the next conversation turn rewrites the
-  `brook-agent` profile to `workspace-write` with `additionalWritableRoots`, replaces the
-  fs backend with `@deepseek-ai/dsh-fs-sandbox`, and enables `tool-fs` plus the native
-  bash/PowerShell tool. Writes are then allowed only in those roots, the conversation
-  workspace, and OS temp directories; other paths stay read-only. DSH does not confine
-  reads once file tools are enabled: any file readable by the OS user can be read. Remove
-  all read/write paths to return to the tool-less read-only profile. Read-only Context paths
-  are listed in the Assistant's system prompt as references. Project state still belongs to
-  `ProductService`; the agent never directly edits `progress/`, frozen project snapshots,
-  `config.yaml`, or credentials.
+  at least one accessible path exists, the next conversation turn enables native file
+  tools in the `brook-agent` profile: read-only paths turn on read/readImage only, while
+  any read/write path switches the profile to `workspace-write` with
+  `additionalWritableRoots` and enables the native bash/PowerShell tool. Both modes replace
+  the fs backend with `@deepseek-ai/dsh-fs-sandbox`. Writes are then allowed only in the
+  read/write roots, the conversation workspace, and OS temp directories; other paths stay
+  read-only. DSH does not confine reads once file tools are enabled: any file readable by
+  the OS user can be read. Remove all accessible paths to return to the tool-less
+  read-only profile. Read-only Context paths are also listed in the Assistant's system
+  prompt as references. Project state still belongs to `ProductService`; the agent never
+  directly edits `progress/`, frozen project snapshots, `config.yaml`, or credentials.
 - **Codex is currently less isolated than DSH.** Codex conversations run in the empty
   conversation workspace with the read-only sandbox, no network, and shell feature flags
-  disabled, but the CLI still loads the user's `CODEX_HOME` (`~/.codex`) config, hooks,
-  plugins, skills, and MCP servers. Treat it as the local Codex environment rather than a
-  DSH-equivalent restricted profile until `CODEX_HOME` isolation is added.
+  disabled; shared Context paths are passed as additional read-only directories. The CLI
+  still loads the user's `CODEX_HOME` (`~/.codex`) config, hooks, plugins, skills, and MCP
+  servers. Treat it as the local Codex environment rather than a DSH-equivalent restricted
+  profile until `CODEX_HOME` isolation is added.
 - **Operator skills** live separately from the Agent Skill library: `<app-data>/agent-skills/`
   contains `brook-core`, `brook-author-skill`, `brook-author-agent`, `brook-author-workflow`,
   `brook-author-blueprint`, `brook-author-mcp`, and `brook-operate-project`. The system
@@ -842,6 +845,8 @@ agentRuntimes:
     adapter: "builtin:codex"
     options:
       sandboxMode: "workspace-write"
+      # Optional model used when an agent or conversation leaves model blank.
+      defaultModel: "gpt-6.2-sol"
 ```
 
 An agent configures Codex directly:

@@ -194,7 +194,7 @@ export class CodexAgentRuntime implements AgentRuntime {
     const model =
       typeof request.profile.options.model === 'string' && request.profile.options.model
         ? request.profile.options.model
-        : undefined;
+        : this.options.defaultModel;
     const reasoningEffort =
       typeof request.profile.options.reasoningEffort === 'string' &&
       request.profile.options.reasoningEffort
@@ -322,7 +322,7 @@ export class CodexAgentRuntime implements AgentRuntime {
     const model =
       typeof request.profile.options.model === 'string' && request.profile.options.model
         ? request.profile.options.model
-        : undefined;
+        : this.options.defaultModel;
     const reasoningEffort =
       typeof request.profile.options.reasoningEffort === 'string' &&
       request.profile.options.reasoningEffort
@@ -343,6 +343,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       return { status: 'failed', code: 'agent_unavailable', message: (error as Error).message };
     }
 
+    const additionalDirectories = (request.contextPaths ?? []).map((root) => root.path);
     const threadOptions = {
       workingDirectory: request.workspaceDir,
       skipGitRepoCheck: true,
@@ -350,6 +351,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       approvalPolicy: 'never' as const,
       networkAccessEnabled: false,
       webSearchMode: 'disabled' as const,
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort as never } : {}),
     };

@@ -186,9 +186,12 @@ runtime 出现在新会话选择器。Fake、DSH、Codex 都实现了它。`star
 ### 4.3 DSH
 
 - 新增 `chatProfile` 配置（默认 `brook-agent`）；自动创建基于 `dsh-sdk-minimal` 的 profile。
-- **未配置可写路径（默认）**：禁用 persistent bash / pwsh；关闭 `tool-fs` 的
+- **未配置任何 accessible path（默认）**：禁用 persistent bash / pwsh；关闭 `tool-fs` 的
   read/readImage/write/edit；sandbox 设成 read-only；credentials-local 从部署 DSH home
   读取凭据（与 worker profile 同样方式）。
+- **只配置了只读 accessible paths**：禁用 persistent bash / pwsh；`tool-fs` 仅开启
+  read/readImage，关闭 write/edit；sandbox 设成 read-only；禁用 `dsh-fs-local` 并插入
+  `@deepseek-ai/dsh-fs-sandbox`。此时 Assistant 可以读取文件，但不能写入或执行 shell。
 - **配置了可写的 Context accessible paths**：owner 在 Context 中提供一组已存在的绝对目录
   （不允许 symlink，read/write 标记）。每个 turn 会按当前 `context.paths` 重写 managed
   profile，并：
@@ -198,7 +201,8 @@ runtime 出现在新会话选择器。Fake、DSH、Codex 都实现了它。`star
   - 写入只允许会话 workspace、这些目录和 OS temp；其它路径保持只读；**DSH 的
     sandbox 不限制读取**，所以启用文件工具后模型能读取 OS 用户可读的任意文件。这个限制
     必须在 UI/文档里明确，不能声称它是“仅这些目录可读”。
-  - 没有 read/write 路径后，下一 turn 回到无文件/shell 工具的 read-only profile。
+  - 没有 read/write 路径但仍有只读路径时，下一 turn 回到只读文件工具；没有任何
+    accessible path 后回到无文件/shell 工具的 read-only profile。
 - 每个 turn 写一个 `runtime/patches/<turnId>.patch.yml`：sessions 根放到该会话 runtime 下；
   `@deepseek-ai/dsh-mcp-client` 用 stdio 连接共享工具进程，`serverName: brook`，env 用
   `!!js process.env.BROOK_*` 引用；token 不写进 patch。
@@ -299,10 +303,11 @@ runtime/model 等输入用 zod 校验；409 表示同一会话已有 active turn
 
 ## 8. 安全、恢复和已知边界
 
-- **DSH 默认无文件/shell 工具**；只有 owner 在 Context 中配置了可写的 accessible paths 才
-  启用 `tool-fs` + persistent shell。此时文件写入由 `dsh-fs-sandbox` + workspace-write +
-  additionalWritableRoots 限定在允许目录、会话 workspace 和 OS temp；读取不受 DSH sandbox
-  限制。Codex 使用空 cwd + read-only sandbox + shell feature disabled，但仍加载用户的
+- **DSH 默认无文件/shell 工具**；配置只读 accessible paths 时仅启用只读 `tool-fs`，配置
+  可写 accessible paths 时才启用 `tool-fs` + persistent shell。写入由 `dsh-fs-sandbox` +
+  workspace-write + additionalWritableRoots 限定在允许目录、会话 workspace 和 OS temp；
+  读取不受 DSH sandbox 限制。Codex 使用空 cwd + read-only sandbox + shell feature
+  disabled，并把共享 Context paths 作为只读 additional directories；但仍加载用户的
   `CODEX_HOME` 配置/plugins/MCP，不能当作同等隔离环境。
 - **不破坏项目边界**：`progress/`、冻结的 workflow/skill 快照不可由 Agent 写；项目动作必须
   符合状态机前置条件，仍由 ProjectActor 串行写并留 journal/events。

@@ -376,6 +376,44 @@ describe('Agent conversations', () => {
     );
   });
 
+  it('exposes runtimes, profiles, workers, and Context env names in brook_overview', async () => {
+    const { conversations } = await setup(undefined, (config) => {
+      config.environment = { ...config.environment, OVERVIEW_TOKEN: 'do-not-leak-this-value' };
+      config.agentProfiles = {
+        ...config.agentProfiles,
+        overviewProfile: {
+          runtime: 'fake',
+          options: { model: 'fake-model', provider: 'fake-provider' },
+        },
+      };
+    });
+    const overview = (await conversations.executeTool('brook_overview', {})) as {
+      contextEnv: string[];
+      runtimeDetails: Array<{ id: string; adapter: string; registered: boolean }>;
+      agentProfiles: Array<{
+        id: string;
+        runtime: string;
+        modelRoute: Record<string, unknown>;
+      }>;
+      workers: Array<{ name: string }>;
+      workerPresets: string[];
+    };
+    expect(overview.contextEnv).toContain('OVERVIEW_TOKEN');
+    expect(JSON.stringify(overview)).not.toContain('do-not-leak-this-value');
+    expect(overview.runtimeDetails).toContainEqual(
+      expect.objectContaining({ id: 'fake', adapter: 'builtin:fake', registered: true }),
+    );
+    expect(overview.agentProfiles).toContainEqual(
+      expect.objectContaining({
+        id: 'overviewProfile',
+        runtime: 'fake',
+        modelRoute: { model: 'fake-model', provider: 'fake-provider' },
+      }),
+    );
+    expect(overview.workers).toContainEqual(expect.objectContaining({ name: 'local' }));
+    expect(Array.isArray(overview.workerPresets)).toBe(true);
+  });
+
   it('covers Agent, Workflow and Blueprint CRUD through the generic library tools', async () => {
     const { conversations } = await setup();
     const createdAgent = (await conversations.executeTool('brook_create', {

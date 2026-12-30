@@ -508,10 +508,11 @@ export class DshAgentRuntime implements AgentRuntime {
     }
     if (this.options.autoProvisionProfile !== false) {
       try {
-        const writableRoots = (request.contextPaths ?? [])
+        const contextPaths = request.contextPaths ?? [];
+        const writableRoots = contextPaths
           .filter((entry) => entry.access === 'write')
           .map((entry) => entry.path);
-        ensureChatProfile(this.options, writableRoots);
+        ensureChatProfile(this.options, writableRoots, contextPaths.length > 0);
       } catch (error) {
         return {
           status: 'failed',

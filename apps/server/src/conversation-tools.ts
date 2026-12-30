@@ -367,13 +367,46 @@ export class ConversationToolbox {
       this.service.listProjects(),
       this.service.listMcpServers(),
     ]);
+    const config = this.service.getConfig();
+    const runtimeInfos = await this.service.runtimeInfos();
+    const runtimeDetails = runtimeInfos.map((info) => {
+      const runtimeConfig = config.agentRuntimes[info.id];
+      const options = isRecord(runtimeConfig?.options) ? runtimeConfig.options : {};
+      return {
+        id: info.id,
+        adapter: info.adapter,
+        registered: info.registered,
+        ...(info.displayName ? { displayName: info.displayName } : {}),
+        ...(info.capabilities ? { capabilities: info.capabilities } : {}),
+        ...(info.health ? { health: info.health } : {}),
+        ...(typeof options.defaultProvider === 'string'
+          ? { defaultProvider: options.defaultProvider }
+          : {}),
+        ...(typeof options.defaultModel === 'string'
+          ? { defaultModel: options.defaultModel }
+          : {}),
+      };
+    });
+    const workerPresets = await this.service.listWorkerPresets();
     const compact = <T extends { id: string; name: string; revision: number }>(item: T) => ({
       id: item.id,
       name: item.name,
       revision: item.revision,
     });
     return {
-      runtimes: Object.keys(this.service.getConfig().agentRuntimes),
+      runtimes: Object.keys(config.agentRuntimes),
+      runtimeDetails,
+      agentProfiles: this.service.profileInfos(),
+      contextEnv: Object.keys(config.environment),
+      workers: this.service.workers.list().map((worker) => ({
+        name: worker.name,
+        local: worker.local,
+        online: worker.online,
+        runtimes: worker.runtimes,
+        concurrency: worker.concurrency,
+        activeAttempts: worker.activeAttempts,
+      })),
+      workerPresets: workerPresets.map((preset) => preset.name),
       counts: {
         skills: skills.length,
         agents: agents.length,

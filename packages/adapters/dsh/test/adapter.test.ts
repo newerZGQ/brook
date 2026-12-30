@@ -916,6 +916,22 @@ describe('DshAgentRuntime', () => {
     expect(profilePatch).not.toContain(JSON.stringify(realpathSync(readOnly)));
   });
 
+  it('enables read-only file tools when only Context read-only paths are configured', async () => {
+    const { home } = await setup();
+    ensureChatProfile({ home, profileHome: home }, [], true);
+    const profilePatch = await readFile(
+      path.join(home, 'profiles', 'brook-agent', 'cordis.patch.yml'),
+      'utf8',
+    );
+    expect(profilePatch).toContain('mode: read-only');
+    expect(profilePatch).toContain('read: true');
+    expect(profilePatch).toContain('write: false');
+    expect(profilePatch).toContain('edit: false');
+    expect(profilePatch).toContain('@deepseek-ai/dsh-fs-sandbox');
+    expect(profilePatch).toContain('- id: persistent-bash\n  disabled: true');
+    expect(profilePatch).not.toContain('additionalWritableRoots');
+  });
+
   it('mounts configured pi-ai provider routes in conversation and worker profiles', async () => {
     const { home } = await setup();
     const providerRoutes = {
