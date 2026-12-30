@@ -1002,7 +1002,9 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       });
     }
     try {
-      const result = await conversations.executeTool(tool, body.args ?? {});
+      const result = await conversations.executeTool(tool, body.args ?? {}, {
+        conversationId: id,
+      });
       return reply.send({ ok: true, result: result ?? null });
     } catch (err) {
       if (err instanceof AppError) {

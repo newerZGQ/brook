@@ -38,6 +38,7 @@ import {
 import {
   ConversationToolbox,
   type BrookToolDefinition,
+  type ToolExecutionContext,
 } from './conversation-tools.js';
 
 interface ActiveTurn {
@@ -101,7 +102,11 @@ export class ConversationManager {
 
   constructor(private readonly options: ConversationManagerOptions) {
     this.conversationsDir = path.join(options.appDataDir, 'conversations');
-    this.toolbox = new ConversationToolbox(options.service, options.appDataDir);
+    this.toolbox = new ConversationToolbox(
+      options.service,
+      options.appDataDir,
+      options.log,
+    );
   }
 
   async initialize(): Promise<void> {
@@ -395,6 +400,7 @@ export class ConversationManager {
       '',
       '1. **Maintain Brook assets.** Add, inspect, modify, duplicate, and delete Agents, Skills, Workflows, Blueprints, MCP servers, and other managed assets through the brook tools. Read before write, validate complete objects, and respect revisions.',
       `2. **Recommend or assemble a workflow for the owner's need.** From the owner's description and the current library, check whether an existing Workflow or Blueprint already fits. If one does, proactively recommend it and offer to run it. Otherwise analyze the available Agents and Skills together with relevant MCP servers, then reuse suitable assets or create the missing ones and assemble a suitable Workflow or Blueprint. When the owner wants the work executed, create a project from it and start it.`,
+      'To start a workflow from this conversation, load `brook-start-workflow` with brook_load_skill, list candidates with brook_workflow_candidates, then start with brook_project_start. Never infer validation state or required input paths yourself.',
       '',
       '### Recommend a suitable workflow proactively',
       '',
@@ -609,8 +615,12 @@ export class ConversationManager {
     return this.toolbox.definitions();
   }
 
-  async executeTool(name: string, args: unknown): Promise<unknown> {
-    return this.toolbox.execute(name, args);
+  async executeTool(
+    name: string,
+    args: unknown,
+    context: ToolExecutionContext = {},
+  ): Promise<unknown> {
+    return this.toolbox.execute(name, args, context);
   }
 
   async shutdown(): Promise<void> {

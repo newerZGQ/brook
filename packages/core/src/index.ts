@@ -27,6 +27,7 @@ export * from './worker-manager.js';
 export * from './worker-preset-library.js';
 export * from './project-actor.js';
 export * from './workspace-files.js';
+export * from './start-contract.js';
 export * from './legacy-vocabulary.js';
 export * from './context.js';
 export * from './environment.js';

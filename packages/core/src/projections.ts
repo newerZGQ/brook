@@ -9,6 +9,7 @@ import type {
   ProjectWorkflow,
 } from '@brook/contracts';
 import { hasAutomatedWorker } from './worker.js';
+import type { ProjectSnapshot } from './project-actor.js';
 
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
@@ -24,6 +25,89 @@ export function deriveProjectStatus(agents: Iterable<AgentState>): ProjectStatus
   if (list.some((n) => n.status === 'failed')) return 'failed';
   if (list.every((n) => n.status === 'passed')) return 'passed';
   return 'running';
+}
+
+export type OwnerPendingKind =
+  | 'submit_required'
+  | 'review_due'
+  | 'question_open'
+  | 'waiting_for_worker'
+  | 'agent_failed';
+
+export interface OwnerPendingItem {
+  kind: OwnerPendingKind;
+  agent_id: string;
+  agent_title: string;
+  /** The agent revision required by brook_project_action for this agent. */
+  agent_revision: number;
+  question_id?: string;
+  question_preview?: string;
+  failure_reason?: string;
+  waiting_reason?: string;
+}
+
+const ownerPendingOrder: Record<OwnerPendingKind, number> = {
+  submit_required: 0,
+  review_due: 1,
+  question_open: 2,
+  waiting_for_worker: 3,
+  agent_failed: 4,
+};
+
+/**
+ * Derive the items waiting for the owner from a project snapshot. Pure read:
+ * it never changes state and does not replace the stored inbox.
+ */
+export function deriveOwnerPending(snapshot: ProjectSnapshot): OwnerPendingItem[] {
+  const items: OwnerPendingItem[] = [];
+  for (const def of snapshot.workflow.agents) {
+    const agent = snapshot.agents[def.id];
+    if (!agent) continue;
+    const base = {
+      agent_id: def.id,
+      agent_title: def.title,
+      agent_revision: agent.revision,
+    };
+    if (def.pass_method === 'owner_submit' && agent.phase === 'human_work') {
+      items.push({ kind: 'submit_required', ...base });
+    }
+    if (def.pass_method === 'review' && agent.phase === 'awaiting_review') {
+      items.push({ kind: 'review_due', ...base });
+    }
+    if (agent.phase === 'waiting_for_worker') {
+      items.push({
+        kind: 'waiting_for_worker',
+        ...base,
+        ...(agent.waiting_reason ? { waiting_reason: agent.waiting_reason } : {}),
+      });
+    }
+    if (agent.status === 'failed') {
+      items.push({
+        kind: 'agent_failed',
+        ...base,
+        ...(agent.failure_reason ? { failure_reason: agent.failure_reason } : {}),
+      });
+    }
+    for (const question of snapshot.questions[def.id] ?? []) {
+      if (question.status !== 'open') continue;
+      items.push({
+        kind: 'question_open',
+        ...base,
+        question_id: question.id,
+        question_preview:
+          question.question.length > 200
+            ? `${question.question.slice(0, 199)}…`
+            : question.question,
+      });
+    }
+  }
+  items.sort(
+    (a, b) =>
+      ownerPendingOrder[a.kind] - ownerPendingOrder[b.kind] ||
+      a.agent_title.localeCompare(b.agent_title) ||
+      (a.question_id ?? '').localeCompare(b.question_id ?? ''),
+  );
+  return items;
 }
 
 export function buildInbox(

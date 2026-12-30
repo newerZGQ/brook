@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { seedAgentSkills } from '../src/conversation-skills.js';
+import { AGENT_SKILLS, seedAgentSkills } from '../src/conversation-skills.js';
 
 const dirs: string[] = [];
 
@@ -47,6 +47,30 @@ describe('seedAgentSkills', () => {
 
     await seedAgentSkills(dir);
 
+    expect(await fs.readFile(path.join(dir, 'agent-skills', 'brook-core.md'), 'utf8')).toBe(custom);
+  });
+
+  it('seeds the start-workflow guide for new and existing app-data', async () => {
+    expect(AGENT_SKILLS.some((skill) => skill.id === 'brook-start-workflow')).toBe(true);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'brook-agent-skills-start-'));
+    dirs.push(dir);
+    await fs.mkdir(path.join(dir, 'agent-skills'), { recursive: true });
+    // Simulate an existing installation with a customized core guide.
+    const custom = '# My custom core\n';
+    await fs.writeFile(path.join(dir, 'agent-skills', 'brook-core.md'), custom);
+
+    await seedAgentSkills(dir);
+
+    const guide = await fs.readFile(
+      path.join(dir, 'agent-skills', 'brook-start-workflow.md'),
+      'utf8',
+    );
+    expect(guide).toContain('brook_workflow_candidates');
+    expect(guide).toContain('brook_project_start');
+    expect(guide).toContain('inputs/requirement-notes.md');
+    expect(guide).toContain('Do not create a project or write files in that turn');
+    expect(guide).toContain('overwrite: true');
+    expect(guide).toContain('Never call submit, approve, reject or answer-question');
     expect(await fs.readFile(path.join(dir, 'agent-skills', 'brook-core.md'), 'utf8')).toBe(custom);
   });
 });

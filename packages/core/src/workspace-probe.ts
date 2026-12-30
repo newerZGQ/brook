@@ -30,6 +30,56 @@ export function missingOutputs(
     .map((output) => output.path);
 }
 
+export interface MissingInputItem {
+  path: string;
+  type: 'file' | 'directory' | 'string_param';
+  param_name?: string;
+}
+
+/**
+ * List the required inputs of an agent that the workspace does not satisfy.
+ * Uses the exact same checks as `inputsSatisfied` / `parametersSatisfied`.
+ */
+export function missingInputs(
+  workspaceDir: string,
+  inputs: Array<{ path: string; required: boolean }>,
+  params?: StringParameters,
+): MissingInputItem[] {
+  const missing: MissingInputItem[] = [];
+  for (const input of inputs) {
+    if (!input.required) continue;
+    const abs = path.join(workspaceDir, input.path);
+    if (input.path.endsWith('/')) {
+      if (!dirNonEmptySync(abs)) {
+        missing.push({ path: input.path, type: 'directory' });
+      }
+    } else if (!fileExistsSync(abs)) {
+      missing.push({ path: input.path, type: 'file' });
+    }
+  }
+  if (params) {
+    let values: Record<string, unknown> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(
+        readFileSync(path.join(workspaceDir, params.path), 'utf8'),
+      );
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        values = parsed as Record<string, unknown>;
+      }
+    } catch {
+      values = undefined;
+    }
+    for (const entry of params.entries) {
+      if (!entry.required) continue;
+      const value = values?.[entry.name];
+      if (!(typeof value === 'string' && value.trim() !== '')) {
+        missing.push({ path: params.path, type: 'string_param', param_name: entry.name });
+      }
+    }
+  }
+  return missing;
+}
+
 export function parametersSatisfied(
   workspaceDir: string,
   parameters: StringParameters | undefined,

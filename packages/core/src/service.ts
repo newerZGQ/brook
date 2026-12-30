@@ -43,6 +43,7 @@ import type {
 } from '@brook/agent-runtime';
 import {
   AppError,
+  badRequest,
   preconditionFailed,
   runtimeUnavailable,
 } from './errors.js';
@@ -81,6 +82,15 @@ import { WorkerManager } from './worker-manager.js';
 import { WorkerPresetLibrary } from './worker-preset-library.js';
 import { ProjectFiles } from './workspace-files.js';
 import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.js';
+import {
+  entryInputsForBlueprint,
+  entryInputsForWorkflow,
+  summarizeValidation,
+  type BlueprintSegmentRef,
+  type CandidateValidation,
+  type EntryAgentRef,
+  type EntryInputRequirement,
+} from './start-contract.js';
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 import { ContextManager, buildContextView } from './context.js';
@@ -191,6 +201,56 @@ export interface BlueprintDetail {
   blueprint: Blueprint;
   segments: ResolvedBlueprintSegmentView[];
   validation: ValidationResult;
+}
+
+export interface StartCandidateQuery {
+  query?: string;
+  /** Default 10, maximum 20. */
+  limit?: number;
+}
+
+export interface StartCandidate {
+  kind: 'workflow' | 'blueprint';
+  id: string;
+  name: string;
+  revision: number;
+  description?: string;
+  valid: boolean;
+  validation: CandidateValidation;
+  entry_agents: EntryAgentRef[];
+  entry_inputs: EntryInputRequirement[];
+  entry_inputs_status: 'ok' | 'unavailable_invalid';
+  segments?: BlueprintSegmentRef[];
+}
+
+export interface StartCandidatesResult {
+  candidates: StartCandidate[];
+  total: number;
+  truncated: boolean;
+}
+
+function startCandidateErrors(err: unknown): ValidationIssue[] {
+  if (err instanceof AppError) {
+    const raw = err.details?.errors;
+    if (Array.isArray(raw)) {
+      const issues = raw.filter(
+        (item): item is ValidationIssue =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ValidationIssue).code === 'string' &&
+          typeof (item as ValidationIssue).message === 'string',
+      );
+      if (issues.length > 0) return issues;
+    }
+    return [{ code: err.code, message: err.message, severity: 'error' }];
+  }
+  return [
+    {
+      code: 'internal_error',
+      message: String((err as Error)?.message ?? err),
+      severity: 'error',
+    },
+  ];
 }
 
 function initialState(agentId: string, now: string): AgentState {
@@ -781,6 +841,128 @@ export class ProductService {
       });
     }
     return out;
+  }
+
+  /**
+   * Read-only candidate list for starting a project from a conversation:
+   * workflows and blueprints with their server validation state and, for valid
+   * targets only, the entry agents' declared required inputs.
+   */
+  async startCandidates(input: StartCandidateQuery = {}): Promise<StartCandidatesResult> {
+    if (input.query !== undefined && typeof input.query !== 'string') {
+      throw badRequest('query must be a string when provided');
+    }
+    const query = input.query ?? '';
+    const limit = input.limit ?? 10;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+      throw badRequest('limit must be an integer between 1 and 20');
+    }
+    const terms = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((term) => term.length > 0);
+    const matches = (id: string, name: string, description?: string): boolean => {
+      if (terms.length === 0) return true;
+      const haystack = `${id} ${name} ${description ?? ''}`.toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    };
+    const [workflows, blueprints] = await Promise.all([
+      this.listWorkflows(),
+      this.listBlueprints(),
+    ]);
+    type CandidateBase = {
+      kind: 'workflow' | 'blueprint';
+      id: string;
+      name: string;
+      revision: number;
+      description?: string;
+      validation: ValidationResult;
+    };
+    const bases: CandidateBase[] = [];
+    for (const workflow of workflows) {
+      if (!matches(workflow.id, workflow.name, workflow.description)) continue;
+      bases.push({
+        kind: 'workflow',
+        id: workflow.id,
+        name: workflow.name,
+        revision: workflow.revision,
+        ...(workflow.description ? { description: workflow.description } : {}),
+        validation: workflow.validation,
+      });
+    }
+    for (const blueprint of blueprints) {
+      if (!matches(blueprint.id, blueprint.name, blueprint.description)) continue;
+      bases.push({
+        kind: 'blueprint',
+        id: blueprint.id,
+        name: blueprint.name,
+        revision: blueprint.revision,
+        ...(blueprint.description ? { description: blueprint.description } : {}),
+        validation: blueprint.validation,
+      });
+    }
+    bases.sort(
+      (a, b) =>
+        Number(b.validation.valid) - Number(a.validation.valid) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id) ||
+        a.kind.localeCompare(b.kind),
+    );
+    const total = bases.length;
+    const page = bases.slice(0, limit);
+    const candidates: StartCandidate[] = [];
+    for (const base of page) {
+      let validation = base.validation;
+      let entryAgents: EntryAgentRef[] = [];
+      let entryInputs: EntryInputRequirement[] = [];
+      let entryInputsStatus: StartCandidate['entry_inputs_status'] = 'ok';
+      let segments: BlueprintSegmentRef[] | undefined;
+      if (!validation.valid) {
+        entryInputsStatus = 'unavailable_invalid';
+      } else {
+        try {
+          if (base.kind === 'workflow') {
+            // Only valid workflows are read: getWorkflow throws preconditionFailed when invalid.
+            const detail = await this.getWorkflow(base.id);
+            const contract = entryInputsForWorkflow(detail);
+            entryAgents = contract.entry_agents;
+            entryInputs = contract.entry_inputs;
+          } else {
+            const detail = await this.getBlueprint(base.id);
+            validation = detail.validation;
+            if (detail.validation.valid) {
+              const contract = entryInputsForBlueprint(detail);
+              entryAgents = contract.entry_agents;
+              entryInputs = contract.entry_inputs;
+              segments = contract.segments;
+            } else {
+              entryInputsStatus = 'unavailable_invalid';
+            }
+          }
+        } catch (err) {
+          // The library changed between the list and the detail call. Downgrade
+          // this single candidate instead of failing the whole list.
+          entryAgents = [];
+          entryInputs = [];
+          entryInputsStatus = 'unavailable_invalid';
+          validation = { valid: false, errors: startCandidateErrors(err), warnings: [] };
+        }
+      }
+      candidates.push({
+        kind: base.kind,
+        id: base.id,
+        name: base.name,
+        revision: base.revision,
+        ...(base.description ? { description: base.description } : {}),
+        valid: validation.valid,
+        validation: summarizeValidation(validation),
+        entry_agents: entryAgents,
+        entry_inputs: entryInputs,
+        entry_inputs_status: entryInputsStatus,
+        ...(segments ? { segments } : {}),
+      });
+    }
+    return { candidates, total, truncated: total > page.length };
   }
 
   async getWorkflow(id: string): Promise<WorkflowDetail> {

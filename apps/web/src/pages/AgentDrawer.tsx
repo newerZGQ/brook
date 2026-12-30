@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ConversationDetail } from '@brook/contracts';
@@ -14,6 +14,19 @@ import {
 } from '../components';
 import { useConversation, useConversations, useRuntimeModels, useRuntimes } from '../hooks';
 import type { RuntimeInfo } from '../types';
+import { splitProjectPaths } from '../project-links';
+
+function renderMessageText(text: string): ReactNode[] {
+  return splitProjectPaths(text).map((segment, index) =>
+    segment.type === 'link' && segment.to ? (
+      <Link key={`link-${index}`} to={segment.to}>
+        {segment.text}
+      </Link>
+    ) : (
+      <Fragment key={`text-${index}`}>{segment.text}</Fragment>
+    ),
+  );
+}
 
 function conversationRuntimes(runtimeList: RuntimeInfo[]): RuntimeInfo[] {
   return runtimeList
@@ -381,7 +394,7 @@ export function AgentDrawer({
                       <div className="agent-message-meta">
                         {message.role === 'user' ? 'You' : 'Assistant'} · {formatDateTime(message.at)}
                       </div>
-                      <div className="agent-message-text">{message.text}</div>
+                      <div className="agent-message-text">{renderMessageText(message.text)}</div>
                     </div>
                   ))
                 )}

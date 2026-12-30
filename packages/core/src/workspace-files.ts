@@ -1,7 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { StringParameters } from '@brook/contracts';
 import { atomicWrite, safeResolve } from './fs.js';
 import { badRequest, notFound, preconditionFailed, stateConflict } from './errors.js';
+import { missingInputs as probeMissingInputs, type MissingInputItem } from './workspace-probe.js';
 
 export interface FileEntry {
   name: string;
@@ -22,16 +24,24 @@ export interface FileReadResult {
 
 const MAX_TEXT_BYTES = 5 * 1024 * 1024;
 
+/**
+ * Normalize a workspace-relative path the way every ProjectFiles operation
+ * does. Throws bad_request when the path escapes the workspace.
+ */
+export function normalizeWorkspacePath(rel: string): string {
+  const normalized = path.posix.normalize(rel.replaceAll('\\', '/')).replace(/^\.\//, '');
+  if (normalized === '.' || normalized === '') return '';
+  if (normalized.startsWith('../') || normalized === '..' || normalized.startsWith('/')) {
+    throw badRequest('path must stay inside the workspace');
+  }
+  return normalized;
+}
+
 export class ProjectFiles {
   constructor(private readonly workspaceDir: string) {}
 
   private normalize(rel: string): string {
-    const normalized = path.posix.normalize(rel.replaceAll('\\', '/')).replace(/^\.\//, '');
-    if (normalized === '.' || normalized === '') return '';
-    if (normalized.startsWith('../') || normalized === '..' || normalized.startsWith('/')) {
-      throw badRequest('path must stay inside the workspace');
-    }
-    return normalized;
+    return normalizeWorkspacePath(rel);
   }
 
   private assertWritable(normalized: string): void {
@@ -120,5 +130,16 @@ export class ProjectFiles {
     const st = await fs.stat(abs).catch(() => null);
     if (st?.isDirectory()) throw preconditionFailed(`path is a directory: ${rel}`);
     await atomicWrite(abs, content);
+  }
+
+  /**
+   * Report the required inputs (files, directories and string parameters) this
+   * workspace does not satisfy, using the same rules as the state machine.
+   */
+  async missingInputs(
+    inputs: Array<{ path: string; required: boolean }>,
+    params?: StringParameters,
+  ): Promise<MissingInputItem[]> {
+    return probeMissingInputs(this.workspaceDir, inputs, params);
   }
 }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createProjectSchema } from '@brook/contracts';
 import {
   AppError,
+  deriveOwnerPending,
   type ProjectSnapshot,
   type ProductService,
 } from '@brook/core';
@@ -11,6 +12,12 @@ import {
   agentSkillCatalog,
   agentSkillsDir,
 } from './conversation-skills.js';
+import {
+  computeProjectMissingInputs,
+  parseProjectStartRequest,
+  projectStartIdempotencyKey,
+  runProjectStart,
+} from './conversation-start.js';
 
 type JsonRecord = Record<string, unknown>;
 type LibraryKind = 'skills' | 'agents' | 'workflows' | 'blueprints' | 'mcp-servers';
@@ -21,6 +28,12 @@ export interface BrookToolDefinition {
   description: string;
   inputSchema: JsonRecord;
 }
+
+export interface ToolExecutionContext {
+  conversationId?: string;
+}
+
+const START_RECEIPT_TTL_MS = 10 * 60 * 1000;
 
 const LIBRARY_KINDS: LibraryKind[] = [
   'skills',
@@ -260,6 +273,94 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
       ['projectId', 'path', 'content'],
     ),
   },
+  {
+    name: 'brook_workflow_candidates',
+    description:
+      'List Workflows and Blueprints that can be started from this conversation, with the server-side validation state and the entry agent’s required inputs (path, required flag, description). Read-only. Never infer validity or required inputs yourself.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional keywords matched against id, name and description.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum candidates to return. Default 10.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'brook_project_start',
+    description:
+      'Create a project from a Workflow/Blueprint (snapshot), write the input files you pass, then start it — in one call. Or, with projectId, append inputs to an existing project and start it / retry its failed entry agent. Pre-checks run first and cause NO side effects when they fail. It never calls submit/approve/reject and never starts a project that is already running. Pass overwrite=true only when the owner explicitly agreed to overwrite an existing file in this turn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string' },
+        blueprintId: { type: 'string' },
+        projectId: { type: 'string' },
+        name: { type: 'string', description: 'Project name. Required in create mode.' },
+        files: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { path: { type: 'string' }, content: { type: 'string' } },
+            required: ['path', 'content'],
+            additionalProperties: false,
+          },
+        },
+        params: {
+          type: 'array',
+          description:
+            'Values for declared string_params. Merged into the parameter JSON file; other entries are preserved.',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              name: { type: 'string' },
+              value: { type: 'string' },
+            },
+            required: ['path', 'name', 'value'],
+            additionalProperties: false,
+          },
+        },
+        mode: {
+          type: 'string',
+          enum: ['auto', 'start', 'retry'],
+          description: 'Existing-project branch. Default auto.',
+        },
+        agentId: {
+          type: 'string',
+          description:
+            'Retry target when the existing project has more than one failed entry agent.',
+        },
+        note: {
+          type: 'string',
+          description: 'Retry note passed to the target agent (retryAgent note).',
+        },
+        overwrite: {
+          type: 'boolean',
+          description:
+            'Allow overwriting an existing file whose content differs. Default false.',
+        },
+        acceptUndeclaredPaths: {
+          type: 'boolean',
+          description:
+            'Allow file paths that are neither declared by the target workflow/blueprint nor under inputs/. Only when the owner named the path. Default false.',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: 'Stable key for one logical start request. Optional.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -326,7 +427,7 @@ function unwrapResourceValue(kind: LibraryKind, value: JsonRecord): JsonRecord {
   return value;
 }
 
-function projectView(snapshot: ProjectSnapshot) {
+async function projectView(service: ProductService, snapshot: ProjectSnapshot) {
   return {
     project: snapshot.project,
     status: snapshot.status,
@@ -335,6 +436,8 @@ function projectView(snapshot: ProjectSnapshot) {
     agents: snapshot.agents,
     loops: snapshot.loops,
     questions: snapshot.questions,
+    pending: deriveOwnerPending(snapshot),
+    missing_inputs: await computeProjectMissingInputs(service, snapshot),
   };
 }
 
@@ -349,9 +452,19 @@ function projectActionView(snapshot: ProjectSnapshot) {
 }
 
 export class ConversationToolbox {
+  private readonly startReceipts = new Map<
+    string,
+    { at: number; expiresAt: number; result: unknown }
+  >();
+  private readonly startInFlight = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly service: ProductService,
     private readonly appDataDir: string,
+    private readonly logger?: (
+      message: string,
+      details?: Record<string, unknown>,
+    ) => void,
   ) {}
 
   definitions(): BrookToolDefinition[] {
@@ -478,7 +591,7 @@ export class ConversationToolbox {
       case 'mcp-servers':
         return this.service.getMcpServer(id);
       case 'projects':
-        return projectView(this.service.getProjectSnapshot(id));
+        return projectView(this.service, this.service.getProjectSnapshot(id));
     }
   }
 
@@ -570,7 +683,11 @@ export class ConversationToolbox {
     }
   }
 
-  async execute(name: string, rawArgs: unknown): Promise<unknown> {
+  async execute(
+    name: string,
+    rawArgs: unknown,
+    context: ToolExecutionContext = {},
+  ): Promise<unknown> {
     const args = asArgs(rawArgs ?? {});
     switch (name) {
       case 'brook_overview':
@@ -641,7 +758,7 @@ export class ConversationToolbox {
             errors: parsed.error.issues,
           });
         }
-        return projectView(await this.service.createProject(parsed.data));
+        return projectView(this.service, await this.service.createProject(parsed.data));
       }
       case 'brook_project_action':
         return this.projectAction(args);
@@ -667,9 +784,92 @@ export class ConversationToolbox {
         await this.service.getProjectFiles(projectId).writeText(filePath, content);
         return { written: true, projectId, path: filePath, bytes: Buffer.byteLength(content) };
       }
+      case 'brook_workflow_candidates': {
+        const query = optionalString(args, 'query');
+        const rawLimit = args.limit;
+        let limit: number | undefined;
+        if (rawLimit !== undefined) {
+          if (
+            typeof rawLimit !== 'number' ||
+            !Number.isInteger(rawLimit) ||
+            rawLimit < 1 ||
+            rawLimit > 20
+          ) {
+            throw new AppError('bad_request', 'limit must be an integer between 1 and 20');
+          }
+          limit = rawLimit;
+        }
+        return this.service.startCandidates({
+          ...(query !== undefined ? { query } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      }
+      case 'brook_project_start':
+        return this.projectStart(args, context);
       default:
         throw new AppError('bad_request', `unknown Brook tool: ${name}`);
     }
+  }
+
+  private async projectStart(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
+    const request = parseProjectStartRequest(args);
+    const key = projectStartIdempotencyKey(request);
+    const conversationId = context.conversationId;
+    if (!conversationId) {
+      // Without a conversation scope, do not share receipts across callers.
+      return runProjectStart(this.service, request);
+    }
+    const mapKey = `${conversationId}\u0000${key}`;
+    const now = Date.now();
+    for (const [entryKey, receipt] of this.startReceipts) {
+      if (receipt.expiresAt <= now) this.startReceipts.delete(entryKey);
+    }
+    const receipt = this.startReceipts.get(mapKey);
+    if (receipt) {
+      this.logger?.('project start replayed from receipt', { key, conversationId });
+      return receipt.result;
+    }
+    const inFlight = this.startInFlight.get(mapKey);
+    if (inFlight) {
+      this.logger?.('project start coalesced', { key, conversationId });
+      return inFlight;
+    }
+    const task = Promise.resolve()
+      .then(() => runProjectStart(this.service, request))
+      .then(
+        (result) => {
+          this.startReceipts.set(mapKey, {
+            at: Date.now(),
+            expiresAt: Date.now() + START_RECEIPT_TTL_MS,
+            result,
+          });
+          return result;
+        },
+        (error: unknown) => {
+          this.logger?.('project start failed', {
+            conversationId,
+            tool: 'brook_project_start',
+            reason:
+              error instanceof AppError
+                ? (error.details?.reason ?? error.code)
+                : 'internal_error',
+            ...(error instanceof AppError && typeof error.details?.project_id === 'string'
+              ? { projectId: error.details.project_id }
+              : {}),
+          });
+          throw error;
+        },
+      );
+    this.startInFlight.set(mapKey, task);
+    void task
+      .finally(() => {
+        if (this.startInFlight.get(mapKey) === task) this.startInFlight.delete(mapKey);
+      })
+      .catch(() => undefined);
+    return task;
   }
 
   private async projectAction(args: JsonRecord): Promise<unknown> {

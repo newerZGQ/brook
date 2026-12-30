@@ -340,6 +340,55 @@ Load this before any project action or project file edit.
   advancing actions.
 `,
   },
+  {
+    id: 'brook-start-workflow',
+    name: 'Start a workflow from the conversation',
+    description:
+      'When the owner wants to start a workflow from this chat: list candidates, ask when unsure, write inputs, start in one call.',
+    content: `# Start a workflow from the conversation
+
+Load this before starting a workflow from the conversation (new project or existing project).
+
+1. List candidates first with brook_workflow_candidates({query}). Each candidate carries the
+   server-side validation state and, for valid candidates, the entry agent's required inputs
+   (entry_inputs).
+2. If no candidate matches, or more than one candidate could fit, ask the owner and stop: list
+   each candidate's id, name, validation state and a one-line description, then wait for the
+   owner's choice. Do not create a project or write files in that turn. Continue only when the
+   owner names one unique workflow/blueprint (by name or id).
+3. Report validation state and required inputs exactly as the server returned them. A candidate
+   with valid=false is not startable: report its error summary only. Never edit library assets
+   to make it valid unless the owner explicitly asks.
+4. Input paths come from entry_inputs only — never hardcode paths. For example, the built-in
+   Requirements Development workflow requires inputs/requirement-notes.md, not
+   inputs/prd-request.md.
+5. Write the owner's own words into the matching required input path; put additional
+   owner-provided material under inputs/ (or a workspace-relative path the owner named). Never
+   invent or complete content the owner did not give. If a required input is missing, ask only
+   for the missing items (path, purpose, how to supply them) and stop when the owner says
+   cancel.
+6. Confirm before overwriting an existing file (and before changing an existing parameter
+   value). Only after the owner agrees in this turn, call brook_project_start with
+   overwrite: true. Use acceptUndeclaredPaths: true only when the owner explicitly named a path
+   outside the declared inputs and inputs/.
+7. The project name is required in create mode. Propose a name (for example
+   "<workflow name> · <date>") and let the owner confirm it in the conversation before calling
+   brook_project_start.
+8. One brook_project_start call creates the project snapshot, writes the inputs and starts it
+   (or appends inputs to an existing project and starts/retries it). After it returns, reply
+   with project_id, route (/projects/<id>), current status, each agent's status and phase,
+   pending owner items, and missing_inputs. For example artifacts/requirement-brief.md is still
+   missing for a downstream agent: say at which stage the owner prepares it; do not write it
+   yourself.
+9. Never call submit, approve, reject or answer-question on the owner's behalf. Call
+   brook_project_action only after an explicit owner instruction, and report the real server
+   result (new revision/status or the controlled error).
+10. Do not call start on a project that has already started. If an entry agent failed with
+    missing_inputs, append the missing input and retry that agent (brook_project_start with
+    projectId and mode retry, or brook_project_action retry with the agent revision). The
+    Projects page flow, progress/ and records/ are never modified from here.
+`,
+  },
 ];
 
 export function agentSkillCatalog(): Array<Pick<AgentSkillInfo, 'id' | 'name' | 'description'>> {
