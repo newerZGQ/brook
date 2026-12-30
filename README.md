@@ -10,6 +10,11 @@ transfers, and owner decisions. The Agent drawer lets the owner author those ass
 operate projects directly through Brook tools, with the same validation and state machine
 as the UI.
 
+The core goal is the ability to manage Context, Skills, Agents, Workflows, and Blueprints:
+the user states an intent, and the AI assembles those assets into an executable workflow or
+blueprint and runs it. This is recorded as principle 03 in
+[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
+
 The result is not a chat assistant that answers one prompt at a time. It is an execution
 system with explicit work, accountable human gates, visible files, and a feedback loop:
 questions, review comments, retry decisions, and other outcomes produced by real projects become the
@@ -35,7 +40,9 @@ adds workflow-level loop counts. The documents are:
 - `docs/PRD-Coordinator-Retry-v0.9.md` (single manual retry action and per-workflow coordinator;
   supersedes the old rework, reopen, request-changes, and automatic attempt-retry model)
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
-  is visible to the user, and captured experience is executed through workflows and agents)
+  is visible to the user, captured experience is executed through workflows and agents, and
+  the AI assembles managed context, skills, agents, and workflows into an executable workflow
+  or blueprint from the user's goal)
 
 The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps are now
 **Agents**, workflow templates are now **Workflows**, and blueprints and projects keep their
