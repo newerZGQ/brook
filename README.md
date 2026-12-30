@@ -714,6 +714,15 @@ agentRuntimes:
       # Optional: explicit DSH Agent CLI entry. When omitted, the SDK resolves its
       # same-version bundled @deepseek-ai/dsh package.
       # dshBin: "/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
+      # Optional pi-ai provider routes mounted in both the workflow worker and
+      # the conversation profile (keys are DSH pi-ai provider ids).
+      # providerRoutes:
+      #   opencode-go:
+      #     apiKeyEnv: OPENCODE_API_KEY
+      #     baseURL: "https://opencode.ai/inference/go/openai/v1"
+      # Optional route used when an agent or conversation leaves provider/model blank.
+      # defaultProvider: "opencode-go"
+      # defaultModel: "deepseek-v4.1-flash"
 ```
 
 An agent configures the agent/model directly, for example:
@@ -743,8 +752,11 @@ entry; `dshBin` is the direct, preferred option.
 
 When agent `provider` / `model` are omitted, the DSH SDK applies its own default route
 (`deepseek-official` / `deepseek-v4-flash` in DSH 0.3.x). Explicit ids must come from the
-installed DSH DeepSeek adapter catalog; adjust the agent or agent configuration if your
-deployment exposes a different model route.
+provider route available in the generated profile. The profile's base bundle only ships
+`deepseek-official`; set `providerRoutes` (then select that provider on the agent or
+conversation) to use a pi-ai route such as `opencode-go` or another provider shipped by the
+installed DSH. `apiKeyEnv` is resolved through the deployment's DSH credentials store (or
+the child environment), so the key should be stored under that name.
 
 ## Codex SDK worker setup
 

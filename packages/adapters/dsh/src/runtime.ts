@@ -267,11 +267,11 @@ export class DshAgentRuntime implements AgentRuntime {
     const provider =
       typeof request.profile.options.provider === 'string' && request.profile.options.provider
         ? request.profile.options.provider
-        : undefined;
+        : this.options.defaultProvider;
     const model =
       typeof request.profile.options.model === 'string' && request.profile.options.model
         ? request.profile.options.model
-        : undefined;
+        : this.options.defaultModel;
 
     const sessionsRoot = path.join(host.runtimeDir, 'sessions');
     await fs.mkdir(sessionsRoot, { recursive: true });
@@ -489,11 +489,11 @@ export class DshAgentRuntime implements AgentRuntime {
     const provider =
       typeof request.profile.options.provider === 'string' && request.profile.options.provider
         ? request.profile.options.provider
-        : undefined;
+        : this.options.defaultProvider;
     const model =
       typeof request.profile.options.model === 'string' && request.profile.options.model
         ? request.profile.options.model
-        : undefined;
+        : this.options.defaultModel;
 
     let launch: { bin?: string; explicit: boolean };
     try {

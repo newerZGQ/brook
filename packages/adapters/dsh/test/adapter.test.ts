@@ -14,6 +14,7 @@ import {
   DshAgentRuntime,
   ensureChatProfile,
   resolveConversationWritableRoots,
+  workerProfilePatch,
 } from '../src/index.js';
 
 const fakeDshSource = `#!/usr/bin/env node
@@ -48,6 +49,9 @@ rl.on('line', (line) => {
   try { msg = JSON.parse(line); } catch { return; }
   const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
   if (msg.method === 'initialize') {
+    if (process.env.TEST_CAPTURE_PATH) {
+      writeFileSync(process.env.TEST_CAPTURE_PATH + '.initialize.json', JSON.stringify(msg.params ?? {}));
+    }
     if (process.env.TEST_INIT_ERROR === '1') {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'initialize failed' } }) + '\\n');
       return;
@@ -281,6 +285,79 @@ describe('DshAgentRuntime', () => {
       hostFor(emptyRequest, path.join(dir, 'runtime-empty'), new AbortController(), 'tok'),
     );
     expect(result.status).toBe('succeeded');
+  });
+
+  it('applies configured default provider/model when an agent or conversation leaves them blank', async () => {
+    const { request, dir, executable, home } = await setup();
+    const capturePath = path.join(dir, 'defaults-capture.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_CAPTURE_PATH: capturePath },
+      defaultProvider: 'opencode-go',
+      defaultModel: 'deepseek-v4.1-flash',
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const emptyRequest: AttemptRequest = {
+      ...request,
+      profile: { ...request.profile, options: {} },
+    };
+    const result = await runtime.start(
+      emptyRequest,
+      hostFor(emptyRequest, path.join(dir, 'runtime-defaults'), new AbortController(), 'tok'),
+    );
+    expect(result.status).toBe('succeeded');
+    const initialized = JSON.parse(await readFile(`${capturePath}.initialize.json`, 'utf8')) as {
+      provider?: string;
+      model?: string;
+    };
+    expect(initialized.provider).toBe('opencode-go');
+    expect(initialized.model).toBe('deepseek-v4.1-flash');
+  });
+
+  it('applies configured defaults to conversations without a provider/model', async () => {
+    const { dir, executable, home, request } = await setup();
+    const capturePath = path.join(dir, 'conversation-defaults-capture.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      env: {
+        TEST_CAPTURE_PATH: capturePath,
+        TEST_CONVERSATION_NOTIFY: '1',
+      },
+      defaultProvider: 'opencode-go',
+      defaultModel: 'deepseek-v4.1-flash',
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const workspaceDir = path.join(dir, 'conversation-defaults-workspace');
+    await mkdir(workspaceDir, { recursive: true });
+    const result = await runtime.startConversationTurn(
+      {
+        conversationId: 'conv-defaults',
+        turnId: 'turn_defaults',
+        profile: { ...request.profile, options: {} },
+        prompt: 'Hello',
+        systemPrompt: 'Use Brook tools.',
+        workspaceDir,
+        runtimeDir: path.join(dir, 'conversation-defaults-runtime'),
+        tools: {
+          command: process.execPath,
+          args: [path.join(dir, 'mcp.mjs')],
+          env: { BROOK_TOOL_API_BASE: 'http://127.0.0.1:9' },
+        },
+      },
+      { signal: new AbortController().signal, setSessionRef: () => undefined },
+    );
+    expect(result.status).toBe('succeeded');
+    const initialized = JSON.parse(await readFile(`${capturePath}.initialize.json`, 'utf8')) as {
+      provider?: string;
+      model?: string;
+    };
+    expect(initialized.provider).toBe('opencode-go');
+    expect(initialized.model).toBe('deepseek-v4.1-flash');
   });
 
   it('drives the stdio SDK protocol, keeps sessions in the project, and isolates env/token', async () => {
@@ -796,6 +873,39 @@ describe('DshAgentRuntime', () => {
         });
       })(),
     ).rejects.toThrow('does not exist');
+  });
+
+  it('mounts configured pi-ai provider routes in conversation and worker profiles', async () => {
+    const { home } = await setup();
+    const providerRoutes = {
+      'opencode-go': {
+        apiKeyEnv: 'OPENCODE_API_KEY',
+        baseURL: 'https://opencode.ai/inference/go/openai/v1',
+      },
+    };
+
+    ensureChatProfile({ home, profileHome: home, providerRoutes });
+    const chatPatch = await readFile(
+      path.join(home, 'profiles', 'brook-agent', 'cordis.patch.yml'),
+      'utf8',
+    );
+    expect(chatPatch).toContain('@deepseek-ai/dsh-llm-pi-ai');
+    expect(chatPatch).toContain('@deepseek-ai/dsh-llm-pi-ai/provider');
+    expect(chatPatch).toContain('"provider":"opencode-go"');
+    expect(chatPatch).toContain('"apiKeyEnv":"OPENCODE_API_KEY"');
+    expect(chatPatch).toContain('"baseURL":"https://opencode.ai/inference/go/openai/v1"');
+
+    const workerPatch = workerProfilePatch(undefined, providerRoutes);
+    expect(workerPatch).toContain('@deepseek-ai/dsh-llm-pi-ai');
+    expect(workerPatch).toContain('@deepseek-ai/dsh-llm-pi-ai/provider');
+    expect(workerPatch).toContain('"provider":"opencode-go"');
+
+    expect(() =>
+      workerProfilePatch(undefined, { 'bad provider': { apiKeyEnv: 'X' } }),
+    ).toThrow('providerRoutes key');
+    expect(() =>
+      workerProfilePatch(undefined, { opencode: [] as unknown as Record<string, unknown> }),
+    ).toThrow('must be a mapping');
   });
 
 });

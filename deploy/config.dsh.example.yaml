@@ -37,6 +37,17 @@ agentRuntimes:
       # symlinks. Leave absent to keep native file/shell tools disabled.
       # conversationWritableRoots:
       #   - "/path/to/repo"
+      # Optional pi-ai provider routes mounted in both the worker and the
+      # conversation profile. Select the same provider id on the agent or
+      # conversation. apiKeyEnv resolves through DSH's credentials store or the
+      # child environment (for example OPENCODE_API_KEY).
+      # providerRoutes:
+      #   opencode-go:
+      #     apiKeyEnv: OPENCODE_API_KEY
+      #     baseURL: "https://opencode.ai/inference/go/openai/v1"
+      # Optional default route for agents/conversations that omit provider/model.
+      # defaultProvider: "opencode-go"
+      # defaultModel: "deepseek-v4.1-flash"
 agentProfiles:
   dsh-default:
     runtime: dsh

@@ -43,6 +43,19 @@ export interface DshAgentRuntimeOptions {
   autoProvisionProfile?: boolean;
   /** Extra deployment-layer environment variables (for example a provider key). */
   env?: Record<string, string>;
+  /**
+   * Optional pi-ai provider routes mounted in both the workflow worker and the
+   * conversation profile. Each key is a DSH pi-ai provider id (for example
+   * `opencode-go`); its value is the route config forwarded to
+   * `@deepseek-ai/dsh-llm-pi-ai/provider` (`apiKeyEnv`, `baseURL`, `models`,
+   * `modelOverrides`, ...). Routes inherit the provider-local default protocol
+   * and catalog from the installed DSH pi-ai package.
+   */
+  providerRoutes?: Record<string, Record<string, unknown>>;
+  /** Provider route used when an agent or conversation does not select one. */
+  defaultProvider?: string;
+  /** Model used when an agent or conversation does not select one. */
+  defaultModel?: string;
   /** Bounds passed to the SDK client process lifecycle. */
   initializeTimeoutMs?: number;
   shutdownTimeoutMs?: number;

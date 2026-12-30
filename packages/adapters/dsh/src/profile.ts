@@ -26,7 +26,43 @@ export const WORKER_PROFILE_MARKER = 'Managed by Brook DSH adapter';
 export const WORKER_PROFILE_PERSONA =
   'You are a workflow worker executing exactly one declared workflow agent attempt. Work inside the provided workspace or any additional writable directories the task allows. Use the available file, command, and workflow tools as needed. Ask the project owner only through workflow_ask_user when the task rules allow it. Never ask outside that tool and never attempt to change workflow state.';
 
-export function workerProfilePatch(credentialsPath?: string): string {
+/**
+ * pi-ai provider route rows for a profile whose base bundle (sdk-minimal)
+ * only ships the official DeepSeek route. The adapter row mounts pi-ai
+ * dormant; the provider rows below register the configured routes.
+ */
+function providerRoutesPatch(
+  providerRoutes: Record<string, Record<string, unknown>> | undefined,
+): string {
+  const entries = Object.entries(providerRoutes ?? {});
+  if (entries.length === 0) return '';
+  const lines = [
+    '    # pi-ai provider routes from the DSH runtime `providerRoutes` option.',
+    '    - id: llm-pi-ai',
+    '      name: "@deepseek-ai/dsh-llm-pi-ai"',
+  ];
+  for (const [provider, config] of entries) {
+    if (!/^[A-Za-z0-9._-]+$/.test(provider)) {
+      throw new Error(
+        `providerRoutes key must contain only letters, digits, ".", "_" or "-": ${provider}`,
+      );
+    }
+    if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+      throw new Error(`providerRoutes["${provider}"] must be a mapping`);
+    }
+    lines.push(
+      `    - id: "llm-pi-ai-${provider}"`,
+      '      name: "@deepseek-ai/dsh-llm-pi-ai/provider"',
+      `      config: ${JSON.stringify({ ...config, provider })}`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function workerProfilePatch(
+  credentialsPath?: string,
+  providerRoutes?: Record<string, Record<string, unknown>>,
+): string {
   return `# ${WORKER_PROFILE_MARKER}
 # Standalone sdk-minimal worker profile with native file and shell tools
 # confined to the agent's workspace plus per-attempt writable roots.
@@ -65,7 +101,7 @@ ${
         path: ${JSON.stringify(credentialsPath)}
 `
     : ''
-}    - id: brook-workflow-tools
+}${providerRoutesPatch(providerRoutes)}    - id: brook-workflow-tools
       name: "${WORKER_PROFILE_PLUGIN}"
 `;
 }
@@ -140,6 +176,7 @@ export function resolveConversationWritableRoots(options: DshAgentRuntimeOptions
 export function chatProfilePatch(
   credentialsPath?: string,
   contextPaths: string[] = [],
+  providerRoutes?: Record<string, Record<string, unknown>>,
 ): string {
   const fileAndShellTools =
     contextPaths.length === 0
@@ -194,7 +231,7 @@ ${
         path: ${JSON.stringify(credentialsPath)}
 `
     : ''
-}
+}${providerRoutesPatch(providerRoutes)}
 `;
 }
 
@@ -240,6 +277,7 @@ export function ensureChatProfile(options: DshAgentRuntimeOptions): ChatProfileI
   const desiredPatch = chatProfilePatch(
     resolveCredentialsPath(options),
     resolveConversationWritableRoots(options),
+    options.providerRoutes,
   );
   if (!existsSync(patchPath)) {
     writeFileSync(patchPath, desiredPatch);
@@ -374,7 +412,7 @@ export function ensureWorkerProfile(
     }
   }
   const patchPath = path.join(profileDir, 'cordis.patch.yml');
-  const desiredPatch = workerProfilePatch(resolveCredentialsPath(options));
+  const desiredPatch = workerProfilePatch(resolveCredentialsPath(options), options.providerRoutes);
   if (!existsSync(patchPath)) {
     writeFileSync(patchPath, desiredPatch);
   } else {
