@@ -235,3 +235,13 @@ export interface FileReadResult {
 }
 
 export type { AgentSummary, ContextView, WorkerInfo, WorkerPreset, McpServer, McpServerSummary };
+export type {
+  ComponentSummary,
+  ComponentDetail,
+  ComponentList,
+  ComponentType,
+  ConversationTarget,
+  ConversationTargetKind,
+  ConversationTargetSource,
+  ConversationRecommendation,
+} from '@brook/contracts';

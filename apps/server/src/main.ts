@@ -55,6 +55,7 @@ async function main(): Promise<void> {
     webDist,
     logger: false,
     appDataLocation,
+    log,
   });
   await app.listen({ host, port });
   service.startScheduling();

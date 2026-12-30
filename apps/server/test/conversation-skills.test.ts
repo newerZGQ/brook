@@ -67,6 +67,8 @@ describe('seedAgentSkills', () => {
     );
     expect(guide).toContain('brook_workflow_candidates');
     expect(guide).toContain('brook_project_start');
+    expect(guide).toContain('brook_recommend_workflow');
+    expect(guide).toContain('brook_bind_target');
     expect(guide).toContain('inputs/requirement-notes.md');
     expect(guide).toContain('Do not create a project or write files in that turn');
     expect(guide).toContain('overwrite: true');

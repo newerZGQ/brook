@@ -349,6 +349,12 @@ Load this before any project action or project file edit.
 
 Load this before starting a workflow from the conversation (new project or existing project).
 
+0. This conversation must be bound to one Workflow or Blueprint before a project can be created
+   or started. When it is unbound, submit your recommendation with brook_recommend_workflow
+   (kind, id and reason only — the server fills name, revision and entry inputs) so the owner can
+   accept it, or after the owner confirms a new or changed target call brook_bind_target. Never
+   start a different Workflow or Blueprint without the owner confirming the change and
+   brook_bind_target succeeding first.
 1. List candidates first with brook_workflow_candidates({query}). Each candidate carries the
    server-side validation state and, for valid candidates, the entry agent's required inputs
    (entry_inputs).

@@ -1,6 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createProjectSchema } from '@brook/contracts';
+import {
+  createProjectSchema,
+  type ConversationRecommendation,
+  type ConversationTarget,
+  type ConversationTargetKind,
+} from '@brook/contracts';
 import {
   AppError,
   deriveOwnerPending,
@@ -31,6 +36,28 @@ export interface BrookToolDefinition {
 
 export interface ToolExecutionContext {
   conversationId?: string;
+}
+
+export interface ConversationToolboxHooks {
+  /** Current target plus whether the conversation metadata exists. */
+  resolveTarget(
+    conversationId: string,
+  ): Promise<{ exists: boolean; target: ConversationTarget | null }>;
+  /** Bind a target (same validation path as POST /api/conversations/:id/target). */
+  bindTarget(
+    conversationId: string,
+    input: { kind: ConversationTargetKind; id: string; source: 'generated' | 'manual' },
+  ): Promise<ConversationTarget>;
+  /** Persist a structured recommendation (supersedes any open one). */
+  submitRecommendation(
+    conversationId: string,
+    input: {
+      candidates: Array<{ kind: ConversationTargetKind; id: string; reason: string }>;
+      note?: string;
+    },
+  ): Promise<ConversationRecommendation>;
+  /** FR-10: record a project created or started from this conversation. */
+  recordProject?(conversationId: string, projectId: string): Promise<void>;
 }
 
 const START_RECEIPT_TTL_MS = 10 * 60 * 1000;
@@ -295,6 +322,63 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
     },
   },
   {
+    name: 'brook_recommend_workflow',
+    description:
+      'Submit a structured recommendation for this conversation so the owner can accept or dismiss it. Pass only kind/id/reason per candidate: the server fills name, revision, validation and required entry inputs from the library. Rejects unknown or invalid targets. At most three candidates; the first one is your primary recommendation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        candidates: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 3,
+          description:
+            'Up to 3 candidates: the first is the primary recommendation. Each gives only kind/id/reason; name, revision, validation and entry inputs are filled by the server.',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['workflow', 'blueprint'] },
+              id: { type: 'string' },
+              reason: {
+                type: 'string',
+                description:
+                  '1–2 sentences explaining why this target fits the owner’s request.',
+              },
+            },
+            required: ['kind', 'id', 'reason'],
+            additionalProperties: false,
+          },
+        },
+        note: {
+          type: 'string',
+          description: 'Optional short note (for example what is missing).',
+        },
+      },
+      required: ['candidates'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'brook_bind_target',
+    description:
+      'Bind this conversation to a Workflow or Blueprint (replacing the current target). Call it only after the owner explicitly confirmed the target. Validates that the target exists and is valid; records the binding and its history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['workflow', 'blueprint'] },
+        id: { type: 'string' },
+        source: {
+          type: 'string',
+          enum: ['generated', 'manual'],
+          description:
+            'generated: you created or changed this Workflow/Blueprint in this turn; manual: the owner just wants a different target. Default generated.',
+        },
+      },
+      required: ['kind', 'id'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'brook_project_start',
     description:
       'Create a project from a Workflow/Blueprint (snapshot), write the input files you pass, then start it — in one call. Or, with projectId, append inputs to an existing project and start it / retry its failed entry agent. Pre-checks run first and cause NO side effects when they fail. It never calls submit/approve/reject and never starts a project that is already running. Pass overwrite=true only when the owner explicitly agreed to overwrite an existing file in this turn.',
@@ -465,6 +549,7 @@ export class ConversationToolbox {
       message: string,
       details?: Record<string, unknown>,
     ) => void,
+    private readonly hooks?: ConversationToolboxHooks,
   ) {}
 
   definitions(): BrookToolDefinition[] {
@@ -758,7 +843,17 @@ export class ConversationToolbox {
             errors: parsed.error.issues,
           });
         }
-        return projectView(this.service, await this.service.createProject(parsed.data));
+        await this.assertTargetForStart(
+          context,
+          parsed.data.workflowId
+            ? { kind: 'workflow', id: parsed.data.workflowId }
+            : parsed.data.blueprintId
+              ? { kind: 'blueprint', id: parsed.data.blueprintId }
+              : undefined,
+        );
+        const snapshot = await this.service.createProject(parsed.data);
+        await this.recordProjectRef(context.conversationId, snapshot.project.id);
+        return projectView(this.service, snapshot);
       }
       case 'brook_project_action':
         return this.projectAction(args);
@@ -806,6 +901,10 @@ export class ConversationToolbox {
       }
       case 'brook_project_start':
         return this.projectStart(args, context);
+      case 'brook_recommend_workflow':
+        return this.recommendWorkflow(args, context);
+      case 'brook_bind_target':
+        return this.bindTarget(args, context);
       default:
         throw new AppError('bad_request', `unknown Brook tool: ${name}`);
     }
@@ -816,6 +915,12 @@ export class ConversationToolbox {
     context: ToolExecutionContext,
   ): Promise<unknown> {
     const request = parseProjectStartRequest(args);
+    const requestedTarget = request.workflowId
+      ? { kind: 'workflow' as const, id: request.workflowId }
+      : request.blueprintId
+        ? { kind: 'blueprint' as const, id: request.blueprintId }
+        : undefined;
+    await this.assertTargetForStart(context, requestedTarget);
     const key = projectStartIdempotencyKey(request);
     const conversationId = context.conversationId;
     if (!conversationId) {
@@ -840,12 +945,16 @@ export class ConversationToolbox {
     const task = Promise.resolve()
       .then(() => runProjectStart(this.service, request))
       .then(
-        (result) => {
+        async (result) => {
           this.startReceipts.set(mapKey, {
             at: Date.now(),
             expiresAt: Date.now() + START_RECEIPT_TTL_MS,
             result,
           });
+          const projectId = (result as { project_id?: unknown } | undefined)?.project_id;
+          if (typeof projectId === 'string') {
+            await this.recordProjectRef(conversationId, projectId);
+          }
           return result;
         },
         (error: unknown) => {
@@ -870,6 +979,183 @@ export class ConversationToolbox {
       })
       .catch(() => undefined);
     return task;
+  }
+
+  /**
+   * Enforce that conversation-scoped project creation / start uses the bound
+   * target. No conversation id (or a conversation whose metadata does not
+   * exist) keeps the previous behavior; corrupt metadata fails closed.
+   */
+  private async assertTargetForStart(
+    context: ToolExecutionContext,
+    requested: { kind: 'workflow' | 'blueprint'; id: string } | undefined,
+  ): Promise<void> {
+    if (!requested) return;
+    const conversationId = context.conversationId;
+    if (!conversationId || !this.hooks) return;
+    const resolved = await this.hooks.resolveTarget(conversationId);
+    if (!resolved.exists) {
+      this.logger?.('conversation metadata missing for target check', { conversationId });
+      return;
+    }
+    const target = resolved.target;
+    if (!target) {
+      throw new AppError(
+        'business_precondition',
+        'no Workflow or Blueprint is bound to this conversation; recommend or bind one first (brook_bind_target)',
+        { reason: 'target_unbound', conversationId },
+        422,
+      );
+    }
+    if (target.kind !== requested.kind || target.id !== requested.id) {
+      throw new AppError(
+        'business_precondition',
+        `this conversation is bound to ${target.kind} "${target.id}"; ask the owner to confirm a different target and call brook_bind_target first`,
+        {
+          reason: 'target_mismatch',
+          bound: { kind: target.kind, id: target.id },
+          requested,
+        },
+        422,
+      );
+    }
+    const resolvedTarget = await this.service.startCandidates({
+      targets: [{ kind: target.kind, id: target.id }],
+      limit: 1,
+    });
+    const candidate = resolvedTarget.candidates[0];
+    if (!candidate) {
+      throw new AppError(
+        'business_precondition',
+        `the bound ${target.kind} "${target.id}" is no longer available; ask the owner to pick another target`,
+        {
+          reason: 'target_unavailable',
+          bound: { kind: target.kind, id: target.id },
+          detail: 'not_found',
+        },
+        422,
+      );
+    }
+    if (!candidate.valid) {
+      throw new AppError(
+        'business_precondition',
+        `the bound ${target.kind} "${target.id}" is no longer valid; ask the owner to fix it or pick another target`,
+        {
+          reason: 'target_unavailable',
+          bound: { kind: target.kind, id: target.id },
+          validation: candidate.validation,
+        },
+        422,
+      );
+    }
+  }
+
+  private async recordProjectRef(
+    conversationId: string | undefined,
+    projectId: string | undefined,
+  ): Promise<void> {
+    if (!conversationId || !projectId || !this.hooks?.recordProject) return;
+    try {
+      await this.hooks.recordProject(conversationId, projectId);
+    } catch (error) {
+      this.logger?.('failed to record conversation project reference', {
+        conversationId,
+        projectId,
+        error: String((error as Error).message ?? error),
+      });
+    }
+  }
+
+  private async recommendWorkflow(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
+    const conversationId = context.conversationId;
+    if (!conversationId) {
+      throw new AppError(
+        'business_precondition',
+        'brook_recommend_workflow needs a conversation context',
+        { reason: 'no_conversation' },
+        422,
+      );
+    }
+    if (!this.hooks) {
+      throw new AppError(
+        'internal_error',
+        'conversation hooks are not configured for recommendations',
+        undefined,
+        500,
+      );
+    }
+    const raw = args.candidates;
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) {
+      throw new AppError('bad_request', 'candidates must contain 1 to 3 items');
+    }
+    const candidates: Array<{ kind: ConversationTargetKind; id: string; reason: string }> = [];
+    for (const item of raw) {
+      if (!isRecord(item)) {
+        throw new AppError('bad_request', 'each candidate must be an object');
+      }
+      const kind = item.kind;
+      if (kind !== 'workflow' && kind !== 'blueprint') {
+        throw new AppError('bad_request', 'candidate kind must be workflow or blueprint');
+      }
+      const id = optionalString(item as JsonRecord, 'id');
+      const reason = optionalString(item as JsonRecord, 'reason');
+      if (!id) throw new AppError('bad_request', 'candidate id is required');
+      if (!reason) throw new AppError('bad_request', 'candidate reason is required');
+      candidates.push({ kind, id, reason });
+    }
+    const note = optionalString(args, 'note');
+    const recommendation = await this.hooks.submitRecommendation(conversationId, {
+      candidates,
+      ...(note !== undefined ? { note } : {}),
+    });
+    return { recommendation };
+  }
+
+  private async bindTarget(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
+    const conversationId = context.conversationId;
+    if (!conversationId) {
+      throw new AppError(
+        'business_precondition',
+        'brook_bind_target needs a conversation context',
+        { reason: 'no_conversation' },
+        422,
+      );
+    }
+    if (!this.hooks) {
+      throw new AppError(
+        'internal_error',
+        'conversation hooks are not configured for target binding',
+        undefined,
+        500,
+      );
+    }
+    const kind = args.kind;
+    if (kind !== 'workflow' && kind !== 'blueprint') {
+      throw new AppError('bad_request', 'kind must be workflow or blueprint');
+    }
+    const id = requiredString(args, 'id');
+    const rawSource = args.source;
+    if (rawSource !== undefined && rawSource !== 'generated' && rawSource !== 'manual') {
+      throw new AppError('bad_request', 'source must be generated or manual');
+    }
+    const source = rawSource === 'manual' ? 'manual' : 'generated';
+    const before = await this.hooks.resolveTarget(conversationId);
+    if (!before.exists) {
+      throw new AppError('not_found', `conversation not found: ${conversationId}`, undefined, 404);
+    }
+    const target = await this.hooks.bindTarget(conversationId, { kind, id, source });
+    const changed =
+      !before.target ||
+      before.target.kind !== target.kind ||
+      before.target.id !== target.id ||
+      before.target.revision !== target.revision;
+    return { target, changed };
   }
 
   private async projectAction(args: JsonRecord): Promise<unknown> {

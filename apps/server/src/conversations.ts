@@ -6,11 +6,17 @@ import {
   agentConversationSchema,
   conversationIdSchema,
   conversationMessageSchema,
+  conversationRecommendationSchema,
   type AgentConversation,
   type ConversationDetail,
   type ConversationMessage,
+  type ConversationRecommendation,
   type ConversationSummary,
+  type ConversationTarget,
+  type ConversationTargetKind,
+  type ConversationTargetSource,
   type CreateConversationInput,
+  type RecommendationCandidate,
   type SseEvent,
 } from '@brook/contracts';
 import {
@@ -38,6 +44,7 @@ import {
 import {
   ConversationToolbox,
   type BrookToolDefinition,
+  type ConversationToolboxHooks,
   type ToolExecutionContext,
 } from './conversation-tools.js';
 
@@ -65,6 +72,44 @@ export interface ActiveTurnCredentials {
 
 const CONVERSATION_FILE = 'conversation.yaml';
 const MESSAGES_FILE = 'messages.jsonl';
+const RECOMMENDATIONS_FILE = 'recommendations.jsonl';
+const TARGET_HISTORY_FILE = 'target_history.jsonl';
+
+export interface SetTargetInternalInput {
+  kind: ConversationTargetKind;
+  id: string;
+  source: ConversationTargetSource;
+  recommendationId?: string;
+}
+
+export interface AddRecommendationInput {
+  candidates: Array<{ kind: ConversationTargetKind; id: string; reason: string }>;
+  note?: string;
+}
+
+interface TargetHistoryLine {
+  at: string;
+  from: ConversationTarget | null;
+  to: ConversationTarget | null;
+  source: ConversationTargetSource;
+}
+
+function latestRecommendations(
+  records: ConversationRecommendation[],
+): Map<string, ConversationRecommendation> {
+  const latest = new Map<string, ConversationRecommendation>();
+  for (const record of records) latest.set(record.id, record);
+  return latest;
+}
+
+function currentOpenRecommendation(
+  records: ConversationRecommendation[],
+): ConversationRecommendation | null {
+  for (const record of latestRecommendations(records).values()) {
+    if (record.status === 'open') return record;
+  }
+  return null;
+}
 
 function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -109,15 +154,32 @@ export class ConversationManager {
   private readonly conversationsDir: string;
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastErrors = new Map<string, { code: string; message: string }>();
-  private readonly metaQueues = new Map<string, Promise<void>>();
+  private readonly stateQueues = new Map<string, Promise<void>>();
   private closed = false;
 
   constructor(private readonly options: ConversationManagerOptions) {
     this.conversationsDir = path.join(options.appDataDir, 'conversations');
+    const hooks: ConversationToolboxHooks = {
+      resolveTarget: (id) => this.getTarget(id),
+      bindTarget: async (id, input) => {
+        const detail = await this.setTarget(id, {
+          kind: input.kind,
+          id: input.id,
+          source: input.source,
+        });
+        if (!detail.target) {
+          throw new AppError('internal_error', 'conversation target was not persisted', undefined, 500);
+        }
+        return detail.target;
+      },
+      submitRecommendation: (id, input) => this.addRecommendation(id, input),
+      recordProject: (id, projectId) => this.addProjectRef(id, projectId),
+    };
     this.toolbox = new ConversationToolbox(
       options.service,
       options.appDataDir,
       options.log,
+      hooks,
     );
   }
 
@@ -139,6 +201,14 @@ export class ConversationManager {
 
   private messagesPath(id: string): string {
     return path.join(this.conversationDir(id), MESSAGES_FILE);
+  }
+
+  private recommendationsPath(id: string): string {
+    return path.join(this.conversationDir(id), RECOMMENDATIONS_FILE);
+  }
+
+  private targetHistoryPath(id: string): string {
+    return path.join(this.conversationDir(id), TARGET_HISTORY_FILE);
   }
 
   private async readMeta(id: string): Promise<AgentConversation> {
@@ -174,32 +244,73 @@ export class ConversationManager {
   }
 
   /**
-   * Serialize metadata mutations so an asynchronous session_ref write cannot
-   * overwrite a newer updated_at / session_ref written by turn completion.
+   * Serialize every state mutation for one conversation (metadata, target,
+   * recommendations, project references) so an asynchronous session_ref write
+   * or a binding change cannot overwrite a newer file state.
    */
+  private enqueueState<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.stateQueues.get(id) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.stateQueues.set(id, tail);
+    void tail.then(() => {
+      if (this.stateQueues.get(id) === tail) this.stateQueues.delete(id);
+    });
+    return run;
+  }
+
   private enqueueMeta(
     id: string,
     mutate: (meta: AgentConversation) => void,
   ): Promise<AgentConversation> {
-    const previous = this.metaQueues.get(id) ?? Promise.resolve();
-    const task = previous
-      .catch(() => undefined)
-      .then(async () => {
-        const meta = await this.readMeta(id);
-        mutate(meta);
-        meta.updated_at = new Date().toISOString();
-        await this.writeMeta(meta);
-        return meta;
-      });
-    const tail = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.metaQueues.set(id, tail);
-    void tail.then(() => {
-      if (this.metaQueues.get(id) === tail) this.metaQueues.delete(id);
+    return this.enqueueState(id, async () => {
+      const meta = await this.readMeta(id);
+      mutate(meta);
+      meta.updated_at = new Date().toISOString();
+      await this.writeMeta(meta);
+      return meta;
     });
-    return task;
+  }
+
+  private async readRecommendations(id: string): Promise<ConversationRecommendation[]> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.recommendationsPath(id), 'utf8');
+    } catch (error) {
+      if (isEnoent(error)) return [];
+      throw error;
+    }
+    const records: ConversationRecommendation[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = conversationRecommendationSchema.safeParse(JSON.parse(line));
+        if (parsed.success) {
+          records.push(parsed.data);
+        } else {
+          this.options.log?.('skipping invalid recommendation line', {
+            conversationId: id,
+          });
+        }
+      } catch {
+        this.options.log?.('skipping malformed recommendation line', { conversationId: id });
+      }
+    }
+    return records;
+  }
+
+  private async appendRecommendation(
+    id: string,
+    record: ConversationRecommendation,
+  ): Promise<void> {
+    await appendLinesFsync(this.recommendationsPath(id), [JSON.stringify(record)]);
+  }
+
+  private async appendTargetHistory(id: string, entry: TargetHistoryLine): Promise<void> {
+    await appendLinesFsync(this.targetHistoryPath(id), [JSON.stringify(entry)]);
   }
 
   private async readMessages(id: string): Promise<ConversationMessage[]> {
@@ -232,6 +343,8 @@ export class ConversationManager {
       ...(meta.provider ? { provider: meta.provider } : {}),
       ...(meta.reasoning_effort ? { reasoning_effort: meta.reasoning_effort } : {}),
       ...(meta.project_id ? { project_id: meta.project_id } : {}),
+      target: meta.target ?? null,
+      projects: meta.projects ?? [],
       created_at: meta.created_at,
       updated_at: meta.updated_at,
       message_count: messages.length,
@@ -271,13 +384,314 @@ export class ConversationManager {
     const running = this.activeTurns.has(id);
     const error = this.lastErrors.get(id);
     const last = messages[messages.length - 1];
+    const openRecommendation = currentOpenRecommendation(await this.readRecommendations(id));
     return {
       ...this.summary(meta, messages),
       messages,
+      open_recommendation: openRecommendation,
       running,
       ...(error ? { error } : {}),
       unanswered: !running && last?.role === 'user',
     };
+  }
+
+  /**
+   * Current execution target plus whether the conversation metadata exists.
+   * Only a missing conversation maps to `exists: false`; other read errors
+   * (corrupt YAML, IO) propagate so callers fail closed.
+   */
+  async getTarget(
+    conversationId: string,
+  ): Promise<{ exists: boolean; target: ConversationTarget | null }> {
+    let meta: AgentConversation;
+    try {
+      meta = await this.readMeta(conversationId);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'not_found') {
+        return { exists: false, target: null };
+      }
+      throw error;
+    }
+    return { exists: true, target: meta.target ?? null };
+  }
+
+  /**
+   * Bind or rebind the conversation's execution target. The target must exist
+   * and pass server-side validation. Rebinding appends to target_history.jsonl
+   * and advances the open recommendation (accepted / superseded).
+   */
+  async setTarget(
+    conversationId: string,
+    input: SetTargetInternalInput,
+  ): Promise<ConversationDetail> {
+    await this.readMeta(conversationId);
+    const { kind, id } = input;
+    const resolved = await this.options.service.startCandidates({
+      targets: [{ kind, id }],
+      limit: 1,
+    });
+    const candidate = resolved.candidates[0];
+    if (!candidate) {
+      throw new AppError('bad_request', `${kind} not found: ${id}`, {
+        reason: 'target_not_found',
+        kind,
+        id,
+      });
+    }
+    if (!candidate.valid) {
+      throw new AppError(
+        'state_conflict',
+        `${kind} "${id}" is not valid; fix its validation errors before binding it`,
+        {
+          reason: 'target_invalid',
+          kind,
+          id,
+          validation: candidate.validation,
+        },
+        409,
+      );
+    }
+    const next: ConversationTarget = {
+      kind,
+      id,
+      name: candidate.name,
+      revision: candidate.revision,
+    };
+    await this.enqueueState(conversationId, async () => {
+      const meta = await this.readMeta(conversationId);
+      const previous = meta.target ?? null;
+      const changed =
+        !previous ||
+        previous.kind !== next.kind ||
+        previous.id !== next.id ||
+        previous.revision !== next.revision;
+      const now = new Date().toISOString();
+      if (changed) {
+        meta.target = next;
+        meta.updated_at = now;
+        await this.writeMeta(meta);
+        try {
+          await this.appendTargetHistory(conversationId, {
+            at: now,
+            from: previous,
+            to: next,
+            source: input.source,
+          });
+        } catch (error) {
+          this.options.log?.('target_history append failed', {
+            conversationId,
+            error: String((error as Error).message ?? error),
+          });
+        }
+      }
+      try {
+        const open = currentOpenRecommendation(
+          await this.readRecommendations(conversationId),
+        );
+        if (open) {
+          const accepts =
+            input.recommendationId === open.id &&
+            open.candidates.some(
+              (item) => item.kind === next.kind && item.id === next.id,
+            );
+          const decided = now;
+          await this.appendRecommendation(conversationId, {
+            ...open,
+            status: accepts ? 'accepted' : 'superseded',
+            decided_at: decided,
+          });
+        }
+      } catch (error) {
+        this.options.log?.('recommendation append failed', {
+          conversationId,
+          error: String((error as Error).message ?? error),
+        });
+      }
+    });
+    this.notify(conversationId);
+    return this.getConversation(conversationId);
+  }
+
+  /** Remove the current binding. The change is recorded in target_history.jsonl. */
+  async clearTarget(
+    conversationId: string,
+    input: { source?: ConversationTargetSource } = {},
+  ): Promise<ConversationDetail> {
+    await this.readMeta(conversationId);
+    await this.enqueueState(conversationId, async () => {
+      const meta = await this.readMeta(conversationId);
+      const previous = meta.target ?? null;
+      if (!previous) return;
+      delete meta.target;
+      const now = new Date().toISOString();
+      meta.updated_at = now;
+      await this.writeMeta(meta);
+      try {
+        await this.appendTargetHistory(conversationId, {
+          at: now,
+          from: previous,
+          to: null,
+          source: input.source ?? 'manual',
+        });
+      } catch (error) {
+        this.options.log?.('target_history append failed', {
+          conversationId,
+          error: String((error as Error).message ?? error),
+        });
+      }
+    });
+    this.notify(conversationId);
+    return this.getConversation(conversationId);
+  }
+
+  /**
+   * Persist a structured recommendation. The server fills name, revision,
+   * validation and entry inputs from the library; unknown or invalid targets
+   * are rejected before anything is written. At most one open recommendation
+   * exists per conversation.
+   */
+  async addRecommendation(
+    conversationId: string,
+    input: AddRecommendationInput,
+  ): Promise<ConversationRecommendation> {
+    await this.readMeta(conversationId);
+    const rawCandidates = Array.isArray(input.candidates) ? input.candidates : [];
+    if (rawCandidates.length < 1 || rawCandidates.length > 3) {
+      throw new AppError('bad_request', 'candidates must contain 1 to 3 items');
+    }
+    if (input.note !== undefined && input.note !== null && input.note.length > 500) {
+      throw new AppError('bad_request', 'note must be at most 500 characters');
+    }
+    const seen = new Set<string>();
+    const requested: Array<{ kind: ConversationTargetKind; id: string; reason: string }> = [];
+    for (const item of rawCandidates) {
+      if (item?.kind !== 'workflow' && item?.kind !== 'blueprint') {
+        throw new AppError('bad_request', 'candidate kind must be workflow or blueprint');
+      }
+      if (typeof item.id !== 'string' || !item.id.trim()) {
+        throw new AppError('bad_request', 'candidate id must not be empty');
+      }
+      if (typeof item.reason !== 'string' || !item.reason.trim()) {
+        throw new AppError('bad_request', 'candidate reason is required');
+      }
+      if (item.reason.length > 500) {
+        throw new AppError('bad_request', 'candidate reason must be at most 500 characters');
+      }
+      const key = `${item.kind}\u0000${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requested.push({ kind: item.kind, id: item.id, reason: item.reason });
+    }
+    const resolved = await this.options.service.startCandidates({
+      targets: requested.map((item) => ({ kind: item.kind, id: item.id })),
+      limit: requested.length,
+    });
+    const byKey = new Map(
+      resolved.candidates.map((candidate) => [
+        `${candidate.kind}\u0000${candidate.id}`,
+        candidate,
+      ]),
+    );
+    // Preserve the caller's order: the first candidate is the primary one.
+    const candidates: RecommendationCandidate[] = [];
+    for (const item of requested) {
+      const found = byKey.get(`${item.kind}\u0000${item.id}`);
+      if (!found) {
+        throw new AppError('bad_request', `${item.kind} not found: ${item.id}`, {
+          reason: 'target_not_found',
+          kind: item.kind,
+          id: item.id,
+        });
+      }
+      if (!found.valid) {
+        throw new AppError(
+          'state_conflict',
+          `${item.kind} "${item.id}" is not valid and cannot be recommended`,
+          {
+            reason: 'target_invalid',
+            kind: item.kind,
+            id: item.id,
+            validation: found.validation,
+          },
+          409,
+        );
+      }
+      candidates.push({
+        kind: item.kind,
+        id: item.id,
+        name: found.name,
+        revision: found.revision,
+        reason: item.reason,
+        entry_inputs: found.entry_inputs.map((entry) => ({ ...entry })),
+        entry_inputs_status: found.entry_inputs_status,
+      });
+    }
+    const note = input.note ?? null;
+    const record = await this.enqueueState(conversationId, async () => {
+      const now = new Date().toISOString();
+      const open = currentOpenRecommendation(await this.readRecommendations(conversationId));
+      if (open) {
+        await this.appendRecommendation(conversationId, {
+          ...open,
+          status: 'superseded',
+          decided_at: now,
+        });
+      }
+      const created: ConversationRecommendation = {
+        id: `rec-${randomBytes(6).toString('hex')}`,
+        at: now,
+        status: 'open',
+        candidates,
+        ...(note !== null ? { note } : {}),
+      };
+      await this.appendRecommendation(conversationId, created);
+      return created;
+    });
+    this.notify(conversationId);
+    return record;
+  }
+
+  /** Close the current open recommendation with status `dismissed`. */
+  async dismissRecommendation(
+    conversationId: string,
+    recommendationId: string,
+  ): Promise<ConversationDetail> {
+    await this.readMeta(conversationId);
+    await this.enqueueState(conversationId, async () => {
+      const records = await this.readRecommendations(conversationId);
+      const current = latestRecommendations(records).get(recommendationId);
+      if (!current) {
+        throw new AppError('not_found', `recommendation not found: ${recommendationId}`, undefined, 404);
+      }
+      if (current.status !== 'open') {
+        throw new AppError(
+          'state_conflict',
+          `recommendation ${recommendationId} is not open (status: ${current.status})`,
+          { status: current.status },
+          409,
+        );
+      }
+      await this.appendRecommendation(conversationId, {
+        ...current,
+        status: 'dismissed',
+        decided_at: new Date().toISOString(),
+      });
+    });
+    this.notify(conversationId);
+    return this.getConversation(conversationId);
+  }
+
+  /** Record a project created or started from this conversation (FR-10). */
+  async addProjectRef(conversationId: string, projectId: string): Promise<void> {
+    await this.enqueueState(conversationId, async () => {
+      const meta = await this.readMeta(conversationId);
+      const projects = meta.projects ?? [];
+      if (projects.includes(projectId)) return;
+      meta.projects = [...projects, projectId].slice(-200);
+      meta.updated_at = new Date().toISOString();
+      await this.writeMeta(meta);
+    });
+    this.notify(conversationId);
   }
 
   /** Registered runtimes that declare conversation support, in selector order. */
@@ -474,13 +888,25 @@ export class ConversationManager {
       `2. **Recommend or assemble a workflow for the owner's need.** From the owner's description and the current library, check whether an existing Workflow or Blueprint already fits. If one does, proactively recommend it and offer to run it. Otherwise analyze the available Agents and Skills together with relevant MCP servers, then reuse suitable assets or create the missing ones and assemble a suitable Workflow or Blueprint. When the owner wants the work executed, create a project from it and start it.`,
       'To start a workflow from this conversation, load `brook-start-workflow` with brook_load_skill, list candidates with brook_workflow_candidates, then start with brook_project_start. Never infer validation state or required input paths yourself.',
       '',
+      '## Execution target for this conversation',
+      '',
+      ...(meta.target
+        ? [
+            `- This conversation is bound to ${meta.target.kind} \`${meta.target.id}\` (revision ${meta.target.revision}). Use only this target with brook_project_start / brook_create_project. To run a different Workflow or Blueprint, tell the owner which one and why; only after the owner confirms, call brook_bind_target, then start.`,
+          ]
+        : [
+            '- No Workflow or Blueprint is bound to this conversation yet. brook_project_start and brook_create_project are rejected until a target is bound. Call brook_workflow_candidates, then brook_recommend_workflow so the owner can accept a recommendation.',
+          ]),
+      '',
       '### Recommend a suitable workflow proactively',
       '',
-      "- Match the owner's goal or request against existing Workflows and Blueprints after reading the library, even when the owner did not explicitly ask for a workflow or a recommendation. Proactively name the best fit and explain in one or two sentences which Agents or steps cover the need.",
+      "- Match the owner's goal or request against existing Workflows and Blueprints after reading the library, even when the owner did not explicitly ask for a workflow or a recommendation. Proactively name the best fit, explain in one or two sentences which Agents or steps cover the need, and submit it with brook_recommend_workflow (at most three candidates; the first one is your primary choice). A recommendation that only appears in text gives the owner no card to accept.",
       '- Read every recommended Workflow or Blueprint with brook_get first and confirm its validation state and referenced Agents before recommending it. Never recommend from the name alone.',
       '- When several candidates fit, compare at most three, state your recommendation and the main trade-off, and do not dump the whole library.',
       '- If the closest Workflow only partly fits, say what is missing and offer to use it as-is or extend it; do not silently change library assets.',
-      '- If nothing fits, say so and briefly outline the Workflow or Blueprint you would assemble from the available Agents and Skills.',
+      '- If nothing fits, say so and briefly outline the Workflow or Blueprint you would assemble from the available Agents and Skills. Ask the owner explicitly whether to assemble a new Workflow or Blueprint, naming the Agents, Skills and MCP servers you would reuse or create; create or modify nothing before the owner agrees.',
+      '- After the owner agrees to a new or changed target, build it with the existing brook tools, validate it, bind it with brook_bind_target (source: generated), then start it with brook_project_start.',
+      '- Execution only goes through the bound Workflow or Blueprint: call brook_project_start or brook_create_project with the bound target. Never start a different Workflow or Blueprint without the owner confirming the change and brook_bind_target succeeding first.',
       "- Offer to create and start a project from the recommended Workflow or Blueprint, but wait for the owner's confirmation before creating or starting it unless the owner already asked to execute. Do not create or modify assets merely to make a recommendation.",
       '',
       '### Analyze assets before assembling',

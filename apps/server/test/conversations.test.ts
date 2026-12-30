@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type {
   ConversationDetail,
@@ -26,6 +26,7 @@ interface Harness {
   app: FastifyInstance;
   service: ProductService;
   conversations: ConversationManager;
+  hub: SseHub;
   runtimes: AgentRuntimeRegistry;
   appDataDir: string;
   close: () => Promise<void>;
@@ -62,6 +63,7 @@ async function setup(
     app,
     service,
     conversations,
+    hub,
     runtimes,
     appDataDir: dir,
     close: async () => {
@@ -608,6 +610,14 @@ describe('Agent conversations', () => {
     const overview = await call('brook_overview', {});
     expect((overview.json() as { ok: boolean; result: { counts: { skills: number } } }).result.counts.skills).toBeGreaterThanOrEqual(1);
 
+    // FR-8: a conversation-scoped project must use the bound target.
+    const bound = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development' },
+    });
+    expect(bound.statusCode).toBe(200);
+
     const projectResult = await call('brook_create_project', {
       name: 'Agent-created project',
       workflowId: 'requirements-development',
@@ -743,6 +753,593 @@ describe('Agent conversations', () => {
     });
     expect(created.statusCode).toBe(400);
     expect(created.json().error.message).toMatch(/runtime/i);
+  });
+});
+
+
+function sampleWorkflow(id: string, name: string) {
+  return {
+    schema: 'workflow-definition/v2',
+    id,
+    name,
+    revision: 1,
+    agents: ['requirement-intake'],
+    edges: [],
+    coordinator: {
+      agent: 'fake',
+      prompt: 'Diagnose failures.',
+      timeout_seconds: 30,
+      budget: { max_calls: 3 },
+    },
+  };
+}
+
+async function createWorkflow(
+  conversations: ConversationManager,
+  id: string,
+  name: string,
+): Promise<void> {
+  await conversations.executeTool('brook_create', {
+    kind: 'workflows',
+    value: sampleWorkflow(id, name),
+  });
+}
+
+async function readJsonl<T = Record<string, unknown>>(file: string): Promise<T[]> {
+  const raw = await readFile(file, 'utf8').catch(() => '');
+  return raw
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as T);
+}
+
+describe('Conversation execution target (FR-3)', () => {
+  it('binds a valid workflow and persists it in conversation.yaml (AC-3.1)', async () => {
+    const { app, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development' },
+    });
+    expect(res.statusCode).toBe(200);
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.target).toMatchObject({
+      kind: 'workflow',
+      id: 'requirements-development',
+      name: 'Requirements Development',
+    });
+    expect(detail.target?.revision).toBeGreaterThan(0);
+    const yaml = await readFile(
+      path.join(appDataDir, 'conversations', conversation.id, 'conversation.yaml'),
+      'utf8',
+    );
+    expect(yaml).toContain('target:');
+    expect(yaml).toContain('requirements-development');
+    const history = await readJsonl(
+      path.join(appDataDir, 'conversations', conversation.id, 'target_history.jsonl'),
+    );
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      from: null,
+      to: { kind: 'workflow', id: 'requirements-development' },
+      source: 'manual',
+    });
+  });
+
+  it('rejects unknown ids, unknown kinds and leaves conversation.yaml unchanged (AC-3.2)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    await createWorkflow(conversations, 'existing-flow', 'Existing Flow');
+    const conversation = await createConversation(app);
+    const yamlPath = path.join(appDataDir, 'conversations', conversation.id, 'conversation.yaml');
+    const before = await readFile(yamlPath, 'utf8');
+
+    const unknownId = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'ghost' },
+    });
+    expect(unknownId.statusCode).toBe(400);
+    expect((unknownId.json() as { error: { code: string } }).error.code).toBe('bad_request');
+
+    const unknownKind = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'agent', id: 'existing-flow' },
+    });
+    expect(unknownKind.statusCode).toBe(400);
+
+    const missingConversation = await app.inject({
+      method: 'POST',
+      url: '/api/conversations/conv-doesnotexist/target',
+      payload: { kind: 'workflow', id: 'existing-flow' },
+    });
+    expect(missingConversation.statusCode).toBe(404);
+
+    expect(await readFile(yamlPath, 'utf8')).toBe(before);
+  });
+
+  it('rejects a target whose validation.valid is false without changing the target (AC-3.3)', async () => {
+    const { app, appDataDir } = await setup();
+    await fs.writeFile(
+      path.join(appDataDir, 'workflows', 'broken-flow.yaml'),
+      [
+        'schema: workflow-definition/v2',
+        'id: broken-flow',
+        'name: Broken Flow',
+        'revision: 1',
+        'agents:',
+        '  - missing-agent',
+        'edges: []',
+        'coordinator:',
+        '  agent: fake',
+        '  prompt: Diagnose.',
+        '  timeout_seconds: 30',
+        '  budget:',
+        '    max_calls: 3',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const conversation = await createConversation(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'broken-flow' },
+    });
+    expect([400, 409]).toContain(res.statusCode);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('state_conflict');
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.target).toBeNull();
+  });
+
+  it('appends history on rebinding and skips duplicates (AC-3.4)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    await createWorkflow(conversations, 'flow-one', 'Flow One');
+    await createWorkflow(conversations, 'flow-two', 'Flow Two');
+    const conversation = await createConversation(app);
+    const historyPath = path.join(
+      appDataDir,
+      'conversations',
+      conversation.id,
+      'target_history.jsonl',
+    );
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'flow-one' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'flow-two' },
+    });
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.target?.id).toBe('flow-two');
+    let history = await readJsonl<{
+      from: { id: string } | null;
+      to: { id: string } | null;
+      source: string;
+    }>(historyPath);
+    expect(history).toHaveLength(2);
+    expect(history[1].from?.id).toBe('flow-one');
+    expect(history[1].to?.id).toBe('flow-two');
+
+    // Binding the same target again writes no history line.
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'flow-two' },
+    });
+    history = await readJsonl<{ from: { id: string } | null; to: { id: string } | null }>(
+      historyPath,
+    );
+    expect(history).toHaveLength(2);
+  });
+
+  it('keeps the stored target readable after the target is deleted (AC-3.5)', async () => {
+    const { app, conversations } = await setup();
+    const created = (await conversations.executeTool('brook_create', {
+      kind: 'workflows',
+      value: sampleWorkflow('temp-flow', 'Temp Flow'),
+    })) as { id: string; revision: number };
+    const conversation = await createConversation(app);
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: created.id },
+    });
+    await conversations.executeTool('brook_delete', {
+      kind: 'workflows',
+      id: created.id,
+      revision: created.revision,
+    });
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/conversations/${conversation.id}`,
+    });
+    expect(res.statusCode).toBe(200);
+    const detail = res.json() as ConversationDetail;
+    expect(detail.target).toMatchObject({ kind: 'workflow', id: 'temp-flow' });
+  });
+
+  it('returns target: null for legacy conversation files (AC-3.6)', async () => {
+    const { app, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    const id = conversation.id;
+    await fs.writeFile(
+      path.join(appDataDir, 'conversations', id, 'conversation.yaml'),
+      [
+        'schema: agent-conversation/v1',
+        `id: ${id}`,
+        'runtime: fake',
+        'model: fake-chat',
+        'created_at: 2026-01-01T00:00:00.000Z',
+        'updated_at: 2026-01-01T00:00:00.000Z',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/conversations' })
+    ).json() as { conversations: ConversationSummary[] };
+    expect(list.conversations[0].target).toBeNull();
+    expect(list.conversations[0].projects).toEqual([]);
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${id}` })
+    ).json() as ConversationDetail;
+    expect(detail.target).toBeNull();
+    expect(detail.open_recommendation).toBeNull();
+  });
+
+  it('broadcasts conversation.changed after a binding change (AC-3.7)', async () => {
+    const { app, hub } = await setup();
+    const conversation = await createConversation(app);
+    const broadcast = vi.spyOn(hub, 'broadcast');
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(broadcast.mock.calls.some(([event]) =>
+      event.type === 'conversation.changed' &&
+      'conversationId' in event &&
+      event.conversationId === conversation.id,
+    )).toBe(true);
+  });
+
+  it('restores the target from disk after a restart (AC-3.8)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'brook-target-restart-'));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const first = await setup(root);
+    const conversation = await createConversation(first.app);
+    await first.app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development' },
+    });
+    await first.close();
+    const second = await setup(root);
+    const detail = (
+      await second.app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.target).toMatchObject({
+      kind: 'workflow',
+      id: 'requirements-development',
+    });
+  });
+
+  it('clears a binding and records it in history (DELETE target)', async () => {
+    const { app, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development' },
+    });
+    const cleared = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: {},
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect((cleared.json() as ConversationDetail).target).toBeNull();
+    const history = await readJsonl(
+      path.join(appDataDir, 'conversations', conversation.id, 'target_history.jsonl'),
+    );
+    expect(history).toHaveLength(2);
+    expect(history[1]).toMatchObject({ to: null });
+  });
+
+  it('serializes concurrent bindings without corrupting state', async () => {
+    const { app, conversations } = await setup();
+    await createWorkflow(conversations, 'flow-a', 'Flow A');
+    await createWorkflow(conversations, 'flow-b', 'Flow B');
+    const conversation = await createConversation(app);
+    const results = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/target`,
+        payload: { kind: 'workflow', id: 'flow-a' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/target`,
+        payload: { kind: 'workflow', id: 'flow-b' },
+      }),
+    ]);
+    for (const res of results) expect(res.statusCode).toBe(200);
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(['flow-a', 'flow-b']).toContain(detail.target?.id);
+  });
+});
+
+describe('Conversation recommendations (FR-6)', () => {
+  it('stores an open recommendation filled from the library (AC-6.1)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    const candidates = (await conversations.executeTool(
+      'brook_workflow_candidates',
+      {},
+      { conversationId: conversation.id },
+    )) as { candidates: Array<{ kind: string; id: string; name: string; revision: number }> };
+    const target = candidates.candidates.find((item) => item.id === 'requirements-development')!;
+    const result = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      {
+        candidates: [
+          { kind: 'workflow', id: 'requirements-development', reason: 'Matches the request.' },
+        ],
+      },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string; status: string; candidates: Array<Record<string, unknown>> } };
+    expect(result.recommendation.status).toBe('open');
+    expect(result.recommendation.id).toMatch(/^rec-[a-f0-9]{12}$/);
+    expect(result.recommendation.candidates[0]).toMatchObject({
+      kind: 'workflow',
+      id: target.id,
+      name: target.name,
+      revision: target.revision,
+      reason: 'Matches the request.',
+    });
+    expect(Array.isArray(result.recommendation.candidates[0].entry_inputs)).toBe(true);
+
+    const lines = await readJsonl(
+      path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl'),
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ id: result.recommendation.id, status: 'open' });
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.open_recommendation?.id).toBe(result.recommendation.id);
+  });
+
+  it('rejects unknown or invalid recommendation targets without writing (AC-6.2)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    await fs.writeFile(
+      path.join(appDataDir, 'workflows', 'broken-flow.yaml'),
+      [
+        'schema: workflow-definition/v2',
+        'id: broken-flow',
+        'name: Broken Flow',
+        'revision: 1',
+        'agents:',
+        '  - missing-agent',
+        'edges: []',
+        'coordinator:',
+        '  agent: fake',
+        '  prompt: Diagnose.',
+        '  timeout_seconds: 30',
+        '  budget:',
+        '    max_calls: 3',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const conversation = await createConversation(app);
+    const file = path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl');
+    await expect(
+      conversations.executeTool(
+        'brook_recommend_workflow',
+        { candidates: [{ kind: 'workflow', id: 'ghost', reason: 'nope' }] },
+        { conversationId: conversation.id },
+      ),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(
+      conversations.executeTool(
+        'brook_recommend_workflow',
+        { candidates: [{ kind: 'workflow', id: 'broken-flow', reason: 'nope' }] },
+        { conversationId: conversation.id },
+      ),
+    ).rejects.toMatchObject({ code: 'state_conflict' });
+    expect(await readJsonl(file)).toHaveLength(0);
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.open_recommendation).toBeNull();
+  });
+
+  it('accepts a recommendation with Use and preserves candidate order (AC-6.3)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    await createWorkflow(conversations, 'aaaa-first', 'Zeta Flow');
+    const conversation = await createConversation(app);
+    // Intentionally pass a name-later candidate first so the server's
+    // alphabetical re-sort cannot be mistaken for the caller's order.
+    const result = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      {
+        candidates: [
+          { kind: 'workflow', id: 'aaaa-first', reason: 'Primary choice.' },
+          { kind: 'workflow', id: 'requirements-development', reason: 'Alternative.' },
+        ],
+      },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string; candidates: Array<{ id: string }> } };
+    expect(result.recommendation.candidates.map((item) => item.id)).toEqual([
+      'aaaa-first',
+      'requirements-development',
+    ]);
+
+    const bound = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: {
+        kind: 'workflow',
+        id: 'requirements-development',
+        recommendationId: result.recommendation.id,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    const detail = bound.json() as ConversationDetail;
+    expect(detail.target?.id).toBe('requirements-development');
+    expect(detail.open_recommendation).toBeNull();
+    const lines = await readJsonl<{ status: string; decided_at?: string }>(
+      path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl'),
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[1].status).toBe('accepted');
+    expect(lines[1].decided_at).toBeTruthy();
+  });
+
+  it('dismisses a recommendation without binding or creating projects (AC-6.4)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    const result = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      {
+        candidates: [
+          { kind: 'workflow', id: 'requirements-development', reason: 'Fits.' },
+        ],
+      },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string } };
+    const projectsBefore = (await conversations.executeTool('brook_list', { kind: 'projects' })) as unknown[];
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/recommendations/${result.recommendation.id}/dismiss`,
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    const detail = res.json() as ConversationDetail;
+    expect(detail.target).toBeNull();
+    expect(detail.open_recommendation).toBeNull();
+    const lines = await readJsonl<{ status: string }>(
+      path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl'),
+    );
+    expect(lines[lines.length - 1].status).toBe('dismissed');
+    const projectsAfter = (await conversations.executeTool('brook_list', { kind: 'projects' })) as unknown[];
+    expect(projectsAfter.length).toBe(projectsBefore.length);
+
+    // A dismissed recommendation cannot be dismissed again.
+    const again = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/recommendations/${result.recommendation.id}/dismiss`,
+      payload: {},
+    });
+    expect(again.statusCode).toBe(409);
+    const missing = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/recommendations/rec-000000000000/dismiss`,
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it('keeps at most one open recommendation, superseding the previous one (AC-6.6)', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    await createWorkflow(conversations, 'flow-one', 'Flow One');
+    const conversation = await createConversation(app);
+    const first = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      { candidates: [{ kind: 'workflow', id: 'flow-one', reason: 'First.' }] },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string } };
+    const second = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      {
+        candidates: [
+          { kind: 'workflow', id: 'requirements-development', reason: 'Second.' },
+        ],
+      },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string } };
+    const lines = await readJsonl<{ id: string; status: string }>(
+      path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl'),
+    );
+    expect(lines.map((line) => `${line.id}:${line.status}`)).toEqual([
+      `${first.recommendation.id}:open`,
+      `${first.recommendation.id}:superseded`,
+      `${second.recommendation.id}:open`,
+    ]);
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.open_recommendation?.id).toBe(second.recommendation.id);
+    const folded = new Map(lines.map((line) => [line.id, line.status]));
+    expect([...folded.values()].filter((status) => status === 'open')).toHaveLength(1);
+  });
+
+  it('supersedes an open recommendation when a different target is bound manually', async () => {
+    const { app, conversations, appDataDir } = await setup();
+    const conversation = await createConversation(app);
+    const result = (await conversations.executeTool(
+      'brook_recommend_workflow',
+      {
+        candidates: [
+          { kind: 'workflow', id: 'requirements-development', reason: 'Fits.' },
+        ],
+      },
+      { conversationId: conversation.id },
+    )) as { recommendation: { id: string } };
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/target`,
+      payload: { kind: 'workflow', id: 'requirements-development', source: 'manual' },
+    });
+    const lines = await readJsonl<{ id: string; status: string }>(
+      path.join(appDataDir, 'conversations', conversation.id, 'recommendations.jsonl'),
+    );
+    expect(lines[lines.length - 1]).toMatchObject({
+      id: result.recommendation.id,
+      status: 'superseded',
+    });
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.open_recommendation).toBeNull();
+  });
+});
+
+describe('Conversation project references (FR-10)', () => {
+  it('records each project once and survives restart (AC-10.1 / AC-10.2)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'brook-conv-projects-'));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const first = await setup(root);
+    const conversation = await createConversation(first.app);
+    await first.conversations.addProjectRef(conversation.id, 'prj_one');
+    await first.conversations.addProjectRef(conversation.id, 'prj_two');
+    await first.conversations.addProjectRef(conversation.id, 'prj_two');
+    const detail = (
+      await first.app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.projects).toEqual(['prj_one', 'prj_two']);
+    await first.close();
+
+    const second = await setup(root);
+    const reloaded = (
+      await second.app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(reloaded.projects).toEqual(['prj_one', 'prj_two']);
   });
 });
 

@@ -214,6 +214,32 @@ export interface StartCandidateQuery {
   query?: string;
   /** Default 10, maximum 20. */
   limit?: number;
+  /** Restrict the result to these (kind, id) pairs. Empty means no restriction. */
+  targets?: Array<{ kind: 'workflow' | 'blueprint'; id: string }>;
+}
+
+/**
+ * Candidate search terms: whitespace-split, lowercased. The same terms back
+ * `startCandidates` and the read-only Component projection so both match the
+ * same way.
+ */
+export function startSearchTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((term) => term.length > 0);
+}
+
+/** True when every term occurs in `id name description` (case-insensitive). */
+export function matchesStartTerms(
+  terms: string[],
+  id: string,
+  name: string,
+  description?: string,
+): boolean {
+  if (terms.length === 0) return true;
+  const haystack = `${id} ${name} ${description ?? ''}`.toLowerCase();
+  return terms.every((term) => haystack.includes(term));
 }
 
 export interface StartCandidate {
@@ -865,14 +891,14 @@ export class ProductService {
       throw badRequest('limit must be an integer between 1 and 20');
     }
     const terms = query
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((term) => term.length > 0);
-    const matches = (id: string, name: string, description?: string): boolean => {
-      if (terms.length === 0) return true;
-      const haystack = `${id} ${name} ${description ?? ''}`.toLowerCase();
-      return terms.every((term) => haystack.includes(term));
-    };
+      ? startSearchTerms(query)
+      : [];
+    const matches = (id: string, name: string, description?: string): boolean =>
+      matchesStartTerms(terms, id, name, description);
+    const targetFilter =
+      input.targets && input.targets.length > 0
+        ? new Set(input.targets.map((target) => `${target.kind}\u0000${target.id}`))
+        : undefined;
     const [workflows, blueprints] = await Promise.all([
       this.listWorkflows(),
       this.listBlueprints(),
@@ -888,6 +914,7 @@ export class ProductService {
     const bases: CandidateBase[] = [];
     for (const workflow of workflows) {
       if (!matches(workflow.id, workflow.name, workflow.description)) continue;
+      if (targetFilter && !targetFilter.has(`workflow\u0000${workflow.id}`)) continue;
       bases.push({
         kind: 'workflow',
         id: workflow.id,
@@ -899,6 +926,7 @@ export class ProductService {
     }
     for (const blueprint of blueprints) {
       if (!matches(blueprint.id, blueprint.name, blueprint.description)) continue;
+      if (targetFilter && !targetFilter.has(`blueprint\u0000${blueprint.id}`)) continue;
       bases.push({
         kind: 'blueprint',
         id: blueprint.id,

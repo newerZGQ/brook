@@ -1,0 +1,22 @@
+{
+  "schema": "recommendation-golden/v1",
+  "description": "Minimal deterministic baseline for FR-12. Outputs are produced by the server candidate search (startCandidates), not a live model. Samples and thresholds are provisional until the owner confirms them (technical design Q-12).",
+  "samples": [
+    {
+      "input": "requirements development",
+      "expect": { "kind": "workflow", "id": "requirements-development" }
+    },
+    {
+      "input": "requirements",
+      "expect": { "kind": "workflow", "id": "requirements-development" }
+    },
+    {
+      "input": "translate the quarterly report into french",
+      "expect": "clarify"
+    },
+    {
+      "input": "compose a poem about autumn",
+      "expect": "generate"
+    }
+  ]
+}

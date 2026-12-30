@@ -1013,7 +1013,9 @@ describe('internal conversation tool bridge for the new tools', () => {
     );
     expect(names).toContain('brook_workflow_candidates');
     expect(names).toContain('brook_project_start');
-    expect(names).toHaveLength(19);
+    expect(names).toContain('brook_recommend_workflow');
+    expect(names).toContain('brook_bind_target');
+    expect(names).toHaveLength(21);
 
     const callTool = (tool: string, args: Record<string, unknown>) =>
       harness.app.inject({
@@ -1028,6 +1030,14 @@ describe('internal conversation tool bridge for the new tools', () => {
     expect(
       (candidateRes.json() as { result: CandidatesResult }).result.candidates.length,
     ).toBeGreaterThanOrEqual(1);
+
+    // FR-8 / AC-8.1: bind the conversation target before starting a project.
+    const bindRes = await callTool('brook_bind_target', {
+      kind: 'workflow',
+      id: 'requirements-development',
+      source: 'manual',
+    });
+    expect((bindRes.json() as { ok: boolean }).ok).toBe(true);
 
     const args = {
       workflowId: 'requirements-development',
@@ -1094,5 +1104,332 @@ describe('start project file conflicts for parameters', () => {
       .getProjectFiles(created.id)
       .read('inputs/params.json');
     expect(JSON.parse(params.content ?? '').tone).toBe('casual');
+  });
+});
+
+async function createRealConversation(harness: Harness): Promise<string> {
+  const created = await harness.app.inject({
+    method: 'POST',
+    url: '/api/conversations',
+    payload: { runtime: 'fake', model: 'fake-chat' },
+  });
+  expect(created.statusCode).toBe(200);
+  return (created.json() as { id: string }).id;
+}
+
+async function bindConversation(
+  harness: Harness,
+  conversationId: string,
+  workflowId: string,
+): Promise<void> {
+  const res = await harness.app.inject({
+    method: 'POST',
+    url: `/api/conversations/${conversationId}/target`,
+    payload: { kind: 'workflow', id: workflowId },
+  });
+  expect(res.statusCode).toBe(200);
+}
+
+async function createSimpleWorkflow(
+  harness: Harness,
+  id: string,
+  name: string,
+): Promise<{ id: string; revision: number }> {
+  return call<{ id: string; revision: number }>(harness, 'brook_create', {
+    kind: 'workflows',
+    value: {
+      schema: 'workflow-definition/v2',
+      id,
+      name,
+      revision: 1,
+      agents: ['requirement-intake'],
+      edges: [],
+      coordinator: {
+        agent: 'fake',
+        prompt: 'Diagnose failures.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+      },
+    },
+  });
+}
+
+describe('conversation execution target enforcement (FR-8)', () => {
+  it('allows a bound target, rejects a mismatch and an unbound conversation (AC-8.1 / AC-8.2 / AC-8.3)', async () => {
+    const harness = await setup();
+    const conversationId = await createRealConversation(harness);
+    await expect(
+      startProject(harness, {
+        workflowId: 'requirements-development',
+        name: 'Unbound Start',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      }, conversationId),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: { reason: 'target_unbound' },
+    });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+
+    await bindConversation(harness, conversationId, 'requirements-development');
+    await expect(
+      startProject(harness, {
+        workflowId: 'other-flow',
+        name: 'Mismatch Start',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      }, conversationId),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: {
+        reason: 'target_mismatch',
+        bound: { kind: 'workflow', id: 'requirements-development' },
+        requested: { kind: 'workflow', id: 'other-flow' },
+      },
+    });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+
+    const started = await startProject(harness, {
+      workflowId: 'requirements-development',
+      name: 'Bound Start',
+      files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+    }, conversationId);
+    expect(started.project_id).toMatch(/^prj_/);
+    expect(await harness.service.listProjects()).toHaveLength(1);
+
+    // FR-10 / AC-10.1: the started project is recorded on the conversation.
+    const detail = (
+      await harness.app.inject({ method: 'GET', url: `/api/conversations/${conversationId}` })
+    ).json() as { projects: string[] };
+    expect(detail.projects).toContain(started.project_id);
+  });
+
+  it('applies the same rule to brook_create_project (AC-8.4)', async () => {
+    const harness = await setup();
+    const conversationId = await createRealConversation(harness);
+    await bindConversation(harness, conversationId, 'requirements-development');
+
+    await expect(
+      call(harness, 'brook_create_project', {
+        name: 'Mismatch Create',
+        workflowId: 'other-flow',
+      }, conversationId),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: { reason: 'target_mismatch' },
+    });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+
+    const created = await call<{ project: { id: string } }>(
+      harness,
+      'brook_create_project',
+      { name: 'Bound Create', workflowId: 'requirements-development' },
+      conversationId,
+    );
+    expect(created.project.id).toMatch(/^prj_/);
+    expect(await harness.service.listProjects()).toHaveLength(1);
+    expect(harness.service.getProjectSnapshot(created.project.id).project.started_at).toBeNull();
+  });
+
+  it('keeps the existing behavior without a conversation context (AC-8.5)', async () => {
+    const harness = await setup();
+    const result = (await harness.conversations.executeTool(
+      'brook_project_start',
+      {
+        workflowId: 'requirements-development',
+        name: 'No Conversation Context',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      },
+      {},
+    )) as StartResult;
+    expect(result.project_id).toMatch(/^prj_/);
+    expect(await harness.service.listProjects()).toHaveLength(1);
+  });
+
+  it('rejects when the bound target is missing or invalid (AC-8.7)', async () => {
+    const harness = await setup();
+    const created = await createSimpleWorkflow(harness, 'bound-flow', 'Bound Flow');
+    const conversationId = await createRealConversation(harness);
+    await bindConversation(harness, conversationId, 'bound-flow');
+
+    await call(harness, 'brook_delete', {
+      kind: 'workflows',
+      id: created.id,
+      revision: created.revision,
+    });
+    await expect(
+      startProject(harness, {
+        workflowId: 'bound-flow',
+        name: 'Deleted Target',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      }, conversationId),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: { reason: 'target_unavailable' },
+    });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+
+    // An invalid target is also rejected.
+    await createSimpleWorkflow(harness, 'invalid-later', 'Invalid Later');
+    const second = await createRealConversation(harness);
+    await bindConversation(harness, second, 'invalid-later');
+    await fs.writeFile(
+      path.join(harness.appDataDir, 'workflows', 'invalid-later.yaml'),
+      [
+        'schema: workflow-definition/v2',
+        'id: invalid-later',
+        'name: Invalid Later',
+        'revision: 1',
+        'agents:',
+        '  - missing-agent',
+        'edges: []',
+        'coordinator:',
+        '  agent: fake',
+        '  prompt: Diagnose.',
+        '  timeout_seconds: 30',
+        '  budget:',
+        '    max_calls: 3',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await expect(
+      startProject(harness, {
+        workflowId: 'invalid-later',
+        name: 'Invalid Target',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      }, second),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: { reason: 'target_unavailable' },
+    });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+  });
+
+  it('fails closed when conversation metadata is corrupt', async () => {
+    const harness = await setup();
+    await fs.mkdir(path.join(harness.appDataDir, 'conversations', 'conv-brokenyaml1'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(harness.appDataDir, 'conversations', 'conv-brokenyaml1', 'conversation.yaml'),
+      'schema: [not valid yaml\n',
+      'utf8',
+    );
+    await expect(
+      startProject(harness, {
+        workflowId: 'requirements-development',
+        name: 'Corrupt Metadata',
+        files: [{ path: 'inputs/requirement-notes.md', content: 'notes' }],
+      }, 'conv-brokenyaml1'),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await harness.service.listProjects()).toHaveLength(0);
+  });
+
+  it('keeps unknown tools rejected (AC-8.6)', async () => {
+    const harness = await setup();
+    await expect(
+      call(harness, 'brook_shell', { command: 'ls' }, 'conv-start-test'),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+  });
+});
+
+describe('brook_bind_target and brook_recommend_workflow (FR-7 / FR-6)', () => {
+  it('binds a valid target with history and rejects invalid ones (AC-7.2 / AC-7.3)', async () => {
+    const harness = await setup();
+    const conversationId = await createRealConversation(harness);
+    const bound = await call<{
+      target: { kind: string; id: string; name: string; revision: number };
+      changed: boolean;
+    }>(harness, 'brook_bind_target', {
+      kind: 'workflow',
+      id: 'requirements-development',
+      source: 'generated',
+    }, conversationId);
+    expect(bound.target).toMatchObject({
+      kind: 'workflow',
+      id: 'requirements-development',
+    });
+    expect(bound.changed).toBe(true);
+
+    const detail = (
+      await harness.app.inject({ method: 'GET', url: `/api/conversations/${conversationId}` })
+    ).json() as { target: { id: string } | null };
+    expect(detail.target?.id).toBe('requirements-development');
+    const history = await fs.readFile(
+      path.join(
+        harness.appDataDir,
+        'conversations',
+        conversationId,
+        'target_history.jsonl',
+      ),
+      'utf8',
+    );
+    expect(history).toContain('"source":"generated"');
+
+    await fs.writeFile(
+      path.join(harness.appDataDir, 'workflows', 'broken-bind-flow.yaml'),
+      [
+        'schema: workflow-definition/v2',
+        'id: broken-bind-flow',
+        'name: Broken Bind Flow',
+        'revision: 1',
+        'agents:',
+        '  - missing-agent',
+        'edges: []',
+        'coordinator:',
+        '  agent: fake',
+        '  prompt: Diagnose.',
+        '  timeout_seconds: 30',
+        '  budget:',
+        '    max_calls: 3',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await expect(
+      call(harness, 'brook_bind_target', {
+        kind: 'workflow',
+        id: 'broken-bind-flow',
+      }, conversationId),
+    ).rejects.toMatchObject({ code: 'state_conflict' });
+    await expect(
+      call(harness, 'brook_bind_target', {
+        kind: 'workflow',
+        id: 'ghost',
+      }, conversationId),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    const after = (
+      await harness.app.inject({ method: 'GET', url: `/api/conversations/${conversationId}` })
+    ).json() as { target: { id: string } | null };
+    expect(after.target?.id).toBe('requirements-development');
+  });
+
+  it('requires a conversation context for the new tools', async () => {
+    const harness = await setup();
+    await expect(
+      harness.conversations.executeTool('brook_bind_target', {
+        kind: 'workflow',
+        id: 'requirements-development',
+      }, {}),
+    ).rejects.toMatchObject({ code: 'business_precondition' });
+    await expect(
+      harness.conversations.executeTool('brook_recommend_workflow', {
+        candidates: [{ kind: 'workflow', id: 'requirements-development', reason: 'Fits.' }],
+      }, {}),
+    ).rejects.toMatchObject({ code: 'business_precondition' });
+  });
+
+  it('rejects malformed recommendation input', async () => {
+    const harness = await setup();
+    const conversationId = await createRealConversation(harness);
+    await expect(
+      call(harness, 'brook_recommend_workflow', { candidates: [] }, conversationId),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(
+      call(harness, 'brook_recommend_workflow', {
+        candidates: [
+          { kind: 'agent', id: 'x', reason: 'bad kind' },
+        ],
+      }, conversationId),
+    ).rejects.toMatchObject({ code: 'bad_request' });
   });
 });

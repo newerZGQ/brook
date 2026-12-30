@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSettings,
   AssistantSettings,
+  ComponentDetail,
+  ComponentList,
+  ComponentType,
   ContextView,
-  EnvironmentSettings,
-  Blueprint,
   ConversationDetail,
   ConversationSummary,
+  ConversationTargetKind,
+  EnvironmentSettings,
   AgentDefinition,
   ProjectEvent,
   WorkflowDefinition,
@@ -246,6 +249,96 @@ export function useConversation(conversationId: string | undefined) {
       api<ConversationDetail>(`/api/conversations/${encodeURIComponent(conversationId ?? '')}`),
     enabled: !!conversationId,
     refetchInterval: (query) => (query.state.data?.running ? 700 : false),
+  });
+}
+
+export function useComponents(input?: {
+  type?: ComponentType;
+  q?: string;
+  limit?: number;
+}) {
+  const params = new URLSearchParams();
+  if (input?.type) params.set('type', input.type);
+  if (input?.q) params.set('q', input.q);
+  if (input?.limit) params.set('limit', String(input.limit));
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return useQuery({
+    queryKey: ['components', input?.type ?? 'all', input?.q ?? '', input?.limit ?? 0],
+    queryFn: () => api<ComponentList>(`/api/components${suffix}`),
+  });
+}
+
+export function useComponent(type: ComponentType, id: string | null) {
+  return useQuery({
+    queryKey: ['component', type, id],
+    queryFn: () =>
+      api<ComponentDetail>(`/api/components/${type}/${encodeURIComponent(id ?? '')}`),
+    enabled: !!id,
+    retry: false,
+  });
+}
+
+export interface SetConversationTargetVariables {
+  kind: ConversationTargetKind;
+  id: string;
+  recommendationId?: string;
+  source?: 'manual' | 'component';
+}
+
+export function useSetConversationTarget(conversationId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SetConversationTargetVariables) =>
+      api<ConversationDetail>(
+        `/api/conversations/${encodeURIComponent(conversationId ?? '')}/target`,
+        { method: 'POST', body: input },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId ?? 'none'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    },
+  });
+}
+
+export function useClearConversationTarget(conversationId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api<ConversationDetail>(
+        `/api/conversations/${encodeURIComponent(conversationId ?? '')}/target`,
+        { method: 'DELETE', body: {} },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId ?? 'none'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    },
+  });
+}
+
+export function useDismissRecommendation(conversationId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (recommendationId: string) =>
+      api<ConversationDetail>(
+        `/api/conversations/${encodeURIComponent(conversationId ?? '')}/recommendations/${encodeURIComponent(recommendationId)}/dismiss`,
+        { method: 'POST', body: {} },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId ?? 'none'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    },
+  });
+}
+
+export function useCreateConversation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api<ConversationDetail>('/api/conversations', { method: 'POST', body: {} }),
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversation', created.id] });
+    },
   });
 }
 

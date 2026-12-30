@@ -12,6 +12,9 @@ import {
   actionBodySchema,
   agentSettingsUpdateSchema,
   assistantSettingsUpdateSchema,
+  componentListQuerySchema,
+  componentTypeSchema,
+  COMPONENT_TYPES,
   contextUpdateSchema,
   environmentSettingsUpdateSchema,
   answerQuestionBodySchema,
@@ -22,6 +25,7 @@ import {
   createProjectSchema,
   coordinatorDecisionSchema,
   sendConversationMessageBodySchema,
+  setConversationTargetBodySchema,
   rejectBodySchema,
   retryBodySchema,
   updateCommentBodySchema,
@@ -48,6 +52,7 @@ import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
 import { buildContext, updateContext } from './context-settings.js';
 import { buildEnvironment, updateEnvironment } from './environment-settings.js';
 import { listAgentModels } from './agent-models.js';
+import { getComponent, listComponents } from './components.js';
 import type { ConversationManager } from './conversations.js';
 
 export interface BuildAppOptions {
@@ -58,6 +63,7 @@ export interface BuildAppOptions {
   logger?: boolean;
   bodyLimit?: number;
   appDataLocation?: AppDataLocationState;
+  log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
 function parseIfMatch(req: FastifyRequest): number {
@@ -492,6 +498,38 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return updateEnvironment(service, body);
   });
 
+  // ---------------------------------------------------------------------------
+  // Components: read-only projection of libraries and shared configuration
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/components', async (req) => {
+    const raw = (req.query ?? {}) as Record<string, unknown>;
+    const pick = (value: unknown) =>
+      value === '' || value === undefined ? undefined : value;
+    const parsed = componentListQuerySchema.safeParse({
+      type: pick(raw.type),
+      q: pick(raw.q),
+      limit: pick(raw.limit),
+    });
+    if (!parsed.success) {
+      throw new AppError('bad_request', 'invalid component query', {
+        errors: parsed.error.issues,
+      });
+    }
+    return listComponents(service, { ...parsed.data, log: options.log });
+  });
+
+  app.get('/api/components/:type/:id', async (req) => {
+    const params = req.params as { type: string; id: string };
+    const type = componentTypeSchema.safeParse(params.type);
+    if (!type.success) {
+      throw new AppError('bad_request', `unknown component type: ${params.type}`, {
+        allowed: [...COMPONENT_TYPES],
+      });
+    }
+    return getComponent(service, type.data, params.id);
+  });
+
   app.get('/api/assistant-settings', async () => service.getAssistantSettings());
 
   app.put('/api/assistant-settings', async (req) => {
@@ -527,6 +565,27 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.post('/api/conversations/:id/cancel', async (req) => {
     const { id } = req.params as { id: string };
     return conversations.cancel(id);
+  });
+
+  app.post('/api/conversations/:id/target', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = setConversationTargetBodySchema.parse(req.body ?? {});
+    return conversations.setTarget(id, {
+      kind: body.kind,
+      id: body.id,
+      source: body.source ?? 'manual',
+      ...(body.recommendationId ? { recommendationId: body.recommendationId } : {}),
+    });
+  });
+
+  app.delete('/api/conversations/:id/target', async (req) => {
+    const { id } = req.params as { id: string };
+    return conversations.clearTarget(id, { source: 'manual' });
+  });
+
+  app.post('/api/conversations/:id/recommendations/:recommendationId/dismiss', async (req) => {
+    const { id, recommendationId } = req.params as { id: string; recommendationId: string };
+    return conversations.dismissRecommendation(id, recommendationId);
   });
 
   // ---------------------------------------------------------------------------
