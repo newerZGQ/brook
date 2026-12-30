@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSettings,
   ContextView,
+  EnvironmentSettings,
   Blueprint,
   ConversationDetail,
   ConversationSummary,
@@ -258,6 +259,13 @@ export function useAgentSettings() {
   return useQuery({
     queryKey: ['agent-settings'],
     queryFn: () => api<AgentSettings>('/api/agent-settings'),
+  });
+}
+
+export function useEnvironment() {
+  return useQuery({
+    queryKey: ['environment'],
+    queryFn: () => api<EnvironmentSettings>('/api/environment'),
   });
 }
 

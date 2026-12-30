@@ -224,7 +224,7 @@ live under `.local/local-run/`.
 
 ## Application data location
 
-The **Settings → Application data** card changes the directory used for application data
+The **Context → Application data** card changes the directory used for application data
 (config, libraries, project registry, and projects). The directory passed at launch with
 `BROOK_APP_DATA` or `--app-data` (default `./app-data`) is the launch directory. Saving a
 different app data directory writes a locator file `<launch-dir>/app-data-location.yaml`
@@ -308,10 +308,10 @@ snapshots. Deleted built-in entries are not recreated on restart.
 
 The **MCP** page manages connection definitions under `<app-data>/mcp-servers/`. A
 definition supports stdio (`command`, `args`, and an `env` mapping) or Streamable HTTP
-(`url`, static `headers`, and credential headers). It stores only Context environment
+(`url`, static `headers`, and credential headers). It stores only environment
 variable names, never credential values; for example a stdio mapping
 `GITHUB_PERSONAL_ACCESS_TOKEN: GITHUB_MCP_TOKEN` resolves from the executing machine's
-Context at attempt time. Runtime-reserved names (`BROOK_*`, `DSH_*`, `CODEX_*`,
+shared environment at attempt time. Runtime-reserved names (`BROOK_*`, `DSH_*`, `CODEX_*`,
 `OPENAI_*`, `DEEPSEEK_*`, `PATH`, `HOME`, proxy and loader variables) cannot be referenced
 as MCP launch variables, so a definition cannot override the tool bridge or runtime
 credentials.
@@ -339,7 +339,7 @@ Each attempt starts only its selected servers, runs a preflight connection and t
 check, and then starts the runtime's own MCP connections. Selected tools missing from the
 server fail the attempt before the model runs; failures are recorded with codes such as
 `mcp_server_unavailable`, `mcp_credentials_missing`, or `mcp_tool_missing`. Server processes
-use the attempt workspace as their working directory and selected Context values as their
+use the attempt workspace as their working directory and selected environment values as their
 environment. A server's own instructions and tool results remain untrusted external input.
 
 Creating a project snapshots selected server definitions under `progress/mcp-servers/`
@@ -348,7 +348,7 @@ projects; existing projects keep their snapshots. Project snapshots freeze the c
 definition and tool grant, but not the tools a remote server exposes later: explicit tools
 that disappear fail, while `all` accepts server-side additions. A server still referenced by
 an Agent cannot be deleted. Interactive OAuth is not supported; provide a pre-provisioned
-token through Context. The **Probe and list tools** button probes a connection and lists
+token through the shared environment. The **Probe and list tools** button probes a connection and lists
 tools without calling them; stdio probes execute the configured command.
 
 ## Blueprints and project composition
@@ -477,31 +477,36 @@ values in `ctx.env`). Scripts run with the agent workspace as their working dire
 all point at that workspace. `ctx.readInput`, `ctx.readArtifact`, and `ctx.writeArtifact`
 read declared inputs and read or write workspace files directly; `records/` is read-only.
 
-The **Context** tab is the single management surface for every path and environment
-variable an agent may access. It contains the shared environment variables and accessible
-paths outside the workspace. Each agent's declared workspace files (inputs, outputs,
-string parameter file, and transfer paths) are edited in the **Agent files** section of
-that agent's editor in the Agents tab.
+The **Context** tab manages the three shared context items for this Brook instance:
 
-Context environment variables use `.env` format (`KEY=value` per line, with `#` comment
-lines and quoted values) and are stored under `context.env` in `config.yaml`. Secret-looking
-names (matching api key / token / secret / password patterns) are masked in API responses
-and the Context editor; leaving a mask unchanged preserves the stored value and deleting a
-line removes the variable. Scripts always receive the real values. AI stage prompts expand
-`${NAME}` references from the same map; unknown names are left literal. Values injected
-into prompts are sent to the selected agent runtime.
+- **Instance prompt** — a free-form prompt describing the instance's core function, for
+  example continuously improving the requirements and features of a code repository. It is
+  included in workflow AI attempts and scopes the Assistant conversation's mission.
+- **Accessible paths** — existing absolute, non-symlink directories that agents and the
+  Assistant may access outside the project workspace. Each row is `{ path, access, desc }`,
+  where `access` is `read` or `write` and the optional `desc` is shown to AI agents next to
+  that path. Read/write paths are granted to AI attempts executed on this machine and to
+  DSH Assistant conversation turns: DSH workers and the Assistant receive them as
+  `additionalWritableRoots` in the sandbox patch, and Codex threads receive them as
+  `additionalDirectories`. Reads outside the workspace were already unrestricted; this
+  list grants writes. Read-only paths are listed in prompts as context references. Remote
+  workers read their own `context.paths` and prompt from their `config.yaml`; script agents
+  are unsandboxed and ignore the path list.
+- **Application data directory** — the storage directory for config, libraries, project
+  registry, and projects. The active directory is shown in Context; changing it uses the
+  restart behavior described under Application data location below.
 
-Context accessible paths are stored under `context.paths`. Each row is `{ path, access,
-desc }`, where `path` is an existing absolute path (no symlinks), `access` is `read` or
-`write`, and the optional `desc` is shown to AI agents next to that path. Read/write paths
-are granted to AI attempts executed on this machine and to DSH Assistant conversation
-turns: DSH workers and the Assistant receive them as `additionalWritableRoots` in the
-sandbox patch, and Codex threads receive them as `additionalDirectories`. Reads outside
-the workspace were already unrestricted; this list grants writes. Read-only paths are
-listed in prompts as context references. Declared inputs and outputs remain
-workspace-relative, so changes here are not part of project records or review. Remote
-workers read their own `context.paths` from their `config.yaml`; script agents are
-unsandboxed and ignore the list.
+Each agent's declared workspace files (inputs, outputs, string parameter file, and transfer
+paths) are edited in the **Agent files** section of that agent's editor in the Agents tab.
+The Context tab does not manage environment variables or agent files.
+
+Environment variables are configured in **Settings**. They use `.env` format (`KEY=value`
+per line, with `#` comment lines and quoted values) and are stored under `environment` in
+`config.yaml`. Secret-looking names (matching api key / token / secret / password patterns)
+are masked in API responses and the Settings editor; leaving a mask unchanged preserves
+the stored value and deleting a line removes the variable. Scripts always receive the real
+values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
+left literal. Values injected into prompts are sent to the selected agent runtime.
 
 ## Manual retry and workflow coordinator
 
@@ -670,12 +675,14 @@ Conversation storage is deliberately small:
   DSH-equivalent restricted profile until `CODEX_HOME` isolation is added.
 - **Operator skills** live separately from the Agent Skill library: `<app-data>/agent-skills/`
   contains `brook-core`, `brook-author-skill`, `brook-author-agent`, `brook-author-workflow`,
-  `brook-author-blueprint`, and `brook-operate-project`. The system prompt carries the core
-  guide and an index; the agent calls `brook_load_skill` before editing each type. They are
-  instructions, not a security boundary. MVP has no server-enforced confirmation UI — the
-  guides ask the agent to confirm destructive actions with the owner in the conversation,
-  while validation, revisions, retry/coordinator gates, and state-machine rules are enforced
-  server-side.
+  `brook-author-blueprint`, `brook-author-mcp`, and `brook-operate-project`. The system
+  prompt carries the Context prompt as the session scope, the two core functions (maintain
+  Brook assets; analyze existing Agents/Skills and assemble or reuse a workflow for the
+  owner's need), the core guide, and an index of the other guides; the agent calls
+  `brook_load_skill` before editing each type. They are instructions, not a security
+  boundary. MVP has no server-enforced confirmation UI — the guides ask the agent to confirm
+  destructive actions with the owner in the conversation, while validation, revisions,
+  retry/coordinator gates, and state-machine rules are enforced server-side.
 - **UI messages only.** The Agent drawer is mounted at the app shell, so it remains available
   on every page. It picks a conversation from the selector, creates a new one, shows the
   final message transcript, polls while `running`, and offers Send / Stop. It does not show
@@ -825,7 +832,7 @@ workspace with `workspace-write`, no network, no web search, and no approval pro
 Workspace files are read and written in place; `records/` is read-only. Configured
 Read/write `context.paths` are passed to the thread as `--add-dir` directories. An
 Agent's selected MCP servers are added per attempt: stdio servers go through a small
-launcher that passes only the mapped Context variables, and HTTP credential headers use
+launcher that passes only the mapped environment variables, and HTTP credential headers use
 Codex `env_http_headers` backed by process variables set for that attempt. Codex applies
 the explicit tool list through `enabled_tools`.
 
@@ -852,7 +859,7 @@ Credentials stay in the deployment layer: the adapter passes a filtered environm
 set) and never copies credentials into project files. The Settings page can also store a
 Codex API key/base URL in `config.yaml`; stored secrets are never returned by the API. A
 stored API key is shown as `********`: entering a new value replaces it, and clearing the
-field and saving removes the stored key. Environment variables and DSH credential files are
+field and saving removes the stored key. The shared environment and DSH credential files are
 not modified by that removal. Use
 `deploy/config.codex.example.yaml` as a starting point. Each workflow agent or reusable agent selects its
 agent runtime directly, so one workflow can mix DSH-backed and Codex-backed agents (for
@@ -982,8 +989,10 @@ Main endpoints (all JSON except SSE):
 - Worker presets: `GET/POST /api/worker-presets` and `DELETE /api/worker-presets/:name`
   manage the predefined worker names available to workflows.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
-- Context: `GET/PUT /api/context` — shared environment variables, accessible paths, and
-  each agent's declared files; secrets are masked in responses.
+- Context: `GET/PUT /api/context` — the instance prompt, accessible paths, and the active
+  application data directory.
+- Environment: `GET/PUT /api/environment` — shared non-secret environment variables;
+  secret-looking values are masked in responses.
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
@@ -1044,7 +1053,7 @@ Implemented test layers:
 - `packages/agent-adapter-kit/test/kit.test.ts` — shared adapter-kit tests for prompt
   sections (including skills), environment filtering, and health caching.
 - `packages/agent-adapter-kit/test/mcp.test.ts` — stdio MCP fixture tests for tool
-  probing, Context-variable-only launch environments, missing credentials, and preflight
+  probing, environment-variable-only launch environments, missing credentials, and preflight
   tool checks.
 - `packages/core/test/mcp.test.ts` — MCP library validation and CRUD, secret-boundary
   checks, Agent bindings, and duplicate/unsupported-runtime rules.
@@ -1119,7 +1128,7 @@ pnpm e2e
 This is the v0.11 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
 no Run layer, no Office/PDF generation, and no external notifications. MCP support is for
-stdio and Streamable HTTP tools with pre-provisioned Context tokens; interactive OAuth,
+stdio and Streamable HTTP tools with pre-provisioned environment tokens; interactive OAuth,
 resource/prompt templates, and persistent MCP connection pools are out of scope. Agent conversations
 have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Agent and
 workflow libraries and blueprints are local to the application data directory. Worker

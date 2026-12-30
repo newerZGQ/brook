@@ -30,7 +30,8 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       'dsh-default': { runtime: 'dsh', options: {} },
       'codex-default': { runtime: 'codex', options: {} },
     },
-    context: { env: {}, paths: [] },
+    environment: {},
+    context: { prompt: '', paths: [] },
     ai: { concurrency: 1 },
     paths: {
       workflows: path.join(appDataDir, 'workflows'),
@@ -117,16 +118,22 @@ async function migrateLegacyPathKeys(
 }
 
 /**
- * Move the pre-Context environment and writable-path configuration into the
- * shared `context` block. Accepts both the old `nodeWritableRoots` spelling
- * and the short-lived `agentWritableRoots` spelling.
+ * Move environment values out of legacy locations into top-level
+ * `environment`, and move writable roots into `context.paths`. Accepts the
+ * old top-level `env`, legacy `context.env`, and both the `nodeWritableRoots`
+ * and `agentWritableRoots` spellings.
  */
 function migrateLegacyContext(raw: Record<string, unknown>): boolean {
   if (!isRecord(raw.context)) raw.context = {};
   const context = raw.context as Record<string, unknown>;
   let changed = false;
+  if (context.env !== undefined) {
+    if (raw.environment === undefined) raw.environment = context.env;
+    delete context.env;
+    changed = true;
+  }
   if (raw.env !== undefined) {
-    if (context.env === undefined) context.env = raw.env;
+    if (raw.environment === undefined) raw.environment = raw.env;
     delete raw.env;
     changed = true;
   }
@@ -223,6 +230,31 @@ export async function saveAgentSettings(
   raw.schema = 'app-config/v1';
   raw.agentRuntimes = agentRuntimes;
   raw.agentProfiles = agentProfiles;
+  appConfigSchema.parse(raw);
+  await atomicWrite(configPath, toYaml(raw));
+  await fs.chmod(configPath, 0o600).catch(() => undefined);
+}
+
+/** Persist only the shared environment block while preserving other config fields. */
+export async function saveEnvironmentSettings(
+  appDataDir: string,
+  environment: AppConfig['environment'],
+): Promise<void> {
+  await ensureDir(appDataDir);
+  const configPath = path.join(appDataDir, 'config.yaml');
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = YAML.parse(await fs.readFile(configPath, 'utf8')) ?? {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.yaml must contain an object');
+    }
+    raw = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    raw = defaultAppConfig(appDataDir) as unknown as Record<string, unknown>;
+  }
+  raw.schema = 'app-config/v1';
+  raw.environment = environment;
   appConfigSchema.parse(raw);
   await atomicWrite(configPath, toYaml(raw));
   await fs.chmod(configPath, 0o600).catch(() => undefined);

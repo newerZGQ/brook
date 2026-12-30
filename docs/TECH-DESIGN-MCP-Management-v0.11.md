@@ -14,7 +14,7 @@
 
 - **MCP 服务器是连接资产**：它回答“如何连接一个 MCP server”，只含非秘密的连接定义。
 - **Agent 的 MCP 绑定是能力授权**：它回答“哪个 Agent 可以使用哪台服务器的哪些工具”。没有绑定就不注入。
-- **Context 仍只管理环境变量和路径**：MCP 只引用 Context 中的环境变量名，不保存变量值。
+- **环境变量独立于 Context**：MCP 只引用共享环境变量名，不保存变量值；Context 管理实例提示词、可访问路径和应用数据目录。
 - **项目快照冻结连接定义和工具授权**：已有项目不会被库的后续编辑改变；但远端服务器实际提供的工具仍可能变化，因此每次 attempt 都要校验。
 - **每次 attempt 启动独立连接**：不维护全局常驻 MCP 进程池；attempt 结束、失败或被取消时关闭连接和 stdio 子进程。
 - **只在 AI 自动化 Agent 上启用**：协调者、脚本、传输、手动节点以及 Agent 对话助手不在本期获得外部 MCP 工具。
@@ -30,7 +30,8 @@
 | Skill | `<app-data>/skills/<id>.yaml` | `ai.skills` 按 id 选择，项目创建时快照，执行时注入 prompt |
 | Agent | `<app-data>/agents/<id>.yaml` | Workflow 通过 id 引用 |
 | Workflow / Blueprint | 其他应用级库 | Workflow 引用 Agent，Blueprint 引用 Workflow |
-| Context | `config.yaml` 的 `context.env`、`context.paths` | 全局生效；Agent 的文件声明在 Agent 编辑页维护 |
+| Context | `config.yaml` 的 `context.prompt`、`context.paths` 和应用数据目录 | 全局生效；Agent 的文件声明在 Agent 编辑页维护 |
+| 环境变量 | `config.yaml` 的 `environment` | Settings 配置；脚本、prompt 插值和 MCP 引用 |
 
 已有 MCP 代码都是产品内部桥接：
 
@@ -68,7 +69,7 @@
 | R2 | 一个 MCP 服务器定义支持 stdio 与 Streamable HTTP 两种传输。 |
 | R3 | Agent 通过稳定的 server id 绑定 MCP 服务器，不需要在 Agent 中复制连接配置。 |
 | R4 | 绑定必须指定工具范围：显式工具列表，或显式选择 `all`。不能默认隐式授权全部工具。 |
-| R5 | MCP 定义没有专用秘密字段；stdio 环境变量和 HTTP 认证头只能通过 Context 环境变量名引用；静态请求头只用于非秘密元数据。 |
+| R5 | MCP 定义没有专用秘密字段；stdio 环境变量和 HTTP 认证头只能通过 共享环境变量名引用；静态请求头只用于非秘密元数据。 |
 | R6 | 创建项目时复制所引用的服务器定义并校验；已有项目使用自己的快照。 |
 | R7 | DSH 和 Codex 适配器仅向 attempt 注入当前 Agent 绑定的服务器，并在运行时强制工具范围。 |
 | R8 | attempt 结束时关闭连接；取消、超时和失败都不能遗留 stdio 子进程。 |
@@ -89,7 +90,7 @@
 - 以 MCP resources、prompts、sampling、elicitation 作为产品契约；本期只承诺 tools；
 - 把 MCP 授权给 coordinator、脚本 Agent、传输 Agent 或 Agent 对话助手自己执行；
 - 项目内单独覆盖 MCP 定义，或项目创建后升级快照；
-- 自动把 Context 中的所有环境变量传给 MCP server；
+- 自动把共享环境中的所有环境变量传给 MCP server；
 - 对任意第三方 MCP 服务器做安全审查或内容脱敏。
 
 ### 2.4 关键约束
@@ -101,7 +102,7 @@
 stdio 服务器由运行 attempt 的机器启动，继承 worker 的操作系统权限；它不是工作区沙箱里的命令。选择 stdio server 等同于信任该命令及其依赖。UI 必须写明这一点。命令按数组直接 `spawn`，不经过 shell 拼接。
 
 **约束 C：一个项目可能不存在唯一的执行环境。**  
-本地 attempt 在 coordinator 机器执行，远端 attempt 在 worker 自己的 workspace 执行。MCP server 命令、网络可达性、Context 环境变量都在执行机器上解析。项目和任务可以携带**不含秘密值**的连接定义，但不能把 coordinator 的秘密带给 worker。每个 worker 需要自己具备命令、网络和变量值。
+本地 attempt 在 coordinator 机器执行，远端 attempt 在 worker 自己的 workspace 执行。MCP server 命令、网络可达性、共享环境变量都在执行机器上解析。项目和任务可以携带**不含秘密值**的连接定义，但不能把 coordinator 的秘密带给 worker。每个 worker 需要自己具备命令、网络和变量值。
 
 **约束 D：可以冻结定义，不能冻结远端行为。**  
 项目快照能冻结 URL、命令、参数、环境变量引用和工具白名单；不能冻结远端服务器升级后新增、删除或改变行为的工具。因此：
@@ -111,7 +112,7 @@ stdio 服务器由运行 attempt 的机器启动，继承 worker 的操作系统
 - 每次 attempt 开始前要确认连接可用和所选工具存在，不能静默退化成“没有 MCP 工具继续跑”。
 
 **约束 E：MCP 认证值只有一个入口。**  
-MCP 的认证值只来自执行机器配置中的 Context 环境变量。MCP 定义只记录变量名。值不进入 `<app-data>/mcp-servers`、`project.yaml`、`progress/workflow.yaml`、attempt manifest、launch patch、Codex 配置文件或 UI 返回值。静态请求头、命令参数和 URL 只允许非秘密内容；它们不能完全靠自动校验识别隐藏的 token，必须由 owner 遵守，校验器对常见认证头和凭据形态给出错误或警告。
+MCP 的认证值只来自执行机器配置中的 共享环境变量。MCP 定义只记录变量名。值不进入 `<app-data>/mcp-servers`、`project.yaml`、`progress/workflow.yaml`、attempt manifest、launch patch、Codex 配置文件或 UI 返回值。静态请求头、命令参数和 URL 只允许非秘密内容；它们不能完全靠自动校验识别隐藏的 token，必须由 owner 遵守，校验器对常见认证头和凭据形态给出错误或警告。
 
 **约束 F：MCP server 不应继承 runtime 的模型凭据。**  
 stdio server 不能看到 DSH / Codex 自己的模型 provider API key、工具桥 token 或其他未声明的进程环境变量。适配器必须验证所用 runtime 能清除环境后再注入绑定变量；若某个 runtime 无法做到这一点，就不能安全地支持 stdio MCP，或必须用可验证的环境隔离方式启动。
@@ -135,14 +136,14 @@ stdio server 不能看到 DSH / Codex 自己的模型 provider API key、工具�
 - 名称和 id；
 - stdio / streamable-http；
 - 被多少个 Agent 使用；
-- 依赖的 Context 环境变量名，以及这些变量当前是否已配置（只显示状态，不显示值）；
+- 依赖的 共享环境变量名，以及这些变量当前是否已配置（只显示状态，不显示值）；
 - 校验状态。
 
 编辑器包含：
 
 - 名称、描述、传输类型；
 - stdio：命令、参数、环境变量映射；
-- Streamable HTTP：URL、普通请求头、认证头到 Context 环境变量的映射；
+- Streamable HTTP：URL、普通请求头、认证头到 共享环境变量的映射；
 - “探测”按钮：连接一次，列出工具及简介，随后关闭；不调用任何工具；
 - 复制、删除和版本冲突提示。
 
@@ -163,10 +164,10 @@ Agent 的 AI 配置下新增 **MCP servers** 区域：
 
 工具范围保存在 Agent 上，因此复用的 Agent 在它出现的每个 Workflow 中得到相同授权。需要不同工具集合时，复制或新建 Agent，而不是在 Workflow 上覆盖。
 
-### 3.3 Context 页面
+### 3.3 Context 与 Settings 页面
 
-- Context 环境变量仍是唯一输入秘密值的地方；
-- Context 可以只读展示哪些 MCP 服务器引用了某个环境变量，便于在轮换或删除前知道影响范围；
+- 共享环境变量仍是唯一输入秘密值的地方；
+- Settings 可以只读展示哪些 MCP 服务器引用了某个环境变量，便于在轮换或删除前知道影响范围；
 - 不把 MCP 定义、工具范围或服务器运行状态放进 Context；
 - MCP 页面不提供一个可直接看到明文秘密的输入框。
 
@@ -201,7 +202,7 @@ transport: stdio
 command: npx
 args: ["-y", "@modelcontextprotocol/server-github"]
 env:
-  # 子进程环境变量名: Context 环境变量名
+  # 子进程环境变量名: 共享环境变量名
   GITHUB_PERSONAL_ACCESS_TOKEN: GITHUB_MCP_TOKEN
 ```
 
@@ -217,7 +218,7 @@ url: https://mcp.example.internal/mcp
 headers:
   X-Brook-Client: "1"
 credentials:
-  # 请求头名: 从哪个 Context 环境变量取值
+  # 请求头名: 从哪个 共享环境变量取值
   Authorization:
     env: DOCS_MCP_TOKEN
     prefix: "Bearer "
@@ -232,11 +233,11 @@ credentials:
 | `revision` | 每次更新递增，写入冲突检查使用它。 |
 | `transport` | `stdio` 或 `streamable-http`。旧式 HTTP+SSE 不在本期支持。 |
 | `command` / `args` | 只用于 stdio；按数组直接启动，不经过 shell，不做 `${ENV}` 等模板展开。 |
-| `env` | 只用于 stdio；映射“子进程变量名 → Context 变量名”，不存值。 |
+| `env` | 只用于 stdio；映射“子进程变量名 → 环境变量名”，不存值。 |
 | `url` | 只用于 streamable-http；校验为 http/https URL，不内嵌账号密码。 |
 | `headers` | 只放非秘密的静态请求头；认证用的头必须走 `credentials`。根据常见认证头名称做校验/警告，防止把 `Authorization`、`Cookie` 等直接写进静态头。 |
-| `credentials` | 映射“HTTP 头名 → `{ env, prefix? }`”；`env` 是 Context 变量名。只支持把变量值放入请求头，不支持把秘密放进 URL 或命令行参数。 |
-| 变量命名 | `env` / `credentials` 引用的 Context 变量名不能是运行时或桥接保留名（`BROOK_*`、`DSH_*`、`CODEX_*`、`OPENAI_*`、`DEEPSEEK_*`、`PATH`、`HOME` 等），避免覆盖工具桥 token、模型凭据或运行时进程环境。 |
+| `credentials` | 映射“HTTP 头名 → `{ env, prefix? }`”；`env` 是 环境变量名。只支持把变量值放入请求头，不支持把秘密放进 URL 或命令行参数。 |
+| 变量命名 | `env` / `credentials` 引用的 环境变量名不能是运行时或桥接保留名（`BROOK_*`、`DSH_*`、`CODEX_*`、`OPENAI_*`、`DEEPSEEK_*`、`PATH`、`HOME` 等），避免覆盖工具桥 token、模型凭据或运行时进程环境。 |
 | 大小限制 | 名称、描述、参数数量、参数长度、URL、头数量等沿用库字段的合理上限；工具名称和数量不在定义中硬编码。 |
 
 秘密值不支持的路径要明确：如果某个 MCP server 只能通过启动参数接收 token，应使用读取环境变量的启动包装脚本，或等待后续版本；本期不提供 `${SECRET}` 参数替换。
@@ -311,7 +312,7 @@ mcp_snapshots:
 - 删除库：被 Agent 引用时不允许；已有项目仍有自己的快照；
 - 已有项目需要新 MCP：没有“就地升级”操作；按当前规则创建新项目或复制项目流程重新生成。
 
-注意快照只冻结非秘密定义。`env` 和 `credentials` 中的变量名会随快照保存，变量值不会。执行机器上的 Context 变化会立即影响已有项目对变量的解析，这是有意的凭据轮换能力。
+注意快照只冻结非秘密定义。`env` 和 `credentials` 中的变量名会随快照保存，变量值不会。执行机器上的共享环境变化会立即影响已有项目对变量的解析，这是有意的凭据轮换能力。
 
 ### 4.4 执行协议
 
@@ -326,7 +327,7 @@ export interface TaskMcpServer {
   transport: 'stdio' | 'streamable-http';
   command?: string;
   args?: string[];
-  env?: Record<string, string>; // 子进程变量名 -> Context 变量名
+  env?: Record<string, string>; // 子进程变量名 -> 环境变量名
   url?: string;
   headers?: Record<string, string>;
   credentials?: Record<string, { env: string; prefix?: string }>;
@@ -339,7 +340,7 @@ export interface TaskMcpServer {
 流程：
 
 1. 项目快照和 Agent 绑定确定本次授权；
-2. 执行机器解析需要引用到的 Context 变量；
+2. 执行机器解析需要引用到的 环境变量；
 3. 适配器在启动模型前做 MCP 预检：连接、列出工具、确认显式工具存在；
 4. 连接不足或工具缺失则 attempt 失败，不启动模型；
 5. 预检通过后，runtime 以原生方式配置 MCP server，并再次建立自己的连接；
@@ -369,7 +370,7 @@ MCP 启动、认证、工具缺失或授权拒绝都按普通 attempt 失败处�
 - stdio server 的工作目录是本次 attempt 的 Agent workspace；
 - stdio 子进程使用执行机器上的操作系统权限，不受 workspace sandbox 约束；它的环境只包含适配器的最小基线和绑定明确引用的变量；
 - HTTP server 的认证头由 runtime 在发请求时组装，不写入项目文件；
-- 远端 worker 自行启动服务器；worker 没有对应命令、网络或 Context 变量时，attempt 以清晰的 MCP 错误失败；
+- 远端 worker 自行启动服务器；worker 没有对应命令、网络或 环境变量时，attempt 以清晰的 MCP 错误失败；
 - 取消和超时必须终止 stdio 子进程并关闭 HTTP 连接；不能把孤儿进程留给下一个 attempt。
 
 ### 4.6 工具授权强制执行
@@ -466,42 +467,42 @@ DSH / Codex 的实际字段名、审批模式和可用的环境头机制，要�
 - 通用 `brook_overview` / `brook_list` / `brook_get` / `brook_validate` / `brook_create` / `brook_update` / `brook_duplicate` / `brook_delete` 的资源种类增加 `mcp-servers`；
 - 新增受限的 `brook_probe_mcp_server`，用于列出工具，不调用工具；
 - 操作说明增加 `brook-author-mcp`，要求编辑前先读取指南，并提醒探测会执行本机命令、修改共享服务器会影响未来项目；
-- `brook_get` 永远不返回 Context 变量值；Agent 只能看到变量名和 `configured` 状态。
+- `brook_get` 永远不返回 环境变量值；Agent 只能看到变量名和 `configured` 状态。
 
 ### 6.4 客户端页面
 
 - 新增 `/mcp` 路由和导航；
 - MCP 列表、编辑器、探测结果和影响面板；
 - Agent 编辑器加入绑定区域，并链接到对应 MCP 详情；
-- Context 页的环境变量行可显示被哪些 MCP server 引用；
+- Settings 页的环境变量行可显示被哪些 MCP server 引用；
 - 不增加独立的 MCP 运行监控页；运行结果通过 attempt / session trace 查看。
 
 ## 7. 安全与可见性边界
 
 1. **秘密不进入快照**。快照中的 `env` / `credentials` 只保存变量名；attempt manifest 只保存 server id、工具范围和配置摘要。测试需要扫描所有项目文件和适配器启动文件，确保不含解析后的变量。
-2. **只按需传递变量**。不能因为 Context 中设置了 20 个变量，就把它们全部传给每个 MCP server。只把该绑定实际引用的变量加入该 attempt 的环境。
+2. **只按需传递变量**。不能因为共享环境中设置了 20 个变量，就把它们全部传给每个 MCP server。只把该绑定实际引用的变量加入该 attempt 的环境。
 3. **stdio 不是沙箱**。owner 选择 stdio server 就是允许执行该命令；MCP server 可以访问本机权限允许的资源。不能把 MCP 页面的“已授权工具”误解为“已沙箱化服务器”。
 4. **MCP 返回内容是不可信输入**。server instructions、工具描述、工具结果可能包含提示注入；它们进入模型上下文，不成为 Brook 的系统规则。产品不能承诺自动脱敏这些内容；凭据不得由 server 返回，也不应让 server 返回凭据。
 5. **服务器定义本身也是可执行配置**。Agent 对话可以创建定义，但本地探测和实际 attempt 才会启动它；操作说明要求先向 owner 确认。没有交互式审批 UI 时，不得宣称服务端已强制确认。
 6. **授权变更的影响范围要可见**。编辑库中的 server 只会改变未来项目或未来 attempt 中从当前库解析出的定义；已有项目使用冻结快照。Agent 的 `all` 工具范围在服务器新增工具时自动扩大，UI 必须提前说明。
-7. **Context 变量轮换是显式运维动作**。已有项目快照里只有变量名，因此轮换值会在下一次 attempt 生效；不要通过把秘密写入 server 定义来“固定”它。
-8. **管理员/worker 边界**。远端 worker 用自己的 Context 和机器环境；coordinator 的探测不能代表 worker 的可用性。UI 的探测结果要标明默认在当前 coordinator 本机执行。
+7. **环境变量轮换是显式运维动作**。已有项目快照里只有变量名，因此轮换值会在下一次 attempt 生效；不要通过把秘密写入 server 定义来“固定”它。
+8. **管理员/worker 边界**。远端 worker 用自己的共享环境和机器环境；coordinator 的探测不能代表 worker 的可用性。UI 的探测结果要标明默认在当前 coordinator 本机执行。
 
 ## 8. 验收场景
 
 至少覆盖：
 
-1. 创建一个 stdio MCP 服务器，引用 `GITHUB_MCP_TOKEN`，Context 中有该变量；探测列出工具，关闭进程，不调用任何工具。
-2. 创建一个 Streamable HTTP 服务器，认证头引用 Context 变量；保存、列表、编辑、复制和 revision 冲突行为与 Skill 一致。
+1. 创建一个 stdio MCP 服务器，引用 `GITHUB_MCP_TOKEN`，共享环境中有该变量；探测列出工具，关闭进程，不调用任何工具。
+2. 创建一个 Streamable HTTP 服务器，认证头引用 环境变量；保存、列表、编辑、复制和 revision 冲突行为与 Skill 一致。
 3. Agent 绑定该 server，显式只选两个工具；Agent 校验通过；使用不存在的 server、重复绑定、对无 AI 的节点绑定、使用不支持 MCP 的 runtime 都被拒绝。
 4. 创建项目时把 server 定义复制到 `progress/mcp-servers/`，并把 `mcp_snapshots` 写入 `project.yaml`；修改库不改变已有项目；新项目使用新版本。
 5. 删除被 Agent 引用的 server 被拒绝；删除未被引用的 server 不影响已有项目快照。
 6. DSH / Codex 生成的启动配置包含且只包含该 Agent 的 MCP 绑定；配置文件、项目文件、manifest 和日志不包含变量值。
 7. 显式工具列表中不存在的工具在模型运行前导致 attempt 失败；`all` 可以运行服务器当前存在的工具；未选中的工具被运行时 guard 拒绝。
 8. MCP server 启动失败、认证头变量缺失、超时、取消都给出明确错误并清理进程；重试会建立新的 MCP 会话。
-9. 远端 worker 用自己的 Context 解析变量；缺少变量或本地没有命令时，在 worker 上失败，coordinator 不把值传给 worker。
+9. 远端 worker 用自己的共享环境解析变量；缺少变量或本地没有命令时，在 worker 上失败，coordinator 不把值传给 worker。
 10. Agent 对话能够通过 Brook 工具创建、校验、更新、复制、删除 MCP 定义并绑定到 Agent；`brook_probe_mcp_server` 只列工具、不调用工具。
-11. Context 页面能看到变量被哪些 MCP 引用；API 不返回变量值。
+11. Settings 页面能看到变量被哪些 MCP 引用；API 不返回变量值。
 12. 旧项目、旧 Agent、旧 Workflow 在无 `mcp` 字段时行为不变。
 
 ## 9. 实施顺序
@@ -520,7 +521,7 @@ DSH / Codex 的实际字段名、审批模式和可用的环境头机制，要�
 ### 阶段 1：领域模型与持久化
 
 - `contracts`：MCP schema、Agent 绑定、快照、SSE 事件；
-- `core`：MCP 库、CRUD、校验、Agent 校验、Context 变量引用检查；
+- `core`：MCP 库、CRUD、校验、Agent 校验、环境变量引用检查；
 - 项目创建快照、删除保护、TaskPackage 和 AttemptRequest 的非秘密定义；
 - API、revision、错误码和单元测试。
 
@@ -549,12 +550,12 @@ DSH / Codex 的实际字段名、审批模式和可用的环境头机制，要�
 
 1. **工具范围必须是显式选择，且允许 `all`。**  
    推荐：默认不让 Agent 继承服务器全部工具；需要全量时由 owner 显式选择 `all`。不提供省略 `tools` 的隐式全量。
-2. **秘密只从 Context 环境变量引用。**  
+2. **秘密只从共享环境变量引用。**
    推荐：stdio 只用名字映射，HTTP 只用认证头映射；不支持命令行参数、URL 中的秘密插值，也不新增独立密钥库。
 3. **本期的执行对象只有 AI 自动化 Agent。**  
    推荐：协调者、脚本、传输、手动节点和 Agent 对话助手不获得用户 MCP 工具；Agent 对话助手只作为 MCP 资产的作者和操作者。
 4. **交互式 OAuth 延后。**  
-   推荐：v0.11 只接受预置 token（放 Context 并通过 env/header 引用）；OAuth 的授权、刷新和浏览器回调另立方案。
+   推荐：v0.11 只接受预置 token（放共享环境并通过 env/header 引用）；OAuth 的授权、刷新和浏览器回调另立方案。
 5. **采用每 attempt 独立启动，不做常驻 MCP 服务。**  
    推荐：接受启动成本和一次预检连接，换取隔离、清理简单和远端 worker 的一致语义。
 6. **项目快照冻结定义但不冻结外部工具目录。**  
@@ -575,7 +576,7 @@ DSH / Codex 的实际字段名、审批模式和可用的环境头机制，要�
 | MCP 返回内容包含提示注入或秘密 | 视为不可信外部内容；配置层不承诺内容脱敏，文档提示不要通过 MCP 返回凭据。 |
 | stdio server 继承到模型 provider key 或未引用的环境变量 | 实现前验证 runtime 的环境清理；不满足时该 runtime 不启用用户 stdio MCP，不能用“服务器自己会忽略”作为理由。 |
 | 工具范围与服务器实际工具列表在预检后变化 | guard 仍按绑定强制；显式缺失在预检失败，`all` 接受变化。 |
-| 用户把 token 写进参数、URL 或静态 header | 校验拒绝常见认证头/内嵌凭据；UI 明确提示只能用 Context 引用；参数中的任意秘密无法完全自动识别。 |
+| 用户把 token 写进参数、URL 或静态 header | 校验拒绝常见认证头/内嵌凭据；UI 明确提示只能用共享环境变量引用；参数中的任意秘密无法完全自动识别。 |
 
 ## 12. 实现与验证记录
 
@@ -585,5 +586,5 @@ DSH / Codex 的实际字段名、审批模式和可用的环境头机制，要�
 - `packages/adapters/dsh`：按 attempt 注入 `@deepseek-ai/dsh-mcp-client`，通过 worker-plugin guard 强制工具范围；拒绝覆盖桥接环境变量。
 - `packages/adapters/codex`：按 attempt 注入 MCP 配置，stdio 通过只透传映射变量的启动器运行；HTTP 凭据使用 `env_http_headers`；工具范围使用 `enabled_tools`。
 - `apps/server`：MCP HTTP API、探测、Agent 对话工具和 `brook-author-mcp` 操作指南。
-- `apps/web`：MCP 页面、Agent 编辑器绑定/工具选择、探测、Context 环境变量引用展示。
+- `apps/web`：MCP 页面、Agent 编辑器绑定/工具选择、探测、共享环境变量引用展示。
 - 测试覆盖：MCP 库/校验、Agent 绑定、项目快照与删除保护、尝试传递、探测/预检、DSH/Codex 注入、DSH 工具 guard、秘密值不进入文件，以及对话作者工具。`pnpm verify` 通过（构建、类型检查、各包测试、Web 构建）。

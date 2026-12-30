@@ -61,7 +61,7 @@ export interface TaskMcpServer {
   transport: 'stdio' | 'streamable-http';
   command?: string;
   args?: string[];
-  /** Child environment variable -> Context environment variable name. */
+  /** Child environment variable -> shared environment variable name. */
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
@@ -160,8 +160,12 @@ export interface AttemptRequest {
    * attempts only read.
    */
   contextPaths?: AttemptContextPath[];
+  /** Owner-written prompt describing the executing Brook instance's core function. */
+  contextPrompt?: string;
+  /** Application data directory on the executing machine. */
+  appDataDir?: string;
   /**
-   * Only the Context environment values referenced by this attempt's MCP
+   * Only the environment values referenced by this attempt's MCP
    * servers. Resolved on the executing machine and never persisted.
    */
   mcpEnvironment?: Record<string, string>;

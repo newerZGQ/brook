@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
   AgentApiKeySource,
   AgentSettings,
   AgentSettingsUpdate,
-  AppDataLocationInfo,
+  EnvironmentSettings,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
-import { useAgentSettings, useRuntimes, useSystem } from '../hooks';
+import { useAgentSettings, useEnvironment, useMcpServers, useRuntimes, useSystem } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -17,6 +18,57 @@ import {
   PageHeader,
   relativeTime,
 } from '../components';
+
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function serializeEnvValue(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+function serializeEnv(env: Record<string, string>): string {
+  return (
+    Object.entries(env)
+      .map(([key, value]) => `${key}=${serializeEnvValue(value)}`)
+      .join('\n') + (Object.keys(env).length > 0 ? '\n' : '')
+  );
+}
+
+function parseEnvText(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const line = trimmed.replace(/^export\s+/, '');
+    const equals = line.indexOf('=');
+    if (equals <= 0) throw new Error(`Environment line ${i + 1}: expected KEY=value`);
+    const key = line.slice(0, equals).trim();
+    if (!ENV_KEY_PATTERN.test(key)) {
+      throw new Error(`Environment line ${i + 1}: invalid variable name "${key}"`);
+    }
+    const rawValue = line.slice(equals + 1).trim();
+    let value: string;
+    if (rawValue.startsWith('"')) {
+      try {
+        const parsed: unknown = JSON.parse(rawValue);
+        if (typeof parsed !== 'string') throw new Error('not a string');
+        value = parsed;
+      } catch {
+        throw new Error(`Environment line ${i + 1}: invalid double-quoted value`);
+      }
+    } else if (rawValue.startsWith("'")) {
+      if (rawValue.length < 2 || !rawValue.endsWith("'")) {
+        throw new Error(`Environment line ${i + 1}: unterminated single-quoted value`);
+      }
+      value = rawValue.slice(1, -1);
+    } else {
+      value = rawValue;
+    }
+    env[key] = value;
+  }
+  return env;
+}
 
 interface RuntimeDraft {
   id: string;
@@ -193,23 +245,26 @@ export function SettingsPage() {
   const runtimes = useRuntimes();
   const system = useSystem();
   const settingsQuery = useAgentSettings();
+  const environmentQuery = useEnvironment();
+  const mcpServersQuery = useMcpServers();
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [locationDraft, setLocationDraft] = useState<string | null>(null);
-  const [copyLocationData, setCopyLocationData] = useState(true);
-  const [locationError, setLocationError] = useState<string | null>(null);
-  const [locationFeedback, setLocationFeedback] = useState<string | null>(null);
-  const location = system.data?.appDataLocation;
+  const [envText, setEnvText] = useState('');
+  const [envDraftReady, setEnvDraftReady] = useState(false);
+  const [envError, setEnvError] = useState<string | null>(null);
+  const [envFeedback, setEnvFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (!draft && settingsQuery.data) setDraft(settingsDraft(settingsQuery.data));
   }, [draft, settingsQuery.data]);
 
   useEffect(() => {
-    if (location && locationDraft === null) setLocationDraft(location.configuredAppDataDir);
-  }, [location, locationDraft]);
+    if (!environmentQuery.data || envDraftReady) return;
+    setEnvText(serializeEnv(environmentQuery.data.env));
+    setEnvDraftReady(true);
+  }, [environmentQuery.data, envDraftReady]);
 
   const save = useMutation({
     mutationFn: (update: AgentSettingsUpdate) =>
@@ -230,24 +285,43 @@ export function SettingsPage() {
     },
   });
 
-  const saveLocation = useMutation({
-    mutationFn: (input: { appDataDir: string; copy: boolean }) =>
-      api<AppDataLocationInfo>('/api/system/app-data', { method: 'PUT', body: input }),
-    onSuccess: (data) => {
-      setLocationDraft(data.configuredAppDataDir);
-      setLocationError(null);
-      setLocationFeedback(
-        data.restartRequired
-          ? `Saved. Restart Brook to use ${data.configuredAppDataDir}.`
-          : 'Application data directory saved.',
-      );
-      void queryClient.invalidateQueries({ queryKey: ['system'] });
+  const saveEnvironment = useMutation({
+    mutationFn: (env: Record<string, string>) =>
+      api<EnvironmentSettings>('/api/environment', { method: 'PUT', body: { env } }),
+    onSuccess: (saved) => {
+      setEnvError(null);
+      setEnvFeedback('Environment variables saved. New attempts use the updated values.');
+      setEnvText(serializeEnv(saved.env));
+      setEnvDraftReady(true);
+      queryClient.setQueryData(['environment'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['environment'] });
+      void queryClient.invalidateQueries({ queryKey: ['context'] });
     },
     onError: (err) => {
-      setLocationFeedback(null);
-      setLocationError(errorMessage(err));
+      setEnvFeedback(null);
+      setEnvError(errorMessage(err));
     },
   });
+
+  const saveEnvironmentDraft = () => {
+    setEnvError(null);
+    setEnvFeedback(null);
+    let env: Record<string, string>;
+    try {
+      env = parseEnvText(envText);
+    } catch (err) {
+      setEnvError(errorMessage(err));
+      return;
+    }
+    saveEnvironment.mutate(env);
+  };
+
+  const mcpEnvUsage = new Map<string, string[]>();
+  for (const server of mcpServersQuery.data ?? []) {
+    for (const key of server.envKeys) {
+      mcpEnvUsage.set(key, [...(mcpEnvUsage.get(key) ?? []), server.name]);
+    }
+  }
 
   const updateRuntime = (id: string, patch: Partial<RuntimeDraft>) => {
     setDraft((prev) =>
@@ -294,7 +368,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, and application data."
+        subtitle="Provider credentials, endpoints, and environment variables."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -418,107 +492,69 @@ export function SettingsPage() {
 
       <div className="card">
         <div className="card-head">
-          <div>
-            <h2>Application data</h2>
-            <span className="muted small">Storage directory for projects, libraries, and settings</span>
-          </div>
-          {location?.restartRequired && <span className="pill warn">Restart required</span>}
+          <h2>Environment variables</h2>
+          <span className="muted small">.env format</span>
         </div>
-        <ErrorBanner message={locationError} />
-        {locationFeedback && <InfoBanner>{locationFeedback}</InfoBanner>}
-        {location ? (
-          <>
-            {location.restartRequired && (
-              <InfoBanner>
-                Restart Brook to use <code>{location.configuredAppDataDir}</code>. Until then Brook
-                keeps using <code>{location.appDataDir}</code>.
-                {location.pendingCopyFrom
-                  ? ' The current data will be copied to the new directory at the next start.'
-                  : ''}
-              </InfoBanner>
-            )}
-            <dl className="kv">
-              <dt>Current directory</dt>
-              <dd>
-                <code>{location.appDataDir}</code>
-              </dd>
-              {location.launchDir !== location.appDataDir && (
-                <>
-                  <dt>Launch directory</dt>
-                  <dd>
-                    <code>{location.launchDir}</code>
-                  </dd>
-                </>
-              )}
-              <dt>Location file</dt>
-              <dd>
-                <code>{location.locationFile}</code>
-              </dd>
-            </dl>
-            <Field
-              label="App data directory"
-              hint="Absolute path, or a path relative to the launch directory. The directory takes effect after Brook restarts."
-            >
-              <input
-                value={locationDraft ?? location.configuredAppDataDir}
-                spellCheck={false}
-                onChange={(event) => {
-                  setLocationDraft(event.target.value);
-                  setLocationFeedback(null);
-                  setLocationError(null);
-                }}
-              />
-            </Field>
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={copyLocationData}
-                onChange={(event) => {
-                  setCopyLocationData(event.target.checked);
-                  setLocationFeedback(null);
-                  setLocationError(null);
-                }}
-              />
-              <span>
-                Copy existing data when the target has no <code>config.yaml</code>
-              </span>
-            </label>
-            <p className="muted small">
-              If the target already contains a <code>config.yaml</code>, Brook switches to that
-              directory without copying. Otherwise the current data is copied once at the next
-              start, and the old directory is left in place as a backup.
-            </p>
-            <div className="button-row">
-              <button
-                type="button"
-                className="button primary"
-                disabled={saveLocation.isPending || !(locationDraft ?? '').trim()}
-                onClick={() =>
-                  saveLocation.mutate({
-                    appDataDir: (locationDraft ?? location.configuredAppDataDir).trim(),
-                    copy: copyLocationData,
-                  })
-                }
-              >
-                {saveLocation.isPending ? 'Saving…' : 'Save directory'}
-              </button>
-              <button
-                type="button"
-                className="button"
-                disabled={saveLocation.isPending}
-                onClick={() => {
-                  setLocationDraft(location.configuredAppDataDir);
-                  setLocationError(null);
-                  setLocationFeedback(null);
-                }}
-              >
-                Reset
-              </button>
-            </div>
-          </>
-        ) : system.isLoading ? (
-          <Loading label="Loading application data info…" />
-        ) : null}
+        <p className="muted small">
+          One <code>KEY=value</code> per line; <code>#</code> starts a comment. Scripts read them
+          through <code>process.env</code>; prompts expand <code>{'${KEY}'}</code>. Secret values
+          are masked after saving. MCP server definitions reference these variables by name so
+          their values stay out of project files.
+        </p>
+        <ErrorBanner message={envError} onDismiss={() => setEnvError(null)} />
+        {envFeedback && <InfoBanner>{envFeedback}</InfoBanner>}
+        <Field label="Variables">
+          <textarea
+            className="mono-textarea"
+            rows={8}
+            spellCheck={false}
+            value={envText}
+            placeholder={'API_BASE=https://example.com\nMY_TOKEN=replace-me'}
+            onChange={(event) => {
+              setEnvText(event.target.value);
+              setEnvFeedback(null);
+            }}
+          />
+        </Field>
+        {mcpEnvUsage.size > 0 && (
+          <p className="muted small">
+            Referenced by <Link to="/mcp">MCP servers</Link>:{' '}
+            {[...mcpEnvUsage.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([key, names]) => (
+                <span key={key}>
+                  <code>{key}</code> → {names.join(', ')}
+                  {'; '}
+                </span>
+              ))}
+          </p>
+        )}
+        <div className="button-row">
+          <button
+            type="button"
+            className="button primary"
+            disabled={saveEnvironment.isPending}
+            onClick={saveEnvironmentDraft}
+          >
+            {saveEnvironment.isPending ? 'Saving…' : 'Save environment'}
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={saveEnvironment.isPending || environmentQuery.isFetching}
+            onClick={() => {
+              setEnvError(null);
+              setEnvFeedback(null);
+              void environmentQuery.refetch().then((result) => {
+                if (!result.data) return;
+                setEnvText(serializeEnv(result.data.env));
+                setEnvDraftReady(true);
+              });
+            }}
+          >
+            {environmentQuery.isFetching ? 'Loading…' : 'Discard changes'}
+          </button>
+        </div>
       </div>
 
       <div className="card">
@@ -569,7 +605,7 @@ export function SettingsPage() {
           ) : null}
           <p className="muted small">
             Server host/port stay in deployment files. The application data directory is configured
-            above.
+            on the Context page.
           </p>
         </details>
 

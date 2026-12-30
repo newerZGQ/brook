@@ -3,6 +3,7 @@ import {
   questionPolicyLines,
   skillLines,
   taskHeaderLines,
+  instanceContextLines,
 } from '@brook/agent-adapter-kit';
 import type { AttemptRequest } from '@brook/agent-runtime';
 
@@ -10,6 +11,7 @@ export function renderPrompt(request: AttemptRequest): string {
   const task = request.task;
   const lines: string[] = [];
   lines.push(...taskHeaderLines(task));
+  lines.push(...instanceContextLines(request));
   if (task.role === 'coordinator') {
     lines.push('## Coordinator task');
     lines.push('');

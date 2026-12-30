@@ -85,7 +85,7 @@ acceptance criterion is covered, and the remaining verification limits.
   attempts keep the runtime object they started with. Stored secrets are write-only and
   never returned by the API; a stored API key is shown as `********`, replacing the value
   updates it, and clearing the field removes the stored key. Other runtime options remain
-  deployment-file settings. The Settings page also edits the application data directory:
+  deployment-file settings. The Context page also edits the application data directory:
   the choice is stored in `<launch-dir>/app-data-location.yaml`, takes effect after a
   restart, and an empty target can receive a one-time copy of the current data at startup
   (with stored config/registry paths rewritten).

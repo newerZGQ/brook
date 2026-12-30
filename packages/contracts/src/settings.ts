@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { environmentVariablesSchema } from './config.js';
 
 
 export const agentApiKeySourceSchema = z.enum(['config', 'environment', 'credentials-file']);
@@ -67,3 +68,14 @@ export const agentSettingsUpdateSchema = z.object({
   profiles: z.array(agentSettingsProfileUpdateSchema).default([]),
 });
 export type AgentSettingsUpdate = z.infer<typeof agentSettingsUpdateSchema>;
+
+/** Application-level environment variables (secrets are masked by the API). */
+export const environmentSettingsSchema = z.object({
+  env: environmentVariablesSchema,
+});
+export type EnvironmentSettings = z.infer<typeof environmentSettingsSchema>;
+
+export const environmentSettingsUpdateSchema = z.object({
+  env: environmentVariablesSchema,
+});
+export type EnvironmentSettingsUpdate = z.infer<typeof environmentSettingsUpdateSchema>;

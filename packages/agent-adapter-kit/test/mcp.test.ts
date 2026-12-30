@@ -39,7 +39,7 @@ describe('MCP probing and preflight', () => {
     }
   });
 
-  it('fails on missing Context variables and missing selected tools', async () => {
+  it('fails on missing environment variables and missing selected tools', async () => {
     await expect(probeMcpServer(stdioTask(), {})).rejects.toMatchObject({
       code: 'mcp_credentials_missing',
     });

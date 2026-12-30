@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ENV_SECRET_MASK, type AgentSettings, type ContextView } from '@brook/contracts';
+import {
+  ENV_SECRET_MASK,
+  type AgentSettings,
+  type ContextView,
+  type EnvironmentSettings,
+} from '@brook/contracts';
 import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
 import {
   TRANSFER_RUNTIME_ID,
@@ -644,7 +649,7 @@ describe('Requirements Development end-to-end with the fake agent', () => {
   });
 
   it('manages agents and assembles them into a workflow', async () => {
-    const { app } = await setup();
+    const { app, service } = await setup();
     const builtins = await app.inject({ method: 'GET', url: '/api/agents' });
     expect(builtins.statusCode).toBe(200);
     expect(builtins.json().agents.map((agent: { id: string }) => agent.id)).toEqual(
@@ -680,14 +685,10 @@ describe('Requirements Development end-to-end with the fake agent', () => {
 
     const context = await app.inject({ method: 'GET', url: '/api/context' });
     expect(context.statusCode).toBe(200);
-    const contextAgent = context
-      .json()
-      .agents.find((agent: { id: string }) => agent.id === 'analysis-draft');
-    expect(contextAgent.files).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'output', path: 'artifacts/analysis.md' }),
-      ]),
-    );
+    const contextView = context.json() as ContextView;
+    expect(contextView.schema).toBe('context/v2');
+    expect(contextView.paths).toEqual([]);
+    expect(contextView.appDataDir).toBe(service.systemInfo().appDataDir);
 
     const updated = await app.inject({
       method: 'PUT',
@@ -2332,7 +2333,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
 
     const put = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: {
         env: {
           PUBLIC_URL: 'https://example.com',
@@ -2341,65 +2342,85 @@ describe('environment settings, script workers, and prompt interpolation', () =>
       },
     });
     expect(put.statusCode).toBe(200);
-    const saved = put.json() as ContextView;
+    const saved = put.json() as EnvironmentSettings;
     expect(saved.env.PUBLIC_URL).toBe('https://example.com');
     expect(saved.env.API_TOKEN).toBe(ENV_SECRET_MASK);
-    expect(service.getConfig().context.env.API_TOKEN).toBe('env-secret-1');
+    expect(service.getConfig().environment.API_TOKEN).toBe('env-secret-1');
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
       'env-secret-1',
     );
 
-    const getRes = await app.inject({ method: 'GET', url: '/api/context' });
-    const fetched = getRes.json() as ContextView;
+    const getRes = await app.inject({ method: 'GET', url: '/api/environment' });
+    const fetched = getRes.json() as EnvironmentSettings;
     expect(fetched.env.PUBLIC_URL).toBe('https://example.com');
     expect(fetched.env.API_TOKEN).toBe(ENV_SECRET_MASK);
 
     // Echoing the mask keeps the stored secret; changing another value still saves.
     const keep = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: {
         env: { PUBLIC_URL: 'https://changed.example', API_TOKEN: ENV_SECRET_MASK },
       },
     });
     expect(keep.statusCode).toBe(200);
-    expect(service.getConfig().context.env.API_TOKEN).toBe('env-secret-1');
-    expect(service.getConfig().context.env.PUBLIC_URL).toBe('https://changed.example');
+    expect(service.getConfig().environment.API_TOKEN).toBe('env-secret-1');
+    expect(service.getConfig().environment.PUBLIC_URL).toBe('https://changed.example');
 
     // Omitting a line deletes the variable.
     const remove = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: {
         env: { PUBLIC_URL: 'https://changed.example' },
       },
     });
     expect(remove.statusCode).toBe(200);
-    expect(service.getConfig().context.env.API_TOKEN).toBeUndefined();
+    expect(service.getConfig().environment.API_TOKEN).toBeUndefined();
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).not.toContain(
       'env-secret-1',
     );
 
     const badName = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: { env: { 'BAD-NAME': 'x' } },
     });
     expect(badName.statusCode).toBe(400);
 
     const unknownMask = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: { env: { NEW_API_TOKEN: ENV_SECRET_MASK } },
     });
     expect(unknownMask.statusCode).toBe(400);
+  });
+
+  it('persists the Context prompt and exposes the application data directory', async () => {
+    const { app, service } = await setup();
+    const prompt = 'Continuously improve the requirements and features of the code repository.';
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/context',
+      payload: { prompt },
+    });
+    expect(saved.statusCode).toBe(200);
+    const view = saved.json() as ContextView;
+    expect(view.prompt).toBe(prompt);
+    expect(view.appDataDir).toBe(service.systemInfo().appDataDir);
+    expect(service.getConfig().context.prompt).toBe(prompt);
+    const fetched = (await app.inject({ method: 'GET', url: '/api/context' })).json() as ContextView;
+    expect(fetched.prompt).toBe(prompt);
+    expect(await readFile(path.join(service.systemInfo().appDataDir, 'config.yaml'), 'utf8')).toContain(
+      'Continuously improve the requirements and features of the code repository.',
+    );
   });
 
   it('runs TypeScript script workers with configured environment variables and stage context', async () => {
     const { app, service } = await setup();
     const envRes = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: {
         env: { SCRIPT_TOKEN: 'script-secret', SCRIPT_LABEL: 'Script Label' },
       },
@@ -2529,7 +2550,7 @@ describe('environment settings, script workers, and prompt interpolation', () =>
     const { app, service } = await setup();
     const envRes = await app.inject({
       method: 'PUT',
-      url: '/api/context',
+      url: '/api/environment',
       payload: {
         env: { PROMPT_TOKEN: 'prompt-secret', PROMPT_LABEL: 'Prompt Label' },
       },

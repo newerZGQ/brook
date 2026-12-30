@@ -270,14 +270,14 @@ Revision 语义（沿用现有 Service）：
 
 | Skill | 内容 |
 |---|---|
-| `brook-core` | 核心约束、先读后写、完整对象、validate→update、revision 规则、禁止直接写文件/凭据/progress、处理 409 |
+| `brook-core` | Context 会话范围、核心约束、先读后写、完整对象、validate→update、revision 规则、禁止直接写文件/凭据/progress、处理 409 |
 | `brook-author-skill` | Skill 字段、纯指令限制、引用删除保护、已有项目快照 |
 | `brook-author-agent` | 单自动化模式、inputs 与描述、string_params 文件与描述、AI runtime/skill/ask_user_level、校验 |
 | `brook-author-workflow` | 引用 agent id、DAG、节点 I/O 由节点声明、validate、已有项目不受影响 |
 | `brook-author-blueprint` | segment 引用 workflow id、handoff/rework、validate |
 | `brook-operate-project` | 查快照、正确的 revision 选择、impact flow、状态动作、评论、文件、快照不可变 |
 
-System prompt 始终注入 `brook-core` 加上其余 skill 的简短索引；模型在编辑前调用
+System prompt 始终注入 Context 提示词作为会话功能与范围、会话的两个核心功能（维护 Brook 资产；分析已有 Agent/Skill 并为用户需求组装或复用工作流）、`brook-core` 和其余 skill 的简短索引；模型在编辑前调用
 `brook_load_skill`。skill 文本是给模型的操作方法，**不是安全执行机制**；安全边界由工具白名单、
 Service 校验、revision、actor/journal 和内部 API 鉴权承担。
 

@@ -7,6 +7,7 @@ import {
   questionPolicyLines,
   skillLines,
   taskHeaderLines,
+  instanceContextLines,
 } from '../src/index.js';
 
 function task(overrides: Partial<TaskPackage> = {}): TaskPackage {
@@ -52,6 +53,18 @@ describe('agent adapter kit', () => {
     expect(answered.join('\n')).toContain('Previously answered owner questions');
     expect(answered.join('\n')).toContain('Which region?');
     expect(answered.join('\n')).toContain('EU.');
+  });
+
+  it('renders the shared instance prompt and application data path', () => {
+    const lines = instanceContextLines({
+      contextPrompt: 'Continuously improve the requirements and features of the repository.',
+      appDataDir: '/srv/brook-data',
+    });
+    const text = lines.join('\n');
+    expect(text).toContain('## Brook instance context');
+    expect(text).toContain('Continuously improve the requirements and features of the repository.');
+    expect(text).toContain('Application data directory: /srv/brook-data');
+    expect(instanceContextLines({})).toEqual([]);
   });
 
   it('renders selected skill instructions with provenance', () => {

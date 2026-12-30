@@ -2,7 +2,7 @@
  * Safe stdio launcher for one Codex MCP server. Codex supplies this wrapper
  * with a small allowlisted set of parent environment variables; this process
  * then starts the real MCP server with a scrubbed baseline plus the exact
- * Context variables the binding requested.
+ * environment variables the binding requested.
  */
 import { spawn } from 'node:child_process';
 

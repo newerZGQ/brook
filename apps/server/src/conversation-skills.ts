@@ -20,20 +20,21 @@ export const AGENT_SKILLS: AgentSkillInfo[] = [
     name: 'Brook core',
     description:
       'Core rules for operating Brook: use tools, read before write, validate, respect revisions and project boundaries.',
-    content: `# Brook core
+    content: `# Brook core rules
 
-You are Brook's operator assistant. You help the owner author Brook libraries and operate
-existing Brook projects through the brook tools. In some runtimes a tool name is displayed
-with an MCP prefix such as \`mcp__brook__brook_get\`; it is the same brook_get tool.
+You operate this Brook instance through the brook tools. In some runtimes a tool name is
+displayed with an MCP prefix such as \`mcp__brook__brook_get\`; it is the same brook_get tool.
 
 Rules:
+- The session's Context prompt defines this instance's function and scope. Stay within it and
+  use it to prioritize the owner's requests.
 - All persistent edits go through brook tools. Never edit files directly with a shell,
   never write progress/, never change config, credentials, or frozen project snapshots.
 - Before changing anything, load the matching author/operate skill with brook_load_skill.
   Use brook_agent_skills to see the available guides.
 - MCP server definitions are separate library assets (kind \`mcp-servers\`); an Agent binds
   servers and explicit tool names through \`ai.mcp\`. Never put credential values in a server
-  definition; reference Context variable names and use brook_probe_mcp_server to list tools.
+  definition; reference environment variable names and use brook_probe_mcp_server to list tools.
 - Read the current object first with brook_get. Use the ids and revision values returned by
   tools; never guess them.
 - Drafts are full objects, not partial patches: change only the fields the user asked about
@@ -121,12 +122,12 @@ Load this before creating, editing, probing, deleting, or binding an MCP server.
   brook_get (kind mcp-servers) and read it before every update.
 - Use \`transport: stdio\` with command, args, and env, or \`transport: streamable-http\`
   with url, headers, and credentials. Do not use legacy SSE.
-- A stdio \`env\` maps the child process variable name to the Context environment variable
+- A stdio \`env\` maps the child process variable name to the shared environment variable
   name. An HTTP \`credentials\` map does the same for a request header and may include a
   prefix such as "Bearer ". Store variable *names* only; never put a token, password, or
   other secret value in command, args, URL, static headers, or the definition.
 - Static \`headers\` are only for non-secret metadata. Credential-looking headers (for
-  example Authorization, Cookie, X-API-Key) must use \`credentials\` and a Context variable.
+  example Authorization, Cookie, X-API-Key) must use \`credentials\` and an environment variable.
 - A server id is also the runtime tool namespace. It must match \`^[a-z0-9][a-z0-9-]*$\`,
   be at most 32 characters, and must not start with \`brook\`; names starting with brook
   are reserved for Brook's built-in bridges.
@@ -142,7 +143,7 @@ Load this before creating, editing, probing, deleting, or binding an MCP server.
   attempt starts, and the runtime enforces the grant.
 - New projects freeze server definitions and tool grants. Library edits affect future
   projects, not existing ones. A server referenced by an Agent cannot be deleted.
-- Credentials come from Context environment variables on the machine that runs the
+- Credentials come from shared environment variables on the machine that runs the
   attempt. Existing projects keep variable names but resolve current values at run time.
 `,
   },
@@ -263,6 +264,24 @@ function migrateAgentVocabulary(content: string): string {
   return text.replace(/\ba Agent\b/g, 'an Agent').replace(/\ba agent\b/g, 'an agent');
 }
 
+/**
+ * Move the old built-in brook-core opening away from the assistant role (the
+ * session system prompt now carries the role and Context scope) while
+ * preserving the owner's rules and any custom additions.
+ */
+function migrateBrookCoreIntro(content: string): string {
+  const legacy = `# Brook core
+
+You are Brook's operator assistant. You help the owner author Brook libraries and operate
+existing Brook projects through the brook tools. In some runtimes a tool name is displayed
+with an MCP prefix such as \`mcp__brook__brook_get\`; it is the same brook_get tool.`;
+  const current = `# Brook core rules
+
+You operate this Brook instance through the brook tools. In some runtimes a tool name is
+displayed with an MCP prefix such as \`mcp__brook__brook_get\`; it is the same brook_get tool.`;
+  return content.startsWith(legacy) ? current + content.slice(legacy.length) : content;
+}
+
 export async function seedAgentSkills(appDataDir: string): Promise<string> {
   const dir = path.join(appDataDir, 'agent-skills');
   await fs.mkdir(dir, { recursive: true });
@@ -283,7 +302,9 @@ export async function seedAgentSkills(appDataDir: string): Promise<string> {
     if (existing === null) {
       await fs.writeFile(file, skill.content, 'utf8');
     } else {
-      const migrated = migrateAgentVocabulary(existing);
+      let migrated = existing;
+      if (skill.id === 'brook-core') migrated = migrateBrookCoreIntro(migrated);
+      migrated = migrateAgentVocabulary(migrated);
       if (migrated !== existing) await fs.writeFile(file, migrated, 'utf8');
     }
   }

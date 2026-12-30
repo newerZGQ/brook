@@ -46,7 +46,29 @@ describe('application data migration', () => {
     expect(persisted.paths.agents).toBe(path.join(dir, 'agents'));
   });
 
-  it('moves legacy environment and writable paths into the shared context block', async () => {
+  it('moves context.env into the top-level environment block', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-context-env-migration-'));
+    dirs.push(dir);
+    await writeFile(
+      path.join(dir, 'config.yaml'),
+      YAML.stringify({
+        schema: 'app-config/v1',
+        context: {
+          env: { API_TOKEN: 'secret' },
+          paths: [{ path: dir, desc: 'Repo', access: 'read' }],
+        },
+      }),
+    );
+
+    const config = await loadAppConfig(dir);
+    expect(config.environment).toEqual({ API_TOKEN: 'secret' });
+    expect(config.context.paths).toEqual([{ path: dir, desc: 'Repo', access: 'read' }]);
+    const persisted = YAML.parse(await readFile(path.join(dir, 'config.yaml'), 'utf8'));
+    expect(persisted.context.env).toBeUndefined();
+    expect(persisted.environment).toEqual({ API_TOKEN: 'secret' });
+  });
+
+  it('moves legacy environment values and writable paths into current fields', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'brook-context-migration-'));
     dirs.push(dir);
     await writeFile(
@@ -60,8 +82,10 @@ describe('application data migration', () => {
     );
 
     const config = await loadAppConfig(dir);
-    expect(config.context.env).toEqual({ TOKEN: 'secret' });
+    expect(config.environment).toEqual({ TOKEN: 'secret' });
     expect(config.context.paths).toEqual([{ path: dir, desc: 'Repo', access: 'write' }]);
+    const persisted = YAML.parse(await readFile(path.join(dir, 'config.yaml'), 'utf8'));
+    expect(persisted.context.env).toBeUndefined();
     expect((config as unknown as Record<string, unknown>).env).toBeUndefined();
     expect((config as unknown as Record<string, unknown>).nodeWritableRoots).toBeUndefined();
   });

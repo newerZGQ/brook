@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { McpProbeResult, McpServer, McpServerSummary } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useMcpServers, useContextView } from '../hooks';
+import { useEnvironment, useMcpServers } from '../hooks';
 import {
   EmptyState,
   ErrorBanner,
@@ -106,7 +106,7 @@ function parseCredentials(text: string): Record<string, { env: string; prefix?: 
     if (!line || line.startsWith('#')) continue;
     const equals = line.indexOf('=');
     if (equals <= 0) {
-      throw new Error(`Credential line "${line}" must look like Header=CONTEXT_ENV or Header=CONTEXT_ENV|prefix`);
+      throw new Error(`Credential line "${line}" must look like Header=ENV_NAME or Header=ENV_NAME|prefix`);
     }
     const header = line.slice(0, equals).trim();
     const rest = line.slice(equals + 1);
@@ -151,7 +151,7 @@ function draftPayload(draft: McpDraft): Record<string, unknown> {
 
 export function McpPage() {
   const serversQuery = useMcpServers();
-  const contextQuery = useContextView();
+  const environmentQuery = useEnvironment();
   const queryClient = useQueryClient();
   const [editor, setEditor] = useState<McpDraft | null>(null);
   const [probe, setProbe] = useState<McpProbeResult | null>(null);
@@ -160,11 +160,11 @@ export function McpPage() {
   const [error, setError] = useState<string | null>(null);
   const [loadingServer, setLoadingServer] = useState(false);
 
-  const configuredEnv = contextQuery.data?.env ?? {};
+  const configuredEnv = environmentQuery.data?.env ?? {};
   const markChanged = () => {
     void queryClient.invalidateQueries({ queryKey: ['mcp-servers'] });
     void queryClient.invalidateQueries({ queryKey: ['agents'] });
-    void queryClient.invalidateQueries({ queryKey: ['context'] });
+    void queryClient.invalidateQueries({ queryKey: ['environment'] });
   };
 
   const save = useMutation({
@@ -265,13 +265,13 @@ export function McpPage() {
         }
       />
       <InfoBanner>
-        MCP servers add external tools to AI Agents. Credentials stay in Context environment
+        MCP servers add external tools to AI Agents. Credentials stay in the shared environment
         variables: definitions store variable names only. Existing projects freeze their MCP
         definitions and tool grants; library edits apply to future projects.
       </InfoBanner>
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       {loadingServer && <Loading label="Loading MCP server…" />}
-      {serversQuery.isLoading || contextQuery.isLoading ? (
+      {serversQuery.isLoading || environmentQuery.isLoading ? (
         <Loading label="Loading MCP servers…" />
       ) : (serversQuery.data ?? []).length === 0 ? (
         <EmptyState title="No MCP servers">
@@ -295,7 +295,7 @@ export function McpPage() {
               {server.description && <p className="muted small">{server.description}</p>}
               {server.envKeys.length > 0 && (
                 <p className="muted small">
-                  Context variables:{' '}
+                  Environment variables:{' '}
                   {server.envKeys.map((key) => (
                     <code key={key} title={key in configuredEnv ? 'configured' : 'missing'}>
                       {key}
@@ -425,7 +425,7 @@ export function McpPage() {
               </Field>
               <Field
                 label="Environment"
-                hint="One CHILD_ENV=CONTEXT_ENV per line, or just CONTEXT_ENV when the names match. Values are read from Context at attempt time. Do not reference runtime-reserved names such as BROOK_*, DSH_*, CODEX_*, OPENAI_*, DEEPSEEK_*, PATH, or HOME."
+                hint="One CHILD_ENV=ENV_NAME per line, or just ENV_NAME when the names match. Values are read from the shared environment at attempt time. Do not reference runtime-reserved names such as BROOK_*, DSH_*, CODEX_*, OPENAI_*, DEEPSEEK_*, PATH, or HOME."
               >
                 <textarea
                   className="mono-textarea"
@@ -459,7 +459,7 @@ export function McpPage() {
               </Field>
               <Field
                 label="Credential headers"
-                hint="One Header=CONTEXT_ENV per line. Add |prefix when needed, for example Authorization=DOCS_TOKEN|Bearer . Context variable names cannot be runtime-reserved names such as BROOK_* or OPENAI_*."
+                hint="One Header=ENV_NAME per line. Add |prefix when needed, for example Authorization=DOCS_TOKEN|Bearer . Environment variable names cannot be runtime-reserved names such as BROOK_* or OPENAI_*."
               >
                 <textarea
                   className="mono-textarea"
@@ -502,7 +502,7 @@ export function McpPage() {
           <p className="muted small">
             Probing starts a local stdio process or contacts the HTTP endpoint, lists tools, and
             closes. It never calls a tool. Local credentials resolve on this coordinator; remote
-            workers use their own Context.
+            workers use their own environment.
           </p>
         </Modal>
       )}

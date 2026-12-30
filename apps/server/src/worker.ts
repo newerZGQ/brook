@@ -658,6 +658,10 @@ export async function runWorker(): Promise<void> {
         // Each execution machine owns its write policy. A remote worker uses
         // its own config.yaml list rather than the coordinator's paths.
         contextPaths: config.context.paths ?? [],
+        ...(config.context.prompt.trim().length > 0
+          ? { contextPrompt: config.context.prompt }
+          : {}),
+        appDataDir,
         materials: {
           attemptDir,
           inputsDir,
@@ -669,7 +673,7 @@ export async function runWorker(): Promise<void> {
       if (request.task.mcp && request.task.mcp.length > 0) {
         request.mcpEnvironment = resolveMcpEnvironment(
           request.task.mcp,
-          config.context.env ?? {},
+          config.environment ?? {},
         );
       }
       const { tools } = createAttemptTools({

@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { ContextPath, ContextUpdate, ContextView } from '@brook/contracts';
+import type {
+  AppDataLocationInfo,
+  ContextPath,
+  ContextUpdate,
+  ContextView,
+} from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useContextView, useMcpServers } from '../hooks';
+import { useContextView, useSystem } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -12,70 +16,24 @@ import {
   PageHeader,
 } from '../components';
 
-const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function serializeEnvValue(value: string): string {
-  if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(value)) return value;
-  return JSON.stringify(value);
-}
-
-function serializeEnv(env: Record<string, string>): string {
-  return (
-    Object.entries(env)
-      .map(([key, value]) => `${key}=${serializeEnvValue(value)}`)
-      .join('\n') + (Object.keys(env).length > 0 ? '\n' : '')
-  );
-}
-
-function parseEnvText(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const line = trimmed.replace(/^export\s+/, '');
-    const equals = line.indexOf('=');
-    if (equals <= 0) throw new Error(`Environment line ${i + 1}: expected KEY=value`);
-    const key = line.slice(0, equals).trim();
-    if (!ENV_KEY_PATTERN.test(key)) {
-      throw new Error(`Environment line ${i + 1}: invalid variable name "${key}"`);
-    }
-    const rawValue = line.slice(equals + 1).trim();
-    let value: string;
-    if (rawValue.startsWith('"')) {
-      try {
-        const parsed: unknown = JSON.parse(rawValue);
-        if (typeof parsed !== 'string') throw new Error('not a string');
-        value = parsed;
-      } catch {
-        throw new Error(`Environment line ${i + 1}: invalid double-quoted value`);
-      }
-    } else if (rawValue.startsWith("'")) {
-      if (rawValue.length < 2 || !rawValue.endsWith("'")) {
-        throw new Error(`Environment line ${i + 1}: unterminated single-quoted value`);
-      }
-      value = rawValue.slice(1, -1);
-    } else {
-      value = rawValue;
-    }
-    env[key] = value;
-  }
-  return env;
-}
-
 export function ContextPage() {
   const contextQuery = useContextView();
-  const mcpServersQuery = useMcpServers();
+  const system = useSystem();
   const queryClient = useQueryClient();
 
-  const [envText, setEnvText] = useState('');
+  const [prompt, setPrompt] = useState('');
   const [paths, setPaths] = useState<ContextPath[]>([]);
   const [contextDraftReady, setContextDraftReady] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
   const [contextFeedback, setContextFeedback] = useState<string | null>(null);
+  const [locationDraft, setLocationDraft] = useState<string | null>(null);
+  const [copyLocationData, setCopyLocationData] = useState(true);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationFeedback, setLocationFeedback] = useState<string | null>(null);
+  const location = system.data?.appDataLocation;
 
   const applyContextDraft = (view: ContextView) => {
-    setEnvText(serializeEnv(view.env));
+    setPrompt(view.prompt);
     setPaths(view.paths.map((entry) => ({ ...entry })));
   };
 
@@ -94,16 +52,20 @@ export function ContextPage() {
     setContextDraftReady(true);
   }, [contextQuery.data, contextDraftReady]);
 
+  useEffect(() => {
+    if (location && locationDraft === null) setLocationDraft(location.configuredAppDataDir);
+  }, [location, locationDraft]);
+
   const saveContext = useMutation({
     mutationFn: (update: ContextUpdate) =>
       api<ContextView>('/api/context', { method: 'PUT', body: update }),
     onSuccess: (saved) => {
       setContextError(null);
-      setContextFeedback('Context saved. New attempts use the updated environment, paths, and files.');
+      setContextFeedback('Context saved. New attempts and Assistant turns use it.');
       // Apply the saved view directly. Resetting the draft-ready flag before
       // the refetch resolves would make the effect copy the stale cached view
       // over the draft that was just saved, so the UI would keep showing the
-      // old paths and environment.
+      // old paths and prompt.
       applyContextDraft(saved);
       setContextDraftReady(true);
       queryClient.setQueryData(['context'], saved);
@@ -135,12 +97,25 @@ export function ContextPage() {
     },
   });
 
-  const mcpEnvUsage = new Map<string, string[]>();
-  for (const server of mcpServersQuery.data ?? []) {
-    for (const key of server.envKeys) {
-      mcpEnvUsage.set(key, [...(mcpEnvUsage.get(key) ?? []), server.name]);
-    }
-  }
+  const saveLocation = useMutation({
+    mutationFn: (input: { appDataDir: string; copy: boolean }) =>
+      api<AppDataLocationInfo>('/api/system/app-data', { method: 'PUT', body: input }),
+    onSuccess: (data) => {
+      setLocationDraft(data.configuredAppDataDir);
+      setLocationError(null);
+      setLocationFeedback(
+        data.restartRequired
+          ? `Saved. Restart Brook to use ${data.configuredAppDataDir}.`
+          : 'Application data directory saved.',
+      );
+      void queryClient.invalidateQueries({ queryKey: ['system'] });
+    },
+    onError: (err) => {
+      setLocationFeedback(null);
+      setLocationError(errorMessage(err));
+    },
+  });
+
   if (contextQuery.isLoading) return <Loading label="Loading context…" />;
   if (contextQuery.error) return <ErrorBanner message={errorMessage(contextQuery.error)} />;
 
@@ -166,15 +141,8 @@ export function ContextPage() {
   const save = () => {
     setContextError(null);
     setContextFeedback(null);
-    let env: Record<string, string>;
-    try {
-      env = parseEnvText(envText);
-    } catch (err) {
-      setContextError(errorMessage(err));
-      return;
-    }
     saveContext.mutate({
-      env,
+      prompt,
       paths: pathsPayload(),
     });
   };
@@ -183,53 +151,39 @@ export function ContextPage() {
     <div>
       <PageHeader
         title="Context"
-        subtitle="Every path and environment variable agents and the Assistant can access."
+        subtitle="The core prompt, accessible paths, and application data shared with every agent and the Assistant."
       />
       <InfoBanner>
-        Environment variables and paths apply to new agent attempts on this machine; read/write
-        accessible paths are also used by the Assistant's native file and shell tools. Declared
-        agent files are edited on each agent in the Agents tab.
+        The prompt tells every AI interaction what this Brook instance is for. Accessible paths
+        apply to new agent attempts on this machine and the Assistant's native file and shell
+        tools. Agent files are edited on each agent in the Agents tab.
       </InfoBanner>
       <ErrorBanner message={contextError} onDismiss={() => setContextError(null)} />
       {contextFeedback && <div className="banner success">{contextFeedback}</div>}
 
       <div className="card">
         <div className="card-head">
-          <h2>Environment variables</h2>
-          <span className="muted small">.env format</span>
+          <h2>Instance prompt</h2>
+          <span className="muted small">Shared with every AI interaction</span>
         </div>
         <p className="muted small">
-          One <code>KEY=value</code> per line; <code>#</code> starts a comment. Scripts read them
-          through <code>process.env</code>; prompts expand <code>{'${KEY}'}</code>. Secret values
-          are masked after saving. MCP server definitions reference these variables by name so
-          their values stay out of project files.
+          Describe the core function of this Brook instance, for example: continuously improve
+          the requirements and features of a code repository. The prompt is added to workflow
+          agent attempts and defines the Assistant conversation's function and scope.
         </p>
-        <Field label="Variables">
+        <Field label="Prompt">
           <textarea
             className="mono-textarea"
-            rows={8}
+            rows={10}
             spellCheck={false}
-            value={envText}
-            placeholder={'API_BASE=https://example.com\nMY_TOKEN=replace-me'}
+            value={prompt}
+            placeholder="Continuously improve the requirements and features of the team repository."
             onChange={(event) => {
-              setEnvText(event.target.value);
+              setPrompt(event.target.value);
               setContextFeedback(null);
             }}
           />
         </Field>
-        {mcpEnvUsage.size > 0 && (
-          <p className="muted small">
-            Referenced by <Link to="/mcp">MCP servers</Link>:{' '}
-            {[...mcpEnvUsage.entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([key, names]) => (
-                <span key={key}>
-                  <code>{key}</code> → {names.join(', ')}
-                  {'; '}
-                </span>
-              ))}
-          </p>
-        )}
       </div>
 
       <div className="card">
@@ -329,6 +283,111 @@ export function ContextPage() {
         >
           {contextQuery.isFetching ? 'Loading…' : 'Discard changes'}
         </button>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <div>
+            <h2>Application data</h2>
+            <span className="muted small">Storage directory for projects, libraries, and settings</span>
+          </div>
+          {location?.restartRequired && <span className="pill warn">Restart required</span>}
+        </div>
+        <ErrorBanner message={locationError} />
+        {locationFeedback && <InfoBanner>{locationFeedback}</InfoBanner>}
+        {location ? (
+          <>
+            {location.restartRequired && (
+              <InfoBanner>
+                Restart Brook to use <code>{location.configuredAppDataDir}</code>. Until then Brook
+                keeps using <code>{location.appDataDir}</code>.
+                {location.pendingCopyFrom
+                  ? ' The current data will be copied to the new directory at the next start.'
+                  : ''}
+              </InfoBanner>
+            )}
+            <dl className="kv">
+              <dt>Current directory</dt>
+              <dd>
+                <code>{location.appDataDir}</code>
+              </dd>
+              {location.launchDir !== location.appDataDir && (
+                <>
+                  <dt>Launch directory</dt>
+                  <dd>
+                    <code>{location.launchDir}</code>
+                  </dd>
+                </>
+              )}
+              <dt>Location file</dt>
+              <dd>
+                <code>{location.locationFile}</code>
+              </dd>
+            </dl>
+            <Field
+              label="App data directory"
+              hint="Absolute path, or a path relative to the launch directory. The directory takes effect after Brook restarts."
+            >
+              <input
+                value={locationDraft ?? location.configuredAppDataDir}
+                spellCheck={false}
+                onChange={(event) => {
+                  setLocationDraft(event.target.value);
+                  setLocationFeedback(null);
+                  setLocationError(null);
+                }}
+              />
+            </Field>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={copyLocationData}
+                onChange={(event) => {
+                  setCopyLocationData(event.target.checked);
+                  setLocationFeedback(null);
+                  setLocationError(null);
+                }}
+              />
+              <span>
+                Copy existing data when the target has no <code>config.yaml</code>
+              </span>
+            </label>
+            <p className="muted small">
+              If the target already contains a <code>config.yaml</code>, Brook switches to that
+              directory without copying. Otherwise the current data is copied once at the next
+              start, and the old directory is left in place as a backup.
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="button primary"
+                disabled={saveLocation.isPending || !(locationDraft ?? '').trim()}
+                onClick={() =>
+                  saveLocation.mutate({
+                    appDataDir: (locationDraft ?? location.configuredAppDataDir).trim(),
+                    copy: copyLocationData,
+                  })
+                }
+              >
+                {saveLocation.isPending ? 'Saving…' : 'Save directory'}
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={saveLocation.isPending}
+                onClick={() => {
+                  setLocationDraft(location.configuredAppDataDir);
+                  setLocationError(null);
+                  setLocationFeedback(null);
+                }}
+              >
+                Reset
+              </button>
+            </div>
+          </>
+        ) : system.isLoading ? (
+          <Loading label="Loading application data info…" />
+        ) : null}
       </div>
     </div>
   );

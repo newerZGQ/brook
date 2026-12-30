@@ -93,7 +93,7 @@ export function validateMcpServer(input: unknown): ValidateMcpServerOutcome {
           issue(
             `env.${child}`,
             'reserved_mcp_env',
-            `Context variable "${source}" is reserved by the runtime or bridge and cannot be referenced by an MCP server`,
+            `environment variable "${source}" is reserved by the runtime or bridge and cannot be referenced by an MCP server`,
           ),
         );
       }
@@ -135,7 +135,7 @@ export function validateMcpServer(input: unknown): ValidateMcpServerOutcome {
           issue(
             `headers.${header}`,
             'credential_header_literal',
-            `header "${header}" looks credential-bearing; define it under credentials with a Context variable`,
+            `header "${header}" looks credential-bearing; define it under credentials with an environment variable`,
           ),
         );
       }
@@ -168,7 +168,7 @@ export function validateMcpServer(input: unknown): ValidateMcpServerOutcome {
           issue(
             `credentials.${header}`,
             'reserved_mcp_env',
-            `Context variable "${credential.env}" is reserved by the runtime or bridge and cannot be referenced by an MCP server`,
+            `environment variable "${credential.env}" is reserved by the runtime or bridge and cannot be referenced by an MCP server`,
           ),
         );
       }
@@ -199,7 +199,7 @@ export function mcpServerToSummary(
 /**
  * Application-level library of MCP server connection definitions. The
  * library stores only non-secret transport configuration, commands, URLs,
- * static headers, and Context environment references.
+ * static headers, and shared environment references.
  */
 export class McpServerLibrary {
   constructor(private readonly options: { dir: string }) {}

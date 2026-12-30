@@ -55,7 +55,7 @@ const RESERVED_MCP_ENV_NAMES = new Set([
 /**
  * Adapters pass selected MCP variables into the runtime process. Names owned
  * by the runtime, its credentials, or the bridge must not be overridden by a
- * Context variable reference.
+ * environment variable reference.
  */
 export function isReservedMcpSourceEnvName(name: string): boolean {
   const upper = name.toUpperCase();
@@ -130,7 +130,7 @@ export type McpCredentials = z.infer<typeof mcpCredentialsSchema>;
 
 /**
  * A Streamable HTTP MCP connection. `headers` holds non-secret static
- * metadata; `credentials` maps an HTTP header to a Context environment
+ * metadata; `credentials` maps an HTTP header to a shared environment
  * variable and an optional prefix (for example `Bearer `).
  */
 export const mcpHttpServerSchema = mcpServerBaseSchema

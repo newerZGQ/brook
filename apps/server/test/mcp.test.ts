@@ -68,7 +68,7 @@ const coordinator = {
 describe('MCP server management', () => {
   it('creates, probes, binds, snapshots and protects MCP servers', async () => {
     const { app, service } = await setup();
-    await service.updateContext({ env: { GITHUB_TOKEN: 'secret-token' } });
+    await service.updateEnvironment({ GITHUB_TOKEN: 'secret-token' });
 
     const createRes = await app.inject({
       method: 'POST',
@@ -233,9 +233,9 @@ describe('MCP server management', () => {
     expect(deleteRes.json().error.details.agents[0].id).toBe('mcp-user');
   });
 
-  it('passes frozen MCP definitions to the attempt and resolves only referenced Context values', async () => {
+  it('passes frozen MCP definitions to the attempt and resolves only referenced environment values', async () => {
     const { app, service, runtimes } = await setup();
-    await service.updateContext({ env: { GITHUB_TOKEN: 'secret-token', UNUSED_SECRET: 'other' } });
+    await service.updateEnvironment({ GITHUB_TOKEN: 'secret-token', UNUSED_SECRET: 'other' });
     const created = await service.createMcpServer({
       schema: 'mcp-server/v1',
       id: 'github',
@@ -352,7 +352,7 @@ describe('MCP server management', () => {
 
   it('exposes MCP authoring and probing to the Agent conversation toolbox', async () => {
     const { service, appDataDir } = await setup();
-    await service.updateContext({ env: { GITHUB_TOKEN: 'secret-token' } });
+    await service.updateEnvironment({ GITHUB_TOKEN: 'secret-token' });
     const toolbox = new ConversationToolbox(service, appDataDir);
     const toolNames = toolbox.definitions().map((definition) => definition.name);
     expect(toolNames).toContain('brook_probe_mcp_server');

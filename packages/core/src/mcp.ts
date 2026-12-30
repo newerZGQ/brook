@@ -1,6 +1,6 @@
 import type { AgentRuntime, TaskMcpServer } from '@brook/agent-runtime';
 
-/** Every Context variable referenced by a set of task MCP bindings. */
+/** Every environment variable referenced by a set of task MCP bindings. */
 export function mcpEnvironmentKeys(servers: readonly TaskMcpServer[]): string[] {
   const keys = new Set<string>();
   for (const server of servers) {
@@ -15,7 +15,7 @@ export function mcpEnvironmentKeys(servers: readonly TaskMcpServer[]): string[] 
   return [...keys];
 }
 
-/** Pick only the Context values referenced by the attempt's MCP bindings. */
+/** Pick only the shared environment values referenced by the attempt's MCP bindings. */
 export function resolveMcpEnvironment(
   servers: readonly TaskMcpServer[],
   environment: Record<string, string>,

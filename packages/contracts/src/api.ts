@@ -56,6 +56,7 @@ export const sseEventSchema = z.object({
     'project.agent.changed',
     'agent.changed',
     'context.changed',
+    'environment.changed',
     'inbox.changed',
     'workspace.changed',
     'attempt.changed',

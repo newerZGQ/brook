@@ -332,8 +332,9 @@ describe('Agent conversations', () => {
     );
     cleanups.push(() => rm(path.dirname(allowed), { recursive: true, force: true }));
     await fs.mkdir(allowed, { recursive: true });
-    const { app, runtimes } = await setup(undefined, (config) => {
+    const { app, runtimes, appDataDir } = await setup(undefined, (config) => {
       config.context.paths = [{ path: allowed, desc: 'Repo', access: 'write' }];
+      config.context.prompt = 'Continuously improve the requirements and features of the repository.';
     });
     const runtime = runtimes.get('fake');
     if (!runtime?.startConversationTurn) throw new Error('fake conversation runtime missing');
@@ -359,6 +360,20 @@ describe('Agent conversations', () => {
     expect(seen.at(-1)?.contextPaths).toEqual([
       { path: allowed, desc: 'Repo', access: 'write' },
     ]);
+    const systemPrompt = seen.at(-1)?.systemPrompt ?? '';
+    expect(systemPrompt).toContain('## Context prompt (session scope)');
+    expect(systemPrompt).toContain(
+      'Continuously improve the requirements and features of the repository.',
+    );
+    expect(systemPrompt).toContain('## Core functions');
+    expect(systemPrompt).toContain('Maintain Brook assets');
+    expect(systemPrompt).toContain('Assemble a workflow');
+    expect(systemPrompt).toContain('For each candidate Agent');
+    expect(systemPrompt).toContain('For each candidate Skill');
+    expect(systemPrompt).toContain('## Operating rules');
+    expect(seen.at(-1)?.systemPrompt).toContain(
+      `Brook's application data directory is ${appDataDir}.`,
+    );
   });
 
   it('covers Agent, Workflow and Blueprint CRUD through the generic library tools', async () => {

@@ -87,3 +87,21 @@ export function answeredQuestionsLines(task: TaskPackage): string[] {
     '',
   ];
 }
+
+/** Shared Brook instance context: the owner prompt and application data path. */
+export function instanceContextLines(input: {
+  contextPrompt?: string;
+  appDataDir?: string;
+}): string[] {
+  const prompt = input.contextPrompt?.trim();
+  const appDataDir = input.appDataDir?.trim();
+  if (!prompt && !appDataDir) return [];
+  const lines: string[] = ['## Brook instance context', ''];
+  if (prompt) {
+    lines.push(prompt, '');
+  }
+  if (appDataDir) {
+    lines.push(`Application data directory: ${appDataDir}`, '');
+  }
+  return lines;
+}

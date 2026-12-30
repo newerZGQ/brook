@@ -130,6 +130,10 @@ export interface ProjectActorOptions {
   resolveEnvironment?: () => Record<string, string>;
   /** Owner-configured absolute directories local agent attempts may also write to. */
   resolveContextPaths?: () => AttemptContextPath[];
+  /** Owner-written prompt describing this Brook instance's core function. */
+  resolveContextPrompt?: () => string;
+  /** Application data directory shown to local attempts as shared context. */
+  appDataDir?: string;
   /** Runtime check used to park automated agents whose target worker is absent. */
   workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
@@ -2352,6 +2356,8 @@ export class ProjectActor {
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
         const localContextPaths: AttemptContextPath[] =
           targetWorker === 'local' ? [...(this.options.resolveContextPaths?.() ?? [])] : [];
+        const localContextPrompt =
+          targetWorker === 'local' ? (this.options.resolveContextPrompt?.() ?? '') : '';
         const mcpEnvironment =
           targetWorker === 'local' && task.mcp && task.mcp.length > 0
             ? resolveMcpEnvironment(task.mcp, this.environment())
@@ -2366,6 +2372,10 @@ export class ProjectActor {
           task,
           materials,
           ...(localContextPaths.length > 0 ? { contextPaths: localContextPaths } : {}),
+          ...(localContextPrompt.trim().length > 0
+            ? { contextPrompt: localContextPrompt }
+            : {}),
+          ...(this.options.appDataDir ? { appDataDir: this.options.appDataDir } : {}),
           ...(mcpEnvironment && Object.keys(mcpEnvironment).length > 0
             ? { mcpEnvironment }
             : {}),

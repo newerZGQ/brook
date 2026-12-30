@@ -29,6 +29,7 @@ export * from './project-actor.js';
 export * from './workspace-files.js';
 export * from './legacy-vocabulary.js';
 export * from './context.js';
+export * from './environment.js';
 export * from './config.js';
 export * from './app-data-location.js';
 export * from './service.js';

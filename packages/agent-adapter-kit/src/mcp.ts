@@ -72,7 +72,7 @@ function ensureMcpEnvironment(server: TaskMcpServer, environment: Record<string,
   if (missing.length > 0) {
     throw new McpProbeError(
       'mcp_credentials_missing',
-      `MCP server "${server.id}" is missing Context variables: ${missing.join(', ')}`,
+      `MCP server "${server.id}" is missing environment variables: ${missing.join(', ')}`,
       server.id,
       { missing },
     );

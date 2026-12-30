@@ -32,9 +32,9 @@ export const contextPathSchema = z.object({
 });
 export type ContextPath = z.infer<typeof contextPathSchema>;
 
-/** Every resource an agent may access: environment, external paths, files. */
+/** Shared Context: the instance prompt and accessible paths. */
 export const contextConfigSchema = z.object({
-  env: environmentVariablesSchema.default({}),
+  prompt: z.string().default(''),
   paths: z.array(contextPathSchema).max(64).default([]),
 });
 export type ContextConfig = z.infer<typeof contextConfigSchema>;
@@ -49,7 +49,9 @@ export const appConfigSchema = z.object({
     .default({}),
   agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
   agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
-  /** Shared agent context: environment variables and accessible paths. */
+  /** Shared non-secret environment variables available to scripts, prompts, and MCP. */
+  environment: environmentVariablesSchema.default({}),
+  /** Shared Context: instance prompt and accessible paths. */
   context: contextConfigSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z

@@ -29,6 +29,7 @@ import type {
   WorkflowLibraryEntry,
   ContextUpdate,
   ContextView,
+  EnvironmentVariables,
 } from '@brook/contracts';
 import {
   blueprintSchema,
@@ -65,7 +66,7 @@ import {
   analyzeGraph,
   resolveWorkflowEntry,
 } from './workflow.js';
-import { saveAgentSettings, saveContextSettings } from './config.js';
+import { saveAgentSettings, saveContextSettings, saveEnvironmentSettings } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
   compileBlueprint,
@@ -83,6 +84,7 @@ import { buildInbox, deriveProjectStatus, inboxKindOrder } from './projections.j
 import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 import { ContextManager, buildContextView } from './context.js';
+import { EnvironmentManager } from './environment.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -225,6 +227,7 @@ export class ProductService {
   readonly workflows: WorkflowLibrary;
   readonly agents: AgentLibrary;
   readonly context: ContextManager;
+  readonly environment: EnvironmentManager;
   readonly blueprints: BlueprintLibrary;
   readonly workerPresets: WorkerPresetLibrary;
   readonly attempts = new AttemptRegistry();
@@ -244,6 +247,7 @@ export class ProductService {
     this.projectRoot = options.config.paths.projects ?? path.join(options.appDataDir, 'projects');
     this.registryFile = path.join(options.appDataDir, 'projects.json');
     this.context = ContextManager.fromConfig(options.config);
+    this.environment = EnvironmentManager.fromConfig(options.config);
     this.skills = new SkillLibrary({
       dir: options.config.paths.skills ?? path.join(options.appDataDir, 'skills'),
     });
@@ -716,8 +720,10 @@ export class ProductService {
           ? this.resolveWorkerAgent(ai, targetWorker)
           : this.resolveAgent(ai),
       workerAvailable: (worker) => this.workers.isAvailable(worker),
-      resolveEnvironment: () => this.context.environment(),
+      resolveEnvironment: () => this.environment.values(),
       resolveContextPaths: () => this.context.writablePaths(),
+      resolveContextPrompt: () => this.context.prompt(),
+      appDataDir: this.appDataDir,
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -1084,7 +1090,7 @@ export class ProductService {
     if (!this.options.probeMcpServer) {
       throw runtimeUnavailable('MCP probing is not available in this service');
     }
-    const environment = this.context.environment();
+    const environment = this.environment.values();
     const referenced = new Set<string>();
     if (server.transport === 'stdio') {
       for (const key of Object.values(server.env)) referenced.add(key);
@@ -1630,15 +1636,11 @@ export class ProductService {
   }
 
   // ---------------------------------------------------------------------------
-  // Context: all environment, path, and file resources available to agents
+  // Context: instance prompt and accessible paths shared by AI interactions
   // ---------------------------------------------------------------------------
 
   async getContext(): Promise<ContextView> {
-    return buildContextView(
-      this.context.environment(),
-      this.context.paths(),
-      await this.agents.list(),
-    );
+    return buildContextView(this.options.config.context, this.appDataDir);
   }
 
   async updateContext(input: ContextUpdate): Promise<ContextView> {
@@ -1646,6 +1648,17 @@ export class ProductService {
     await saveContextSettings(this.appDataDir, this.options.config.context);
     this.options.emitSse({ type: 'context.changed', at: new Date().toISOString() });
     return this.getContext();
+  }
+
+  async getEnvironment(): Promise<EnvironmentVariables> {
+    return { ...this.environment.values() };
+  }
+
+  async updateEnvironment(input: EnvironmentVariables): Promise<EnvironmentVariables> {
+    this.environment.replace(input);
+    await saveEnvironmentSettings(this.appDataDir, this.environment.values());
+    this.options.emitSse({ type: 'environment.changed', at: new Date().toISOString() });
+    return { ...this.environment.values() };
   }
 
   /**

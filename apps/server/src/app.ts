@@ -12,6 +12,7 @@ import {
   actionBodySchema,
   agentSettingsUpdateSchema,
   contextUpdateSchema,
+  environmentSettingsUpdateSchema,
   answerQuestionBodySchema,
   approveBodySchema,
   commentBodySchema,
@@ -44,6 +45,7 @@ import { SseHub } from './sse.js';
 import { buildAgentDetail } from './agent-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
 import { buildContext, updateContext } from './context-settings.js';
+import { buildEnvironment, updateEnvironment } from './environment-settings.js';
 import { listAgentModels } from './agent-models.js';
 import type { ConversationManager } from './conversations.js';
 
@@ -480,6 +482,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.put('/api/context', async (req) => {
     const body = contextUpdateSchema.parse(req.body ?? {});
     return updateContext(service, body);
+  });
+
+  app.get('/api/environment', async () => buildEnvironment(service));
+
+  app.put('/api/environment', async (req) => {
+    const body = environmentSettingsUpdateSchema.parse(req.body ?? {});
+    return updateEnvironment(service, body);
   });
 
   // ---------------------------------------------------------------------------
