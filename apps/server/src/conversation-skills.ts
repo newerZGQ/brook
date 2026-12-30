@@ -31,6 +31,9 @@ Rules:
   never write progress/, never change config, credentials, or frozen project snapshots.
 - Before changing anything, load the matching author/operate skill with brook_load_skill.
   Use brook_agent_skills to see the available guides.
+- MCP server definitions are separate library assets (kind \`mcp-servers\`); an Agent binds
+  servers and explicit tool names through \`ai.mcp\`. Never put credential values in a server
+  definition; reference Context variable names and use brook_probe_mcp_server to list tools.
 - Read the current object first with brook_get. Use the ids and revision values returned by
   tools; never guess them.
 - Drafts are full objects, not partial patches: change only the fields the user asked about
@@ -97,10 +100,49 @@ Load this before creating or editing an Agent.
 - Required file inputs and required string parameters are checked before the agent
   starts; missing or empty required values fail the agent with \`missing_inputs\`.
 - AI fields: ai.agent is a runtime id from config (for example dsh or codex), ai.model is
-  optional, ai.skills are existing Skill ids, ai.ask_user_level is off/low/medium/high.
-  Prompt must be non-empty.
+  optional, ai.skills are existing Skill ids, ai.mcp lists existing MCP server ids with
+  explicit tool grants (\`tools\` is \`all\` or a non-empty list of raw server tool names),
+  ai.ask_user_level is off/low/medium/high. Prompt must be non-empty.
 - Validate the complete Agent with brook_validate (kind agents), then brook_update with the
   revision you read. If the Agent is referenced by a Workflow, validate that Workflow too.
+`,
+  },
+  {
+    id: 'brook-author-mcp',
+    name: 'Author an MCP server',
+    description: 'When creating, editing, probing or binding an MCP server connection.',
+    content: `# Author an MCP server
+
+Load this before creating, editing, probing, deleting, or binding an MCP server.
+
+- An MCP server definition is \`mcp-server/v1\`: id, name, revision, optional description,
+  transport, and transport-specific connection fields. Get the current object with
+  brook_get (kind mcp-servers) and read it before every update.
+- Use \`transport: stdio\` with command, args, and env, or \`transport: streamable-http\`
+  with url, headers, and credentials. Do not use legacy SSE.
+- A stdio \`env\` maps the child process variable name to the Context environment variable
+  name. An HTTP \`credentials\` map does the same for a request header and may include a
+  prefix such as "Bearer ". Store variable *names* only; never put a token, password, or
+  other secret value in command, args, URL, static headers, or the definition.
+- Static \`headers\` are only for non-secret metadata. Credential-looking headers (for
+  example Authorization, Cookie, X-API-Key) must use \`credentials\` and a Context variable.
+- A server id is also the runtime tool namespace. It must match \`^[a-z0-9][a-z0-9-]*$\`,
+  be at most 32 characters, and must not start with \`brook\`; names starting with brook
+  are reserved for Brook's built-in bridges.
+- Agent binding is separate from the server definition: set \`ai.mcp\` to an array like
+  \`[{ server: "github", tools: ["search_issues"] }]\`. Choose tools explicitly (raw MCP
+  tool names) or set \`tools: all\` only when the owner accepts every current and future
+  tool on that server. Do not omit tools.
+- Use brook_probe_mcp_server only to list a server's tools. Probing starts a local stdio
+  process and may have side effects; ask the owner before probing a command they have not
+  approved. Probing never calls an MCP tool.
+- Agent validation checks that the server exists and the selected runtime supports MCP;
+  it does not prove remote tools still exist. Explicit tool lists are checked when the
+  attempt starts, and the runtime enforces the grant.
+- New projects freeze server definitions and tool grants. Library edits affect future
+  projects, not existing ones. A server referenced by an Agent cannot be deleted.
+- Credentials come from Context environment variables on the machine that runs the
+  attempt. Existing projects keep variable names but resolve current values at run time.
 `,
   },
   {

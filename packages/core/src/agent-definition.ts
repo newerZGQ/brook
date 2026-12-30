@@ -19,6 +19,10 @@ export interface ValidateAgentOptions {
   profileIds?: string[];
   /** Known application-level skill ids. */
   skillIds?: string[];
+  /** Known application-level MCP server ids. */
+  mcpServerIds?: string[];
+  /** Whether a runtime/profile id can enforce MCP tool grants. */
+  mcpSupport?: (runtimeId: string) => boolean | undefined;
 }
 
 export interface AgentValidationOutcome {
@@ -96,6 +100,51 @@ export function validateAgent(
           code: 'unknown_skill',
           message: `agent "${agent.id}" references unknown skill "${skillId}"`,
           path: 'ai.skills',
+          severity: 'error',
+        });
+      }
+    }
+    const seenMcpServers = new Set<string>();
+    for (const binding of agent.ai.mcp) {
+      if (seenMcpServers.has(binding.server)) {
+        errors.push({
+          code: 'duplicate_mcp_server',
+          message: `agent "${agent.id}" binds MCP server "${binding.server}" more than once`,
+          path: 'ai.mcp',
+          severity: 'error',
+        });
+      }
+      seenMcpServers.add(binding.server);
+      if (options.mcpServerIds && !options.mcpServerIds.includes(binding.server)) {
+        errors.push({
+          code: 'unknown_mcp_server',
+          message: `agent "${agent.id}" references unknown MCP server "${binding.server}"`,
+          path: 'ai.mcp',
+          severity: 'error',
+        });
+      }
+      if (Array.isArray(binding.tools)) {
+        const seenTools = new Set<string>();
+        for (const tool of binding.tools) {
+          if (seenTools.has(tool)) {
+            errors.push({
+              code: 'duplicate_mcp_tool',
+              message: `agent "${agent.id}" grants MCP tool "${tool}" more than once`,
+              path: 'ai.mcp',
+              severity: 'error',
+            });
+          }
+          seenTools.add(tool);
+        }
+      }
+    }
+    if (agent.ai.mcp.length > 0 && options.mcpSupport) {
+      const supported = options.mcpSupport(agent.ai.agent);
+      if (supported === false) {
+        errors.push({
+          code: 'mcp_unsupported_runtime',
+          message: `agent "${agent.id}" binds MCP servers but runtime "${agent.ai.agent}" cannot enforce MCP tool grants`,
+          path: 'ai.mcp',
           severity: 'error',
         });
       }

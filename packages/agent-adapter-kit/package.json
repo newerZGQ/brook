@@ -18,7 +18,8 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@brook/agent-runtime": "workspace:*"
+    "@brook/agent-runtime": "workspace:*",
+    "@modelcontextprotocol/client": "2.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

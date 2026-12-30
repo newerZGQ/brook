@@ -282,6 +282,62 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.validateSkill(input);
   });
 
+  // MCP server definitions are application-level connection assets; agents
+  // bind them and grant tools without copying connection configuration.
+  app.get('/api/mcp-servers', async () => ({ servers: await service.listMcpServers() }));
+
+  app.post('/api/mcp-servers', async (req) => {
+    const body = req.body as { server?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'server' in body ? body.server : body;
+    return service.createMcpServer(input);
+  });
+
+  app.get('/api/mcp-servers/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getMcpServer(id);
+  });
+
+  app.put('/api/mcp-servers/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    const body = req.body as { server?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'server' in body ? body.server : body;
+    return service.updateMcpServer(id, input, revision);
+  });
+
+  app.post('/api/mcp-servers/:id/duplicate', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { newId?: string; name?: string };
+    return service.duplicateMcpServer(
+      id,
+      typeof body.newId === 'string' ? body.newId : undefined,
+      typeof body.name === 'string' ? body.name : undefined,
+    );
+  });
+
+  app.delete('/api/mcp-servers/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    await service.deleteMcpServer(id, revision);
+    return { ok: true };
+  });
+
+  app.post('/api/mcp-servers/validate', async (req) => {
+    const body = req.body as { server?: unknown } | undefined;
+    const input = body && typeof body === 'object' && 'server' in body ? body.server : body;
+    return service.validateMcpServer(input);
+  });
+
+  app.post('/api/mcp-servers/probe', async (req) => {
+    const body = (req.body ?? {}) as { server?: unknown; id?: unknown };
+    if (typeof body.id === 'string' && body.id.trim()) {
+      return service.probeMcpServer(await service.getMcpServer(body.id.trim()));
+    }
+    const input =
+      body.server && typeof body.server === 'object' ? body.server : body;
+    return service.probeMcpServer(input);
+  });
+
   app.get('/api/workflows', async () => ({ workflows: await service.listWorkflows() }));
 
   app.post('/api/workflows', async (req) => {

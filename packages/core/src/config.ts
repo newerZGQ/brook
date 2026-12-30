@@ -37,6 +37,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       agents: path.join(appDataDir, 'agents'),
       blueprints: path.join(appDataDir, 'blueprints'),
       skills: path.join(appDataDir, 'skills'),
+      mcpServers: path.join(appDataDir, 'mcp-servers'),
       projects: path.join(appDataDir, 'projects'),
     },
   });
@@ -181,6 +182,11 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
     path.join(appDataDir, 'blueprints'),
   );
   parsed.paths.skills = resolvePath(appDataDir, parsed.paths.skills, path.join(appDataDir, 'skills'));
+  parsed.paths.mcpServers = resolvePath(
+    appDataDir,
+    parsed.paths.mcpServers,
+    path.join(appDataDir, 'mcp-servers'),
+  );
   parsed.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
   return parsed;
 }

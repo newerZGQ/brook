@@ -26,6 +26,8 @@ import {
   ScriptRuntime,
   TRANSFER_CHUNK_BYTES,
   TRANSFER_RUNTIME_ID,
+  resolveMcpEnvironment,
+  runtimeSupportsMcpServers,
   transferManifest,
   type TransferManifest,
 } from '@brook/core';
@@ -664,6 +666,12 @@ export async function runWorker(): Promise<void> {
           workspaceDir,
         },
       };
+      if (request.task.mcp && request.task.mcp.length > 0) {
+        request.mcpEnvironment = resolveMcpEnvironment(
+          request.task.mcp,
+          config.context.env ?? {},
+        );
+      }
       const { tools } = createAttemptTools({
         workspaceDir,
         inputs: request.task.inputs.map((input) => ({
@@ -723,6 +731,16 @@ export async function runWorker(): Promise<void> {
           status: 'failed',
           code: 'agent_questions_unsupported',
           message: `agent runtime ${runtime.id} does not support owner questions required by ask_user_level ${request.task.askUserLevel}`,
+        };
+      } else if (
+        request.task.mcp &&
+        request.task.mcp.length > 0 &&
+        !runtimeSupportsMcpServers(runtime, request.task.mcp)
+      ) {
+        result = {
+          status: 'failed',
+          code: 'mcp_unsupported_runtime',
+          message: `agent runtime ${runtime.id} cannot enforce the selected MCP servers`,
         };
       } else {
         const host: AttemptHost = {

@@ -13,7 +13,7 @@ import {
 } from './conversation-skills.js';
 
 type JsonRecord = Record<string, unknown>;
-type LibraryKind = 'skills' | 'agents' | 'workflows' | 'blueprints';
+type LibraryKind = 'skills' | 'agents' | 'workflows' | 'blueprints' | 'mcp-servers';
 type ResourceKind = LibraryKind | 'projects';
 
 export interface BrookToolDefinition {
@@ -22,7 +22,13 @@ export interface BrookToolDefinition {
   inputSchema: JsonRecord;
 }
 
-const LIBRARY_KINDS: LibraryKind[] = ['skills', 'agents', 'workflows', 'blueprints'];
+const LIBRARY_KINDS: LibraryKind[] = [
+  'skills',
+  'agents',
+  'workflows',
+  'blueprints',
+  'mcp-servers',
+];
 const RESOURCE_KINDS: ResourceKind[] = [...LIBRARY_KINDS, 'projects'];
 
 const KIND_SCHEMA = {
@@ -135,11 +141,17 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_delete',
     description:
-      'Delete a library resource. Referenced agents/workflows/skills may be protected by the service. The revision must be the one you read. Ask the owner before deleting.',
+      'Delete a library resource. Referenced agents/workflows/skills/MCP servers may be protected by the service. The revision must be the one you read. Ask the owner before deleting.',
     inputSchema: schema(
       { kind: KIND_SCHEMA, id: STRING, revision: REVISION },
       ['kind', 'id', 'revision'],
     ),
+  },
+  {
+    name: 'brook_probe_mcp_server',
+    description:
+      'Validate an MCP server draft and connect once to list its tools without calling them or saving anything. A stdio command is executed on this host: ask the owner before probing a new command. Use this before selecting raw tool names in an Agent binding.',
+    inputSchema: schema({ value: VALUE }, ['value']),
   },
   {
     name: 'brook_load_skill',
@@ -347,12 +359,13 @@ export class ConversationToolbox {
   }
 
   async overview(): Promise<JsonRecord> {
-    const [skills, agents, workflows, blueprints, projects] = await Promise.all([
+    const [skills, agents, workflows, blueprints, projects, mcpServers] = await Promise.all([
       this.service.listSkills(),
       this.service.listAgents(),
       this.service.listWorkflows(),
       this.service.listBlueprints(),
       this.service.listProjects(),
+      this.service.listMcpServers(),
     ]);
     const compact = <T extends { id: string; name: string; revision: number }>(item: T) => ({
       id: item.id,
@@ -367,6 +380,7 @@ export class ConversationToolbox {
         workflows: workflows.length,
         blueprints: blueprints.length,
         projects: projects.length,
+        mcpServers: mcpServers.length,
       },
       skills: skills.map((skill) => ({ ...compact(skill), usedByAgents: skill.usedByAgents })),
       agents: agents.map((agent) => ({
@@ -383,6 +397,13 @@ export class ConversationToolbox {
       blueprints: blueprints.map((blueprint) => ({
         ...compact(blueprint),
         valid: blueprint.validation.valid,
+      })),
+      mcpServers: mcpServers.map((server) => ({
+        id: server.id,
+        name: server.name,
+        revision: server.revision,
+        transport: server.transport,
+        usedByAgents: server.usedByAgents,
       })),
       projects: projects.map((project) => ({
         id: project.id,
@@ -404,6 +425,8 @@ export class ConversationToolbox {
         return this.service.listWorkflows();
       case 'blueprints':
         return this.service.listBlueprints();
+      case 'mcp-servers':
+        return this.service.listMcpServers();
       case 'projects':
         return this.service.listProjects();
     }
@@ -419,6 +442,8 @@ export class ConversationToolbox {
         return this.service.getWorkflow(id);
       case 'blueprints':
         return this.service.getBlueprint(id);
+      case 'mcp-servers':
+        return this.service.getMcpServer(id);
       case 'projects':
         return projectView(this.service.getProjectSnapshot(id));
     }
@@ -435,6 +460,8 @@ export class ConversationToolbox {
         return this.service.validateWorkflow(unwrapped);
       case 'blueprints':
         return this.service.validateBlueprint(unwrapped);
+      case 'mcp-servers':
+        return this.service.validateMcpServer(unwrapped);
     }
   }
 
@@ -449,6 +476,8 @@ export class ConversationToolbox {
         return this.service.createWorkflow(unwrapped);
       case 'blueprints':
         return this.service.createBlueprint(unwrapped);
+      case 'mcp-servers':
+        return this.service.createMcpServer(unwrapped);
     }
   }
 
@@ -468,6 +497,8 @@ export class ConversationToolbox {
         return this.service.updateWorkflow(id, unwrapped, revision);
       case 'blueprints':
         return this.service.updateBlueprint(id, unwrapped, revision);
+      case 'mcp-servers':
+        return this.service.updateMcpServer(id, unwrapped, revision);
     }
   }
 
@@ -481,6 +512,8 @@ export class ConversationToolbox {
         return this.service.duplicateWorkflow(id, undefined, name);
       case 'blueprints':
         return this.service.duplicateBlueprint(id, undefined, name);
+      case 'mcp-servers':
+        return this.service.duplicateMcpServer(id, undefined, name);
     }
   }
 
@@ -497,6 +530,9 @@ export class ConversationToolbox {
         return { deleted: true, kind, id };
       case 'blueprints':
         await this.service.deleteBlueprint(id, revision);
+        return { deleted: true, kind, id };
+      case 'mcp-servers':
+        await this.service.deleteMcpServer(id, revision);
         return { deleted: true, kind, id };
     }
   }
@@ -555,6 +591,9 @@ export class ConversationToolbox {
           }
           throw error;
         });
+      }
+      case 'brook_probe_mcp_server': {
+        return this.service.probeMcpServer(requiredObject(args, 'value'));
       }
       case 'brook_create_project': {
         const workflowId = optionalString(args, 'workflowId');

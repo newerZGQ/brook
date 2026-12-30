@@ -8,7 +8,7 @@ import type {
   ContextView,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useAgent, useAgents, useAgentSettings, useContextView } from '../hooks';
+import { useAgent, useAgents, useAgentSettings, useContextView, useMcpServers } from '../hooks';
 import { AgentFilesEditor } from '../agent-files-editor';
 import {
   ErrorBanner,
@@ -73,6 +73,7 @@ export function ContextPage() {
   const contextQuery = useContextView();
   const agentsQuery = useAgents();
   const settingsQuery = useAgentSettings();
+  const mcpServersQuery = useMcpServers();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedAgentId = searchParams.get('agent') ?? '';
@@ -194,6 +195,12 @@ export function ContextPage() {
   });
 
   const agents = agentsQuery.data ?? [];
+  const mcpEnvUsage = new Map<string, string[]>();
+  for (const server of mcpServersQuery.data ?? []) {
+    for (const key of server.envKeys) {
+      mcpEnvUsage.set(key, [...(mcpEnvUsage.get(key) ?? []), server.name]);
+    }
+  }
   const view = contextQuery.data;
   const selectedAgentSummary = useMemo(
     () => agents.find((agent) => agent.id === selectedAgentId) ?? null,
@@ -279,7 +286,8 @@ export function ContextPage() {
         <p className="muted small">
           One <code>KEY=value</code> per line; <code>#</code> starts a comment. Scripts read them
           through <code>process.env</code>; prompts expand <code>{'${KEY}'}</code>. Secret values
-          are masked after saving.
+          are masked after saving. MCP server definitions reference these variables by name so
+          their values stay out of project files.
         </p>
         <Field label="Variables">
           <textarea
@@ -294,6 +302,19 @@ export function ContextPage() {
             }}
           />
         </Field>
+        {mcpEnvUsage.size > 0 && (
+          <p className="muted small">
+            Referenced by <Link to="/mcp">MCP servers</Link>:{' '}
+            {[...mcpEnvUsage.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([key, names]) => (
+                <span key={key}>
+                  <code>{key}</code> → {names.join(', ')}
+                  {'; '}
+                </span>
+              ))}
+          </p>
+        )}
       </div>
 
       <div className="card">

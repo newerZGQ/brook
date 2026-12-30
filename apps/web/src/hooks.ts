@@ -31,6 +31,8 @@ import type {
   BlueprintDetail,
   Skill,
   SkillSummary,
+  McpServer,
+  McpServerSummary,
 } from './types';
 
 export function useMediaQuery(query: string): boolean {
@@ -145,6 +147,22 @@ export function useSkill(skillId: string) {
     queryKey: ['library-skill', skillId],
     queryFn: () => api<Skill>(`/api/skills/${encodeURIComponent(skillId)}`),
     enabled: !!skillId,
+  });
+}
+
+export function useMcpServers() {
+  return useQuery({
+    queryKey: ['mcp-servers'],
+    queryFn: async () =>
+      (await api<{ servers: McpServerSummary[] }>('/api/mcp-servers')).servers,
+  });
+}
+
+export function useMcpServer(serverId: string) {
+  return useQuery({
+    queryKey: ['mcp-server', serverId],
+    queryFn: () => api<McpServer>(`/api/mcp-servers/${encodeURIComponent(serverId)}`),
+    enabled: !!serverId,
   });
 }
 

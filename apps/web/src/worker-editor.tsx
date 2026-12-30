@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
-import type { AiSpec, ScriptSpec, SkillSummary, TransferSpec } from '@brook/contracts';
+import type {
+  AiSpec,
+  McpServerSummary,
+  ScriptSpec,
+  SkillSummary,
+  TransferSpec,
+} from '@brook/contracts';
 import { Link } from 'react-router-dom';
 import type { RuntimeInfo } from './types';
 import { errorMessage } from './api';
 import { agentAdapterLabel, agentRuntimeIdLabel } from './agent-labels';
 import { AskUserLevelField, Field } from './components';
 import { useRuntimeModels } from './hooks';
+import { McpBindingEditor } from './mcp-binding-editor';
 
 export type WorkerMode = 'none' | 'ai' | 'script' | 'push' | 'pull';
 
@@ -52,6 +59,7 @@ export function WorkerEditor({
   runtimeList,
   defaultAgent,
   skills,
+  mcpServers,
   defaultTimeoutSeconds,
   agentId,
   onChange,
@@ -63,6 +71,7 @@ export function WorkerEditor({
   runtimeList: RuntimeInfo[];
   defaultAgent: string;
   skills: SkillSummary[];
+  mcpServers: McpServerSummary[];
   defaultTimeoutSeconds: number;
   agentId?: string;
   onChange: (next: WorkerValue) => void;
@@ -106,6 +115,7 @@ export function WorkerEditor({
           agent: defaultAgent,
           prompt: '',
           skills: [],
+          mcp: [],
           timeout_seconds: defaultTimeoutSeconds,
           ask_user_level: 'medium',
         },
@@ -349,6 +359,20 @@ export function WorkerEditor({
           </Field>
           <p className="muted small">
             <Link to="/skills">Manage skills</Link> to edit shared instructions.
+          </p>
+          <Field
+            label="MCP servers"
+            hint="External tools granted to this Agent. The selected tools are the authorization; MCP calls run without per-call approval."
+          >
+            <McpBindingEditor
+              bindings={ai.mcp ?? []}
+              servers={mcpServers}
+              onChange={(mcp) => updateAi({ mcp })}
+            />
+          </Field>
+          <p className="muted small">
+            <Link to="/mcp">Manage MCP servers</Link> to edit connection definitions and probe
+            tools.
           </p>
           <AskUserLevelField
             value={ai.ask_user_level}

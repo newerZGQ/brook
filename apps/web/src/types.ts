@@ -23,6 +23,8 @@ import type {
   WorkflowLibraryEntry,
   Skill,
   SkillSummary,
+  McpServer,
+  McpServerSummary,
   WorkerInfo,
   WorkerPreset,
 } from '@brook/contracts';
@@ -216,6 +218,7 @@ export interface SystemInfo {
   agentsDir: string;
   blueprintsDir: string;
   skillsDir: string;
+  mcpServersDir: string;
   projectsDir: string;
   aiConcurrency: number;
   server: { host: string; port: number };
@@ -231,4 +234,4 @@ export interface FileReadResult {
   mtime?: string;
 }
 
-export type { AgentSummary, ContextView, WorkerInfo, WorkerPreset };
+export type { AgentSummary, ContextView, WorkerInfo, WorkerPreset, McpServer, McpServerSummary };

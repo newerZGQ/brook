@@ -12,6 +12,7 @@ import {
   useAgents,
   useRuntimes,
   useSkills,
+  useMcpServers,
   useWorkerPresets,
   useWorkers,
 } from '../hooks';
@@ -29,6 +30,7 @@ export function AgentEditorPage() {
   const agentQuery = useAgent(agentId);
   const runtimes = useRuntimes();
   const skills = useSkills();
+  const mcpServers = useMcpServers();
   const workers = useWorkers();
   const workerPresets = useWorkerPresets();
   const agents = useAgents();
@@ -230,6 +232,7 @@ export function AgentEditorPage() {
                 pull={draft.pull}
                 runtimeList={runtimeList}
                 skills={skills.data ?? []}
+                mcpServers={mcpServers.data ?? []}
                 defaultAgent={defaultAgentId()}
                 agentId={agentId}
           defaultTimeoutSeconds={1800}

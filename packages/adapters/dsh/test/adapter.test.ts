@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   AttemptHost,
@@ -906,6 +907,67 @@ describe('DshAgentRuntime', () => {
     expect(() =>
       workerProfilePatch(undefined, { opencode: [] as unknown as Record<string, unknown> }),
     ).toThrow('must be a mapping');
+  });
+
+  it('injects selected user MCP servers, preflights tools, and never writes secret values to the patch', async () => {
+    const { request, dir, executable, home } = await setup();
+    const captureFile = path.join(dir, 'capture-mcp.json');
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      workerProfile: 'workflow-worker',
+      env: { TEST_CAPTURE_PATH: captureFile },
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const fixture = fileURLToPath(
+      new URL('../../../agent-adapter-kit/test/fixtures/mcp-stdio-server.mjs', import.meta.url),
+    );
+    request.task.mcp = [
+      {
+        id: 'github',
+        name: 'GitHub',
+        revision: 1,
+        sha256: 'sha',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fixture],
+        env: { MCP_TEST_TOKEN: 'GITHUB_TOKEN' },
+        tools: ['secret_ok'],
+      },
+    ];
+    request.mcpEnvironment = { GITHUB_TOKEN: 'secret-token' };
+    const controller = new AbortController();
+    const result = await runtime.start(
+      request,
+      hostFor(request, path.join(dir, 'runtime'), controller),
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      env: Record<string, string>;
+    };
+    const policy = JSON.parse(capture.env.BROOK_MCP_POLICY ?? '{}') as {
+      allowedTools?: string[];
+    };
+    expect(policy.allowedTools).toContain('mcp__github__secret_ok');
+    const patch = await readFile(
+      path.join(request.materials.attemptDir, 'dsh-launch.patch.yml'),
+      'utf8',
+    );
+    expect(patch).toContain('@deepseek-ai/dsh-mcp-client');
+    expect(patch).toContain('serverName: "github"');
+    expect(patch).toContain("MCP_TEST_TOKEN: !!js 'process.env[\"GITHUB_TOKEN\"]'");
+    expect(patch).toContain('failOnStartupError: true');
+    expect(patch).not.toContain('secret-token');
+
+    const missingTool = structuredClone(request);
+    missingTool.task.mcp![0]!.tools = ['not_a_real_tool'];
+    const failed = await runtime.start(
+      missingTool,
+      hostFor(missingTool, path.join(dir, 'runtime-missing'), new AbortController()),
+    );
+    expect(failed.status).toBe('failed');
+    if (failed.status === 'failed') expect(failed.code).toBe('mcp_tool_missing');
   });
 
 });

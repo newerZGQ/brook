@@ -58,6 +58,7 @@ export const appConfigSchema = z.object({
       agents: z.string().optional(),
       blueprints: z.string().optional(),
       skills: z.string().optional(),
+      mcpServers: z.string().optional(),
       projects: z.string().optional(),
     })
     .default({}),

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Codex } from '@openai/codex-sdk';
-import { HealthCache } from '@brook/agent-adapter-kit';
+import { HealthCache, preflightMcpServers } from '@brook/agent-adapter-kit';
 import {
   AGENT_PROTOCOL_VERSION,
   type AgentRuntime,
@@ -26,6 +26,7 @@ import {
   withAskServer,
 } from './mcp/config.js';
 import { renderPrompt } from './prompt.js';
+import { CodexMcpConfigError, withUserMcpServers } from './mcp/user.js';
 
 function withConversationToolServer(
   baseConfig: Record<string, unknown> | undefined,
@@ -88,6 +89,7 @@ export class CodexAgentRuntime implements AgentRuntime {
         cancellation: 'process',
         userQuestions: true,
         conversation: true,
+        mcp: { stdio: true, streamableHttp: true, toolFilter: 'config' },
       },
     };
   }
@@ -153,6 +155,31 @@ export class CodexAgentRuntime implements AgentRuntime {
         message: 'Codex workflow tools require the Worker Tool bridge',
       };
     }
+    const mcpServers = request.task.mcp ?? [];
+    if (mcpServers.length > 0) {
+      try {
+        await preflightMcpServers(
+          mcpServers,
+          request.mcpEnvironment ?? {},
+          30_000,
+          request.materials.workspaceDir,
+          host.signal,
+        );
+      } catch (error) {
+        if (host.signal.aborted) {
+          return { status: 'aborted', message: 'attempt aborted during MCP preflight' };
+        }
+        const detail = error as { code?: unknown; message?: unknown };
+        return {
+          status: 'failed',
+          code: typeof detail.code === 'string' ? detail.code : 'mcp_error',
+          message: String(detail.message ?? error),
+        };
+      }
+    }
+    if (host.signal.aborted) {
+      return { status: 'aborted', message: 'attempt aborted before runtime start' };
+    }
     let codexBinary: string | undefined;
     try {
       codexBinary = this.resolveCodexPath();
@@ -188,9 +215,23 @@ export class CodexAgentRuntime implements AgentRuntime {
       'mcp',
       'ask-brook.js',
     );
+    let userMcp: ReturnType<typeof withUserMcpServers>;
+    try {
+      userMcp = withUserMcpServers(
+        this.options.config,
+        mcpServers,
+        request.mcpEnvironment ?? {},
+        request.materials.workspaceDir,
+      );
+    } catch (error) {
+      if (error instanceof CodexMcpConfigError) {
+        return { status: 'failed', code: error.code, message: error.message };
+      }
+      throw error;
+    }
     const config = needsToolServer
       ? withAskServer(
-          this.options.config,
+          userMcp.config,
           askServerPath,
           coordinator && !askEnabled
             ? [COORDINATOR_TOOL_NAME]
@@ -198,7 +239,7 @@ export class CodexAgentRuntime implements AgentRuntime {
               ? [ASK_TOOL_NAME]
               : [ASK_TOOL_NAME, COORDINATOR_TOOL_NAME],
         )
-      : this.options.config;
+      : userMcp.config;
     const additionalDirectories =
       coordinator
         ? []
@@ -208,7 +249,11 @@ export class CodexAgentRuntime implements AgentRuntime {
 
     const codex = new Codex({
       codexPathOverride: codexBinary,
-      env: buildCodexEnv(this.options, bridgeEnv) as Record<string, string>,
+      env: buildCodexEnv(this.options, {
+        ...(request.mcpEnvironment ?? {}),
+        ...userMcp.env,
+        ...bridgeEnv,
+      }) as Record<string, string>,
       ...(this.options.baseUrl ? { baseUrl: this.options.baseUrl } : {}),
       ...(this.options.apiKey ? { apiKey: this.options.apiKey } : {}),
       ...(config ? { config: config as never } : {}),

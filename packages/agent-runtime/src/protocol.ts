@@ -48,6 +48,27 @@ export interface TaskSkill {
   instructions: string;
 }
 
+/**
+ * A non-secret MCP server definition bound to one attempt. Environment values
+ * are resolved by the executing worker and supplied separately on
+ * AttemptRequest.mcpEnvironment; they never travel in the task package.
+ */
+export interface TaskMcpServer {
+  id: string;
+  name: string;
+  revision: number;
+  sha256: string;
+  transport: 'stdio' | 'streamable-http';
+  command?: string;
+  args?: string[];
+  /** Child environment variable -> Context environment variable name. */
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  credentials?: Record<string, { env: string; prefix?: string }>;
+  tools: 'all' | string[];
+}
+
 export class WorkerToolError extends Error {
   constructor(
     readonly code: string,
@@ -93,6 +114,8 @@ export interface TaskPackage {
   }>;
   /** Skills selected by the agent, in the order declared by its definition. */
   skills: TaskSkill[];
+  /** MCP servers selected by the agent, with the attempt's tool grants. */
+  mcp?: TaskMcpServer[];
   rules: string[];
   /** Present only for a push/pull transfer agent. */
   transfer?: TaskTransfer;
@@ -137,6 +160,11 @@ export interface AttemptRequest {
    * attempts only read.
    */
   contextPaths?: AttemptContextPath[];
+  /**
+   * Only the Context environment values referenced by this attempt's MCP
+   * servers. Resolved on the executing machine and never persisted.
+   */
+  mcpEnvironment?: Record<string, string>;
   timeoutMs: number;
 }
 

@@ -11,4 +11,5 @@ export * from './config.js';
 export * from './settings.js';
 export * from './names.js';
 export * from './skill.js';
+export * from './mcp.js';
 export * from './conversation.js';

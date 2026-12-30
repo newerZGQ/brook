@@ -480,6 +480,12 @@ p:last-child {
   text-decoration: underline;
 }
 
+.field-error {
+  color: #b91c1c;
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
 .icon-button {
   border: 0;
   background: none;

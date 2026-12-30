@@ -12,6 +12,7 @@ import type {
   ConversationTurnRequest,
 } from '@brook/agent-runtime';
 import { CodexAgentRuntime } from '../src/index.js';
+import { withUserMcpServers } from '../src/mcp/user.js';
 
 const fakeCodexSource = `#!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,7 +29,7 @@ let input = '';
 try { input = readFileSync(0, 'utf8'); } catch { input = ''; }
 const env = {};
 for (const [key, value] of Object.entries(process.env)) {
-  if (key.startsWith('BROOK_')) env[key] = value;
+  if (key.startsWith('BROOK_') || key === 'GITHUB_TOKEN') env[key] = value;
 }
 if (process.env.TEST_CAPTURE_FILE) writeFileSync(process.env.TEST_CAPTURE_FILE, JSON.stringify({ args, cwd, input, env }));
 const rel = process.env.TEST_OUTPUT_PATH;
@@ -625,6 +626,100 @@ describe('CodexAgentRuntime', () => {
     );
     expect(result.status).toBe('succeeded');
     if (result.status === 'succeeded') expect(result.text).toBe('Codex final answer.');
+  });
+
+  it('adds env-backed HTTP credential headers without storing secret values', () => {
+    const result = withUserMcpServers(
+      { mcp_servers: { existing: { command: 'existing' } } },
+      [
+        {
+          id: 'docs',
+          name: 'Docs',
+          revision: 1,
+          sha256: 'sha',
+          transport: 'streamable-http',
+          url: 'https://mcp.example.test/mcp',
+          headers: { 'X-Client': 'brook' },
+          credentials: {
+            Authorization: { env: 'DOCS_TOKEN', prefix: 'Bearer ' },
+          },
+          tools: ['search'],
+        },
+      ],
+      { DOCS_TOKEN: 'secret-token' },
+    );
+    const servers = result.config?.mcp_servers as Record<string, unknown>;
+    expect(servers.existing).toBeDefined();
+    const docs = servers.docs as Record<string, unknown>;
+    expect(docs.env_http_headers).toEqual({
+      Authorization: 'BROOK_MCP_HEADER_0',
+    });
+    expect(docs.enabled_tools).toEqual(['search']);
+    expect(result.env.BROOK_MCP_HEADER_0).toBe('Bearer secret-token');
+    expect(JSON.stringify(result.config)).not.toContain('secret-token');
+  });
+
+  it('injects user MCP servers through a scrubbed launcher and fails preflight on missing tools', async () => {
+    const { runtime, request, captureFile, dir } = await setup();
+    const fixture = fileURLToPath(
+      new URL('../../../agent-adapter-kit/test/fixtures/mcp-stdio-server.mjs', import.meta.url),
+    );
+    request.task.mcp = [
+      {
+        id: 'github',
+        name: 'GitHub',
+        revision: 1,
+        sha256: 'sha',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [fixture],
+        env: { MCP_TEST_TOKEN: 'GITHUB_TOKEN' },
+        tools: ['secret_ok'],
+      },
+    ];
+    request.mcpEnvironment = { GITHUB_TOKEN: 'secret-token' };
+    const unusedTools = {
+      async listInputs() {
+        return [];
+      },
+      async readInput() {
+        throw new Error('not used');
+      },
+      async readArtifact() {
+        throw new Error('not used');
+      },
+      async writeArtifact() {
+        throw new Error('not used');
+      },
+    };
+    const result = await runtime.start(request, {
+      signal: new AbortController().signal,
+      runtimeDir: path.join(request.materials.attemptDir, 'runtime'),
+      tools: unusedTools,
+    });
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      env: Record<string, string>;
+    };
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.github.command'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.github.enabled_tools'))).toBe(
+      true,
+    );
+    expect(capture.args.join('\n')).not.toContain('secret-token');
+    expect(capture.args.some((arg) => arg.includes('stdio-wrapper.js'))).toBe(true);
+    expect(capture.args.some((arg) => arg.includes('BROOK_MCP_CWD'))).toBe(true);
+    expect(capture.env.GITHUB_TOKEN).toBe('secret-token');
+
+    const missingTool = structuredClone(request);
+    missingTool.task.mcp![0]!.tools = ['missing_tool'];
+    const failed = await runtime.start(missingTool, {
+      signal: new AbortController().signal,
+      runtimeDir: path.join(dir, 'runtime-missing'),
+      tools: unusedTools,
+    });
+    expect(failed.status).toBe('failed');
+    if (failed.status === 'failed') expect(failed.code).toBe('mcp_tool_missing');
   });
 
 });

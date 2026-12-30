@@ -29,6 +29,10 @@ export interface AgentLibraryOptions {
   profileIds?: () => string[];
   /** Known skill ids, used to validate live references. */
   skillIds?: () => string[];
+  /** Known MCP server ids, used to validate live references. */
+  mcpServerIds?: () => string[];
+  /** Runtime/profile MCP support lookup. */
+  mcpSupport?: (runtimeId: string) => boolean | undefined;
 }
 
 export class AgentLibrary {
@@ -125,6 +129,10 @@ export class AgentLibrary {
     return this.options.skillIds?.();
   }
 
+  private mcpServers(): string[] | undefined {
+    return this.options.mcpServerIds?.();
+  }
+
   async list(): Promise<AgentSummary[]> {
     await ensureDir(this.dir);
     const files = (await fs.readdir(this.dir)).filter((f) => /\.(ya?ml|json)$/i.test(f));
@@ -141,6 +149,8 @@ export class AgentLibrary {
         runtimeIds: this.runtimes(),
         profileIds: this.profiles(),
         skillIds: this.skills(),
+        mcpServerIds: this.mcpServers(),
+        mcpSupport: this.options.mcpSupport,
       });
       if (!outcome.agent) continue;
       out.push(agentToSummary(outcome.agent, outcome.result));
@@ -161,6 +171,8 @@ export class AgentLibrary {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
+      mcpServerIds: this.mcpServers(),
+      mcpSupport: this.options.mcpSupport,
     });
     if (!outcome.agent) {
       throw badRequest(`agent "${id}" is invalid`, { errors: outcome.result.errors });
@@ -173,6 +185,8 @@ export class AgentLibrary {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
+      mcpServerIds: this.mcpServers(),
+      mcpSupport: this.options.mcpSupport,
     }).result;
   }
 
@@ -181,6 +195,8 @@ export class AgentLibrary {
       runtimeIds: this.runtimes(),
       profileIds: this.profiles(),
       skillIds: this.skills(),
+      mcpServerIds: this.mcpServers(),
+      mcpSupport: this.options.mcpSupport,
     });
     if (!outcome.agent || !outcome.result.valid) {
       throw badRequest('agent validation failed', { errors: outcome.result.errors });

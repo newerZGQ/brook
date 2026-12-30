@@ -9,14 +9,14 @@ const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
  * that are all punctuation) produce an empty stem; callers then fall back to
  * a type prefix plus random characters.
  */
-export function slugifyId(name: string): string {
+export function slugifyId(name: string, maxLength = 60): string {
   return name
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
+    .slice(0, maxLength)
     .replace(/-+$/g, '');
 }
 
@@ -39,13 +39,25 @@ export async function generateLibraryId(options: {
   prefix: string;
   name: string;
   exists: (id: string) => Promise<boolean>;
+  /** Maximum generated id length. Defaults to 60. */
+  maxLength?: number;
 }): Promise<string> {
-  const slug = slugifyId(options.name);
+  const maxLength = options.maxLength ?? 60;
+  const slug = slugifyId(options.name, maxLength);
   if (slug && !(await options.exists(slug))) return slug;
-  const base = (slug || options.prefix).slice(0, 60).replace(/-+$/g, '');
+  const suffixLength = 7;
+  const base = (slug || options.prefix)
+    .slice(0, Math.max(1, maxLength - suffixLength))
+    .replace(/-+$/g, '');
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const candidate = `${base}-${randomBytes(3).toString('hex')}`;
-    if (ID_PATTERN.test(candidate) && !(await options.exists(candidate))) return candidate;
+    if (
+      candidate.length <= maxLength &&
+      ID_PATTERN.test(candidate) &&
+      !(await options.exists(candidate))
+    ) {
+      return candidate;
+    }
   }
   throw new Error(`could not allocate a unique ${options.prefix} id`);
 }
@@ -69,7 +81,7 @@ export function assertUniqueName(
  */
 export async function withGeneratedId(
   input: unknown,
-  options: { prefix: string; exists: (id: string) => Promise<boolean> },
+  options: { prefix: string; exists: (id: string) => Promise<boolean>; maxLength?: number },
 ): Promise<unknown> {
   const trimmed = trimNameInput(input);
   if (!trimmed || typeof trimmed !== 'object' || Array.isArray(trimmed)) return trimmed;
@@ -78,7 +90,12 @@ export async function withGeneratedId(
   if (rawId) return rawId === record.id ? trimmed : { ...record, id: rawId };
   const name = typeof record.name === 'string' ? record.name : '';
   if (!name) return trimmed;
-  const id = await generateLibraryId({ prefix: options.prefix, name, exists: options.exists });
+  const id = await generateLibraryId({
+    prefix: options.prefix,
+    name,
+    exists: options.exists,
+    ...(options.maxLength !== undefined ? { maxLength: options.maxLength } : {}),
+  });
   return { ...record, id };
 }
 

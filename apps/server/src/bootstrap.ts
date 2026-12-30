@@ -8,6 +8,8 @@ import {
 import { SseHub } from './sse.js';
 import { agentAdapterCatalog } from './agent-adapters.js';
 import { ConversationManager } from './conversations.js';
+import { probeMcpServer as probeMcpServerConnection } from '@brook/agent-adapter-kit';
+import type { McpServer } from '@brook/contracts';
 
 export interface CreateServiceOptions {
   appDataDir: string;
@@ -63,6 +65,35 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     emitSse: (event) => hub.broadcast(event),
     toolApiBase: options.toolApiBase,
     createRuntime,
+    probeMcpServer: async (server: McpServer, environment: Record<string, string>) => {
+      return probeMcpServerConnection(
+        {
+          id: server.id,
+          name: server.name,
+          revision: server.revision,
+          sha256: '',
+          transport: server.transport,
+          ...(server.transport === 'stdio'
+            ? {
+                command: server.command,
+                args: [...server.args],
+                env: { ...server.env },
+              }
+            : {
+                url: server.url,
+                headers: { ...server.headers },
+                credentials: Object.fromEntries(
+                  Object.entries(server.credentials).map(([header, credential]) => [
+                    header,
+                    { ...credential },
+                  ]),
+                ),
+              }),
+          tools: 'all',
+        },
+        environment,
+      );
+    },
     log,
   });
   await service.initialize({ deferScheduling: options.deferScheduling });

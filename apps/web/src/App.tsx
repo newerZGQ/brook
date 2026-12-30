@@ -11,6 +11,7 @@ import { WorkflowEditorPage } from './pages/WorkflowEditorPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { ContextPage } from './pages/ContextPage';
 import { SkillsPage } from './pages/SkillsPage';
+import { McpPage } from './pages/McpPage';
 import { AgentEditorPage } from './pages/AgentEditorPage';
 import { BlueprintsPage } from './pages/BlueprintsPage';
 import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
@@ -73,6 +74,9 @@ export default function App() {
           </NavLink>
           <NavLink to="/skills" className={navClass} onClick={closeNav}>
             Skills
+          </NavLink>
+          <NavLink to="/mcp" className={navClass} onClick={closeNav}>
+            MCP
           </NavLink>
           <NavLink to="/workers" className={navClass} onClick={closeNav}>
             Workers
@@ -159,6 +163,7 @@ export default function App() {
           <Route path="/agents/:agentId" element={<AgentEditorPage />} />
           <Route path="/context" element={<ContextPage />} />
           <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/mcp" element={<McpPage />} />
           <Route path="/workers" element={<WorkersPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route

@@ -20,6 +20,7 @@ import {
   projectSchema,
   projectWorkflowSchema,
   skillSchema,
+  mcpServerSchema,
   type AgentQuestion,
   type AgentQuestionCloseReason,
   type AiSpec,
@@ -37,12 +38,14 @@ import {
   type SseEvent,
   type ProjectWorkflow,
   type Skill,
+  type McpServer,
 } from '@brook/contracts';
 import type {
   AttemptRequest,
   AttemptResult,
   AttemptContextPath,
   ResolvedAgentProfile,
+  TaskMcpServer,
   TaskPackage,
   WorkerToolset,
 } from '@brook/agent-runtime';
@@ -108,6 +111,7 @@ import { createAttemptTools } from './attempt-tools.js';
 import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
 import { QuestionBroker } from './question-broker.js';
+import { resolveMcpEnvironment } from './mcp.js';
 import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TRANSFER_ADAPTER_VERSION, TRANSFER_RUNTIME_ID } from './transfer.js';
 import {
@@ -155,6 +159,7 @@ interface LoadedProject {
   comments: Map<string, Comment[]>;
   questions: Map<string, AgentQuestion[]>;
   skills: Map<string, Skill>;
+  mcpServers: Map<string, { server: McpServer; sha256: string }>;
   lastSeq: number;
   inbox: InboxFile;
   corrupt: boolean;
@@ -939,6 +944,41 @@ export class ProjectActor {
       }
     }
 
+    const mcpServers = new Map<string, { server: McpServer; sha256: string }>();
+    const mcpDir = path.join(this.progressDir, 'mcp-servers');
+    let mcpFiles: string[] = [];
+    try {
+      mcpFiles = (await fs.readdir(mcpDir)).filter((file) => /\.(ya?ml|json)$/i.test(file));
+    } catch {
+      mcpFiles = [];
+    }
+    for (const file of mcpFiles) {
+      try {
+        const raw = await fs.readFile(path.join(mcpDir, file), 'utf8');
+        const server = mcpServerSchema.parse(YAML.parse(raw));
+        mcpServers.set(server.id, { server, sha256: sha256(raw) });
+      } catch (err) {
+        throw new AppError(
+          'internal_error',
+          `MCP server snapshot is invalid: ${file}: ${(err as Error).message}`,
+          undefined,
+          500,
+        );
+      }
+    }
+    for (const def of workflow.agents) {
+      for (const binding of def.ai?.mcp ?? []) {
+        if (!mcpServers.has(binding.server)) {
+          throw new AppError(
+            'internal_error',
+            `project MCP server snapshot is missing: ${binding.server}`,
+            undefined,
+            500,
+          );
+        }
+      }
+    }
+
     const lastSeq = await this.readLastSeq();
     const inbox = buildInbox(meta, workflow, agents, now, questions);
     this.state = {
@@ -950,6 +990,7 @@ export class ProjectActor {
       comments,
       questions,
       skills,
+      mcpServers,
       lastSeq,
       inbox,
       corrupt,
@@ -2138,6 +2179,37 @@ export class ProjectActor {
         instructions: skill.instructions,
       };
     });
+    const mcp: TaskMcpServer[] = (ai?.mcp ?? []).map((binding) => {
+      const snapshot = loaded.mcpServers.get(binding.server);
+      if (!snapshot) {
+        throw new Error(`MCP server snapshot is missing: ${binding.server}`);
+      }
+      const server = snapshot.server;
+      return {
+        id: server.id,
+        name: server.name,
+        revision: server.revision,
+        sha256: snapshot.sha256,
+        transport: server.transport,
+        ...(server.transport === 'stdio'
+          ? {
+              command: server.command,
+              args: [...server.args],
+              env: { ...server.env },
+            }
+          : {
+              url: server.url,
+              headers: { ...server.headers },
+              credentials: Object.fromEntries(
+                Object.entries(server.credentials).map(([header, credential]) => [
+                  header,
+                  { ...credential },
+                ]),
+              ),
+            }),
+        tools: Array.isArray(binding.tools) ? [...binding.tools] : 'all',
+      };
+    });
     const loop = c.draft.loops.get(segmentOfAgent(def));
     const loopInfo =
       loop && loop.count > 1
@@ -2177,6 +2249,7 @@ export class ProjectActor {
       questionsUsed,
       answeredQuestions,
       skills,
+      ...(mcp.length > 0 ? { mcp } : {}),
       rules: [
         'Work inside the workspace and any additional writable directories configured for the attempt. Workspace files may be read or written; records/ is system-managed and read-only.',
         'The stage prompt names the files to create or modify; a final chat summary does not replace workspace changes.',
@@ -2279,6 +2352,10 @@ export class ProjectActor {
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
         const localContextPaths: AttemptContextPath[] =
           targetWorker === 'local' ? [...(this.options.resolveContextPaths?.() ?? [])] : [];
+        const mcpEnvironment =
+          targetWorker === 'local' && task.mcp && task.mcp.length > 0
+            ? resolveMcpEnvironment(task.mcp, this.environment())
+            : undefined;
         const request: AttemptRequest = {
           attemptId,
           projectId: c.draft.meta.id,
@@ -2289,6 +2366,9 @@ export class ProjectActor {
           task,
           materials,
           ...(localContextPaths.length > 0 ? { contextPaths: localContextPaths } : {}),
+          ...(mcpEnvironment && Object.keys(mcpEnvironment).length > 0
+            ? { mcpEnvironment }
+            : {}),
           timeoutMs,
         };
         const modelRoute: Record<string, unknown> = {};
@@ -2313,6 +2393,18 @@ export class ProjectActor {
           question_limit: task.questionLimit,
           questions_used_before_attempt: task.questionsUsed,
           skills: task.skills.map(({ instructions: _instructions, ...skill }) => skill),
+          ...(task.mcp
+            ? {
+                mcp: task.mcp.map((server) => ({
+                  id: server.id,
+                  name: server.name,
+                  revision: server.revision,
+                  sha256: server.sha256,
+                  transport: server.transport,
+                  tools: server.tools,
+                })),
+              }
+            : {}),
           inputs: def.inputs,
           outputs: def.outputs,
           materials: {
@@ -2747,6 +2839,7 @@ export class ProjectActor {
           agent: coordinator.agent,
           prompt: coordinator.prompt,
           skills: [],
+          mcp: [],
           ...(coordinator.model ? { model: coordinator.model } : {}),
           ...(coordinator.provider ? { provider: coordinator.provider } : {}),
           ...(coordinator.reasoningEffort

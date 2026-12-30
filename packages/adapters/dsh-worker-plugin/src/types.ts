@@ -18,6 +18,7 @@ export interface ToolDefinition {
 
 export interface ToolsService {
   register(tool: ToolDefinition): unknown;
+  guard?(guard: (execution: { name: string }) => string | undefined): unknown;
 }
 
 export interface PluginContext {

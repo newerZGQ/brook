@@ -18,6 +18,9 @@ import type {
   AgentDefinition,
   Skill,
   SkillSummary,
+  McpProbeResult,
+  McpServer,
+  McpServerSummary,
   ValidationIssue,
   ValidationResult,
   ProjectWorkflow,
@@ -57,6 +60,7 @@ import { WorkflowLibrary } from './workflow-library.js';
 import { AgentLibrary } from './agent-library.js';
 import { BlueprintLibrary } from './blueprint-library.js';
 import { SkillLibrary } from './skill-library.js';
+import { McpServerLibrary, mcpServerToSummary } from './mcp-server-library.js';
 import {
   analyzeGraph,
   resolveWorkflowEntry,
@@ -92,6 +96,14 @@ export interface ProductServiceOptions {
     adapter: string,
     options: Record<string, unknown>,
   ) => Promise<AgentRuntime | undefined>;
+  /**
+   * Probe one MCP server on this host. Installed by the server layer because
+   * it needs the adapter-kit MCP client and must not leak resolved secrets.
+   */
+  probeMcpServer?: (
+    server: McpServer,
+    environment: Record<string, string>,
+  ) => Promise<McpProbeResult>;
   log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
@@ -209,6 +221,7 @@ function ownerDisplayName(): string {
 
 export class ProductService {
   readonly skills: SkillLibrary;
+  readonly mcpServers: McpServerLibrary;
   readonly workflows: WorkflowLibrary;
   readonly agents: AgentLibrary;
   readonly context: ContextManager;
@@ -224,6 +237,7 @@ export class ProductService {
   private readonly projectRoot: string;
   private readonly registryFile: string;
   private skillIdsCache = new Set<string>();
+  private mcpServerIdsCache = new Set<string>();
 
   constructor(private readonly options: ProductServiceOptions) {
     this.appDataDir = options.appDataDir;
@@ -233,11 +247,16 @@ export class ProductService {
     this.skills = new SkillLibrary({
       dir: options.config.paths.skills ?? path.join(options.appDataDir, 'skills'),
     });
+    this.mcpServers = new McpServerLibrary({
+      dir: options.config.paths.mcpServers ?? path.join(options.appDataDir, 'mcp-servers'),
+    });
     this.agents = new AgentLibrary({
       dir: options.config.paths.agents ?? path.join(options.appDataDir, 'agents'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
       skillIds: () => [...this.skillIdsCache],
+      mcpServerIds: () => [...this.mcpServerIdsCache],
+      mcpSupport: (id) => this.mcpSupport(id),
     });
     this.workflows = new WorkflowLibrary({
       dir: options.config.paths.workflows ?? path.join(options.appDataDir, 'workflows'),
@@ -276,6 +295,8 @@ export class ProductService {
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
     await this.skills.init();
     await this.refreshSkillIds();
+    await this.mcpServers.init();
+    await this.refreshMcpServerIds();
     await this.agents.init();
     await this.workflows.init();
     await this.blueprints.init();
@@ -309,11 +330,34 @@ export class ProductService {
     this.skillIdsCache = new Set(skills.map((skill) => skill.id));
   }
 
+  private async refreshMcpServerIds(): Promise<void> {
+    const servers = await this.mcpServers.list();
+    this.mcpServerIdsCache = new Set(servers.map((server) => server.id));
+  }
+
+  /** Resolve a runtime or legacy profile id to its MCP tool-grant capability. */
+  private mcpSupport(runtimeOrProfileId: string): boolean | undefined {
+    let runtime = this.options.runtimes.get(runtimeOrProfileId);
+    if (!runtime) {
+      const profile = this.options.config.agentProfiles[runtimeOrProfileId];
+      if (profile) runtime = this.options.runtimes.get(profile.runtime);
+    }
+    if (!runtime) return undefined;
+    const mcp = runtime.describe().capabilities.mcp;
+    if (!mcp) return false;
+    return (
+      (mcp.stdio || mcp.streamableHttp) &&
+      mcp.toolFilter !== 'none'
+    );
+  }
+
   private workflowValidationOptions() {
     return {
       runtimeIds: Object.keys(this.options.config.agentRuntimes),
       profileIds: Object.keys(this.options.config.agentProfiles),
       skillIds: [...this.skillIdsCache],
+      mcpServerIds: [...this.mcpServerIdsCache],
+      mcpSupport: (id: string) => this.mcpSupport(id),
     };
   }
 
@@ -434,6 +478,18 @@ export class ProductService {
     const users = agents.filter((agent) => agent.ai?.skills?.includes(id));
     if (users.length > 0) {
       throw preconditionFailed(`skill "${id}" is used by agents`, {
+        agents: users.map((agent) => ({ id: agent.id, name: agent.name })),
+      });
+    }
+  }
+
+  private async assertMcpServerUnused(id: string): Promise<void> {
+    const agents = await this.agents.list();
+    const users = agents.filter((agent) =>
+      agent.ai?.mcp?.some((binding) => binding.server === id),
+    );
+    if (users.length > 0) {
+      throw preconditionFailed(`MCP server "${id}" is used by agents`, {
         agents: users.map((agent) => ({ id: agent.id, name: agent.name })),
       });
     }
@@ -962,6 +1018,104 @@ export class ProductService {
     this.options.emitSse({ type: 'skill.changed', at: new Date().toISOString() });
   }
 
+  async listMcpServers(): Promise<McpServerSummary[]> {
+    const servers = await this.mcpServers.list();
+    const agents = await this.agents.list();
+    return servers.map((server) =>
+      mcpServerToSummary(
+        server,
+        agents.filter((agent) =>
+          agent.ai?.mcp?.some((binding) => binding.server === server.id),
+        ).length,
+      ),
+    );
+  }
+
+  async getMcpServer(id: string): Promise<McpServer> {
+    return this.mcpServers.get(id);
+  }
+
+  validateMcpServer(input: unknown): ValidationResult {
+    return this.mcpServers.validateEntry(input);
+  }
+
+  async createMcpServer(input: unknown): Promise<McpServer> {
+    const server = await this.mcpServers.create(input);
+    await this.refreshMcpServerIds();
+    this.options.emitSse({ type: 'mcp.changed', at: new Date().toISOString() });
+    return server;
+  }
+
+  async updateMcpServer(
+    id: string,
+    input: unknown,
+    expectedRevision?: number,
+  ): Promise<McpServer> {
+    const server = await this.mcpServers.update(id, input, expectedRevision);
+    await this.refreshMcpServerIds();
+    this.options.emitSse({ type: 'mcp.changed', at: new Date().toISOString() });
+    return server;
+  }
+
+  async duplicateMcpServer(
+    id: string,
+    newId?: string,
+    name?: string,
+  ): Promise<McpServer> {
+    const server = await this.mcpServers.duplicate(id, newId, name);
+    await this.refreshMcpServerIds();
+    this.options.emitSse({ type: 'mcp.changed', at: new Date().toISOString() });
+    return server;
+  }
+
+  async deleteMcpServer(id: string, expectedRevision?: number): Promise<void> {
+    await this.assertMcpServerUnused(id);
+    await this.mcpServers.delete(id, expectedRevision);
+    await this.refreshMcpServerIds();
+    this.options.emitSse({ type: 'mcp.changed', at: new Date().toISOString() });
+  }
+
+  /**
+   * Validate and connect to an MCP server draft, list its tools, and close.
+   * This never persists the definition or calls an MCP tool.
+   */
+  async probeMcpServer(input: unknown): Promise<McpProbeResult> {
+    const server = this.mcpServers.validateForWrite(input);
+    if (!this.options.probeMcpServer) {
+      throw runtimeUnavailable('MCP probing is not available in this service');
+    }
+    const environment = this.context.environment();
+    const referenced = new Set<string>();
+    if (server.transport === 'stdio') {
+      for (const key of Object.values(server.env)) referenced.add(key);
+    } else {
+      for (const credential of Object.values(server.credentials)) {
+        referenced.add(credential.env);
+      }
+    }
+    const values = Object.fromEntries(
+      [...referenced]
+        .filter((key) => Object.prototype.hasOwnProperty.call(environment, key))
+        .map((key) => [key, environment[key]!]),
+    );
+    try {
+      return await this.options.probeMcpServer(server, values);
+    } catch (error) {
+      const detail = error as { code?: unknown; message?: unknown; details?: unknown };
+      throw new AppError(
+        'business_precondition',
+        String(detail.message ?? error),
+        {
+          ...(typeof detail.code === 'string' ? { mcp_code: detail.code } : {}),
+          ...(detail.details && typeof detail.details === 'object'
+            ? detail.details as Record<string, unknown>
+            : {}),
+        },
+        422,
+      );
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Projects
   // ---------------------------------------------------------------------------
@@ -1025,6 +1179,39 @@ export class ProductService {
       });
     }
 
+    const mcpServerIds = [
+      ...new Set(
+        workflow.agents.flatMap(
+          (agent) => agent.ai?.mcp?.map((binding) => binding.server) ?? [],
+        ),
+      ),
+    ];
+    const mcpSnapshots: Array<{
+      id: string;
+      name: string;
+      revision: number;
+      sha256: string;
+      path: string;
+      raw: string;
+    }> = [];
+    for (const serverId of mcpServerIds) {
+      let server: McpServer;
+      try {
+        server = await this.mcpServers.get(serverId);
+      } catch {
+        throw preconditionFailed(`project workflow references missing MCP server "${serverId}"`);
+      }
+      const raw = toYaml(server);
+      mcpSnapshots.push({
+        id: server.id,
+        name: server.name,
+        revision: server.revision,
+        sha256: sha256(raw),
+        path: `progress/mcp-servers/${server.id}.yaml`,
+        raw,
+      });
+    }
+
     const now = new Date().toISOString();
     const projectId = randomId('prj');
     const dir = path.join(this.projectRoot, projectId);
@@ -1041,6 +1228,7 @@ export class ProductService {
       workflow_sha256: sha256(workflowRaw),
       revision: 0,
       skill_snapshots: skillSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
+      mcp_snapshots: mcpSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
     };
     const progressDir = path.join(dir, 'progress');
     const workspaceDir = path.join(dir, 'workspace');
@@ -1066,7 +1254,11 @@ export class ProductService {
     await ensureDir(path.join(progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(progressDir, 'runtime', 'attempts'));
     await ensureDir(path.join(progressDir, 'skills'));
+    await ensureDir(path.join(progressDir, 'mcp-servers'));
     for (const snapshot of skillSnapshots) {
+      await atomicWrite(path.join(dir, snapshot.path), snapshot.raw);
+    }
+    for (const snapshot of mcpSnapshots) {
       await atomicWrite(path.join(dir, snapshot.path), snapshot.raw);
     }
     await atomicWrite(path.join(progressDir, 'workflow.yaml'), workflowRaw);
@@ -1508,6 +1700,7 @@ export class ProductService {
     agentsDir: string;
     blueprintsDir: string;
     skillsDir: string;
+    mcpServersDir: string;
     projectsDir: string;
     aiConcurrency: number;
     server: { host: string; port: number };
@@ -1521,6 +1714,8 @@ export class ProductService {
       agentsDir: config.paths.agents ?? path.join(this.appDataDir, 'agents'),
       blueprintsDir: config.paths.blueprints ?? path.join(this.appDataDir, 'blueprints'),
       skillsDir: config.paths.skills ?? path.join(this.appDataDir, 'skills'),
+      mcpServersDir:
+        config.paths.mcpServers ?? path.join(this.appDataDir, 'mcp-servers'),
       projectsDir: this.projectRoot,
       aiConcurrency: config.ai.concurrency,
       server: { host: config.server.host, port: config.server.port },

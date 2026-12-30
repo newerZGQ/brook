@@ -6,14 +6,14 @@
 |---|---|---|
 | 01 | Everything is File | 文件是唯一事实来源，所有项目内容对用户可见 |
 | 02 | 经验沉淀，工作流执行，多 Agent 干活 | 把已有经验写成可复用资产，由工作流调度 Agent 直接完成工作并持续改进 |
-| 03 | 资产管理，AI 组装并执行 | 管理 Context、Skill、Agent、Workflow、Blueprint，由 AI 按用户目的组装成可执行的工作流或蓝图 |
+| 03 | 资产管理，AI 组装并执行 | 管理 Context、Skill、MCP、Agent、Workflow、Blueprint，由 AI 按用户目的组装成可执行的工作流或蓝图 |
 
 | 项目 | 内容 |
 |---|---|
 | 状态 | 生效 |
 | 日期 | 2026-12-20（准则 01）；2026-12-27（准则 02）；2026-12-30（准则 03） |
 | 适用范围 | Brook 核心服务、Web UI、Agent 适配器、工作流与项目数据 |
-| 相关文档 | `README.md`、`docs/PRODUCT-VISION.md`、`docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`、`docs/PRD-Multi-Machine-Collaboration-v0.6.md`、`docs/TECH-DESIGN-Agent-Assembled-Workflows-v0.10.md` |
+| 相关文档 | `README.md`、`docs/PRODUCT-VISION.md`、`docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md`、`docs/PRD-Multi-Machine-Collaboration-v0.6.md`、`docs/TECH-DESIGN-Agent-Assembled-Workflows-v0.10.md`、`docs/TECH-DESIGN-MCP-Management-v0.11.md` |
 
 > **规则 01 一句话：项目里一切需要被保存、检查或交付的内容都是用户可读的文件；产品界面是文件的视图，而不是另一个真相源。**
 
@@ -111,6 +111,7 @@
   agents/<id>.yaml          # 应用级节点库
   blueprints/<id>.yaml     # 应用级蓝图库（只引用工作流）
   skills/<id>.yaml         # 应用级 Skill 库（可复用指令）
+  mcp-servers/<id>.yaml    # 应用级 MCP 连接库（非秘密连接定义）
   projects.json            # 项目注册表：id、name、path、来源、时间
   projects/<project-id>/   # 各项目
   locks/service.lock       # 单实例锁
@@ -128,6 +129,7 @@
     ├── project.yaml                   # 项目元数据
     ├── workflow.yaml                  # 创建时解析出的完整流程定义，摘要校验
     ├── skills/<skill-id>.yaml         # 创建时解析出的 Skill 快照
+    ├── mcp-servers/<server-id>.yaml   # 创建时解析出的 MCP 连接快照（不含秘密值）
     ├── agents/<agent-id>/agent.yaml      # 节点状态、轮次、阶段、失败原因
     ├── comments/<agent-id>.json        # 评论
     ├── questions/<agent-id>.json       # AI 问题与回答
@@ -143,8 +145,8 @@
 
 - `workspace/` 与 `progress/` 的分界是“用户内容”与“系统运行状态”。
 - 只有 `workspace/records/` 是系统保留路径；节点输入和工作区文件可以使用任意工作区相对路径。
-- 编辑库之间只存引用：节点引用 Skill，工作流引用节点，蓝图引用工作流；被引用对象在编辑处共享同一份定义。
-- 项目创建时把引用链解析为完整的 `progress/workflow.yaml`，并把用到的 Skill 复制到 `progress/skills/`，记录摘要；后续库编辑不影响已有项目，外部改动流程副本会被检测为配置损坏。
+- 编辑库之间只存引用：节点引用 Skill 和 MCP server，工作流引用节点，蓝图引用工作流；被引用对象在编辑处共享同一份定义。
+- 项目创建时把引用链解析为完整的 `progress/workflow.yaml`，并把用到的 Skill 复制到 `progress/skills/`、MCP 连接复制到 `progress/mcp-servers/`，记录摘要；后续库编辑不影响已有项目，外部改动流程副本会被检测为配置损坏。
 
 ---
 
@@ -279,15 +281,15 @@
 
 ## 9. 准则 03：AI 组装工作流或蓝图并执行
 
-> **规则 03 一句话：Brook 的核心目标是管理 Context、Skill、Agent、Workflow、Blueprint 等资产的能力；用户说明目的，由 AI 负责选择或创建这些资产，组装成可执行的工作流或蓝图并驱动执行。**
+> **规则 03 一句话：Brook 的核心目标是管理 Context、Skill、MCP、Agent、Workflow、Blueprint 等资产的能力；用户说明目的，由 AI 负责选择或创建这些资产，组装成可执行的工作流或蓝图并驱动执行。**
 
 规则 03 与规则 01、02 的关系：规则 01 规定内容如何保存和检查，规则 02 规定经验如何沉淀并被执行，规则 03 规定这些资产如何被使用——不是让用户逐项手工配置，而是由 AI 从用户目的出发完成组装并执行。三者必须同时成立；AI 的组装不能绕开文件、校验、项目快照和 owner 门禁。
 
 ### 9.1 定义
 
-- **资产管理**：Brook 提供对 Context（共享环境变量、可访问路径等）、Skill、Agent、Workflow、Blueprint 的查看、创建、修改和复用能力。它们是应用级或项目级的文件，不是会话里的临时提示词。
+- **资产管理**：Brook 提供对 Context（共享环境变量、可访问路径等）、Skill、MCP、Agent、Workflow、Blueprint 的查看、创建、修改和复用能力。它们是应用级或项目级的文件，不是会话里的临时提示词。
 - **用户目的**：用户可以用自然语言说明目标、材料位置、约束和验收预期，不需要先手工设计节点图、逐个挑选 Skill/Agent 或理解内部执行模型。
-- **AI 组装**：AI 理解目的后检查现有资产，按需创建或复用 Skill、Agent，声明输入输出，组装出一个 Workflow 或 Blueprint。组装结果必须落盘为真实定义，而不是只在对话中给出方案。
+- **AI 组装**：AI 理解目的后检查现有资产，按需创建或复用 Skill、MCP、Agent，声明输入输出，组装出一个 Workflow 或 Blueprint。组装结果必须落盘为真实定义，而不是只在对话中给出方案。
 - **执行**：组装出的工作流或蓝图用于创建项目，解析并冻结为快照，由工作流调度 Agent、脚本、转运和人工门禁实际执行，产出 workspace 文件与记录。执行期流程不因 AI 的临时想法改变。
 - **组装即沉淀**：组装中产生的可复用资产留在库中，后续项目可直接引用；一次性内容留在项目 workspace，不混入应用级库。
 - **受控**：AI 通过 Brook 工具与 `ProductService` 的校验创建/修改资产、创建项目，仍受 revision、impact 和状态机约束；owner 可以查看、修改或拒绝组装结果。
@@ -298,6 +300,7 @@
 |---|---|---|
 | Context | 共享环境变量、可访问的读写路径等 | 根据目的判断需要哪些上下文，提示补充或在授权范围内使用 |
 | Skill | 可复用的指令、标准和判断规则 | 选择已有 Skill 注入节点，或把新规则沉淀为 Skill |
+| MCP | 非秘密的连接定义与可调用的外部工具 | 选择已有连接并给 Agent 授予明确工具；凭据值只从 Context 引用 |
 | Agent | 一个步骤的输入、输出、prompt、自动化、runtime、Skill、限制 | 复用已有 Agent，或按目的创建新 Agent 并声明 inputs/outputs |
 | Workflow | 节点、依赖、人工门禁与返工关系 | 组织 Agent 形成可执行流程，必要时引用已有工作流 |
 | Blueprint | 多个 Workflow 组成的完整项目流程 | 把工作流组装为蓝图，用于跨流程的项目执行 |
@@ -306,7 +309,7 @@
 
 新增或修改能力时，除规则 01 与规则 02 的问题外，还必须回答：
 
-- **可管理**：这项能力是否让 Context、Skill、Agent、Workflow 或 Blueprint 更易被查看、创建、修改和复用？
+- **可管理**：这项能力是否让 Context、Skill、MCP、Agent、Workflow 或 Blueprint 更易被查看、创建、修改和复用？
 - **可组装**：AI 是否能基于用户目的找到或创建所需资产并组成工作流或蓝图，而不是要求用户手工逐步搭建？
 - **可执行**：组装结果是否直接形成可运行项目并产出可验证文件，而不只是文字方案或建议？
 - **可沉淀**：这次组装沉淀下来的资产能否留在库中供后续项目复用，而不是只存在于当次会话？
@@ -321,18 +324,20 @@
 - 为“更智能”引入执行期动态改流程、隐藏的 Agent 自由调用或绕过校验/门禁的自动创建。
 - 每次项目都要求用户重新解释并手工组合同一套资产，而不是复用和沉淀。
 
-### 9.4 当前边界（v0.10）
+### 9.4 当前边界（v0.11）
 
 - 会话 Agent 已能通过 Brook 工具创建/复用 Agent、Workflow、Blueprint，并创建项目；v0.10 支持节点声明 outputs 并在自动化结束后校验输出文件。
 - 组装发生在作者/启动阶段：项目创建后冻结为快照，执行期不改流程；这不是运行期动态工作流或自组织 Agent 团队。
 - 不引入独立 Plan 对象、workflow 编译器或 plan 审批 UI；组装结果就是可检查的资产文件。
+- MCP 连接定义与 Agent 工具授权分离；授权必须显式并在运行时强制，不能靠提示词或远端 annotation 代替。项目快照冻结定义和授权，不冻结远端工具的实际行为。
+- 运行期不能临时增加 MCP server 或扩大工具授权；执行期没有逐次工具审批。MCP 只向声明了能力的 AI Agent 注入，协调者、脚本、传输和 Agent 对话助手不执行用户 MCP 工具。
 - AI 不自动从历史项目提取经验或修改库；沉淀需要明确的创建/编辑动作。
 - 运行期遇到不确定、失败或返工仍通过问题、评论和 owner 显式动作处理，不由 AI 静默修改流程。
 - 上下文管理当前覆盖共享环境变量与可访问路径；更多类型的全局上下文、私有知识库不在当前范围。
 
 ### 9.5 验收清单
 
-- [ ] 用户说明目的后，AI 能复用或创建 Skill、Agent，生成可执行的 Workflow 或 Blueprint。
+- [ ] 用户说明目的后，AI 能复用或创建 Skill、MCP、Agent，生成可执行的 Workflow 或 Blueprint。
 - [ ] 组装结果以可读文件落盘，用户能检查引用的资产、节点输入输出与门禁。
 - [ ] 组装后的项目可直接运行并产出 workspace 文件，而不只是对话回复或计划。
 - [ ] 组装中新建的可复用资产留在库中，后续项目能直接引用。

@@ -9,6 +9,8 @@ export * from './agent-definition.js';
 export * from './builtin-agents.js';
 export * from './agent-library.js';
 export * from './skill-library.js';
+export * from './mcp-server-library.js';
+export * from './mcp.js';
 export * from './state-machine.js';
 export * from './coordinator.js';
 export * from './loops.js';

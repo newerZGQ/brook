@@ -10,6 +10,7 @@ import type { ProjectActor } from './project-actor.js';
 import { sleep } from './fs.js';
 import { missingOutputs } from './workspace-probe.js';
 import type { WorkerManager, WorkerReservation } from './worker-manager.js';
+import { runtimeSupportsMcpServers } from './mcp.js';
 
 export interface AttemptJob {
   role: 'agent' | 'coordinator';
@@ -189,6 +190,18 @@ export class AttemptScheduler implements AttemptEnqueuer {
         status: 'failed',
         code: 'agent_questions_unsupported',
         message: `agent runtime ${runtime.id} does not support owner questions required by ask_user_level ${job.request.task.askUserLevel}`,
+      });
+      return;
+    }
+    if (
+      job.request.task.mcp &&
+      job.request.task.mcp.length > 0 &&
+      !runtimeSupportsMcpServers(runtime, job.request.task.mcp)
+    ) {
+      await finishAttempt(job.attemptId, {
+        status: 'failed',
+        code: 'mcp_unsupported_runtime',
+        message: `agent runtime ${runtime.id} cannot enforce the selected MCP servers`,
       });
       return;
     }

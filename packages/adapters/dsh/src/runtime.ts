@@ -8,7 +8,7 @@ import {
   type NotificationSubscription,
   type SdkPromptContentBlock,
 } from '@deepseek-ai/dsh-sdk-client';
-import { HealthCache } from '@brook/agent-adapter-kit';
+import { HealthCache, preflightMcpServers } from '@brook/agent-adapter-kit';
 import {
   AGENT_PROTOCOL_VERSION,
   type AgentRuntime,
@@ -39,6 +39,7 @@ import {
   workerProfileStatus,
 } from './profile.js';
 import { renderTaskPrompt } from './prompt.js';
+import { dshMcpGuardPolicy, dshMcpPatchLines } from './mcp.js';
 
 function conversationLaunchPatch(
   sessionsRoot: string,
@@ -138,6 +139,7 @@ export class DshAgentRuntime implements AgentRuntime {
         cancellation: 'process',
         userQuestions: true,
         conversation: true,
+        mcp: { stdio: true, streamableHttp: true, toolFilter: 'guard' },
       },
     };
   }
@@ -263,6 +265,31 @@ export class DshAgentRuntime implements AgentRuntime {
     if (profileError) {
       return { status: 'failed', code: 'agent_unavailable', message: profileError };
     }
+    const mcpServers = request.task.mcp ?? [];
+    if (mcpServers.length > 0) {
+      try {
+        await preflightMcpServers(
+          mcpServers,
+          request.mcpEnvironment ?? {},
+          30_000,
+          request.materials.workspaceDir,
+          host.signal,
+        );
+      } catch (error) {
+        if (host.signal.aborted) {
+          return { status: 'aborted', message: 'attempt aborted during MCP preflight' };
+        }
+        const detail = error as { code?: unknown; message?: unknown };
+        return {
+          status: 'failed',
+          code: typeof detail.code === 'string' ? detail.code : 'mcp_error',
+          message: String(detail.message ?? error),
+        };
+      }
+    }
+    if (host.signal.aborted) {
+      return { status: 'aborted', message: 'attempt aborted before runtime start' };
+    }
 
     const provider =
       typeof request.profile.options.provider === 'string' && request.profile.options.provider
@@ -319,6 +346,7 @@ export class DshAgentRuntime implements AgentRuntime {
       '    compression: none',
       ...coordinatorPatch,
       ...contextPathsPatch,
+      ...dshMcpPatchLines(mcpServers),
       '',
     ].join('\n');
     await fs.writeFile(patchPath, launchPatch, 'utf8');
@@ -335,12 +363,16 @@ export class DshAgentRuntime implements AgentRuntime {
     }
 
     const env = buildDshEnv(this.options, this.profileHome(), {
+      ...(request.mcpEnvironment ?? {}),
       BROOK_TOOL_API_BASE: host.toolBridge.baseUrl,
       BROOK_ATTEMPT_ID: host.toolBridge.attemptId,
       BROOK_ATTEMPT_TOKEN: host.toolBridge.token,
       BROOK_PROTOCOL_VERSION: String(host.toolBridge.protocolVersion),
       BROOK_ASK_USER_LEVEL: request.task.askUserLevel,
       ...(request.task.role === 'coordinator' ? { BROOK_COORDINATOR: '1' } : {}),
+      ...(mcpServers.length > 0
+        ? { BROOK_MCP_POLICY: JSON.stringify(dshMcpGuardPolicy(mcpServers)) }
+        : {}),
     });
 
     const disposeGraceMs =

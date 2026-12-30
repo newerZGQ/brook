@@ -15,6 +15,7 @@
     "@brook/adapter-codex": "workspace:*",
     "@brook/adapter-dsh": "workspace:*",
     "@brook/adapter-fake": "workspace:*",
+    "@brook/agent-adapter-kit": "workspace:*",
     "@brook/agent-runtime": "workspace:*",
     "@brook/contracts": "workspace:*",
     "@brook/core": "workspace:*",

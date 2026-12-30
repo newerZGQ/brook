@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { blueprintRefSchema } from './blueprint.js';
 import { workflowRefSchema } from './workflow.js';
+import { projectMcpSnapshotSchema } from './mcp.js';
 
 export const ownerSchema = z.object({
   id: z.string().min(1),
@@ -43,6 +44,8 @@ export const projectSchema = z.object({
   revision: z.number().int().nonnegative().default(0),
   /** Application-level skills resolved and copied when the project was created. */
   skill_snapshots: z.array(projectSkillSnapshotSchema).default([]),
+  /** Application-level MCP server definitions resolved and frozen when the project was created. */
+  mcp_snapshots: z.array(projectMcpSnapshotSchema).default([]),
 });
 export type ProjectMeta = z.infer<typeof projectSchema>;
 

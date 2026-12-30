@@ -12,18 +12,23 @@ type RegisteredTool = {
 
 function createContext() {
   const tools = new Map<string, RegisteredTool>();
+  const guards: Array<(execution: { name: string }) => string | undefined> = [];
   const ctx = {
     tools: {
       register(tool: RegisteredTool) {
         tools.set(tool.name, tool);
         return tool;
       },
+      guard(guard: (execution: { name: string }) => string | undefined) {
+        guards.push(guard);
+        return guard;
+      },
     },
     on() {
       return undefined;
     },
   };
-  return { ctx, tools };
+  return { ctx, tools, guards };
 }
 
 const originalEnv = { ...process.env };
@@ -37,6 +42,38 @@ afterEach(() => {
 });
 
 describe('Brook DSH worker plugin owner questions', () => {
+  it('enforces explicit MCP tool grants and all-tools server namespaces', () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    process.env.BROOK_MCP_POLICY = JSON.stringify({
+      allowAllServers: ['docs'],
+      allowedTools: ['mcp__github__search_issues'],
+    });
+    const { ctx, guards } = createContext();
+    apply(ctx as never);
+    expect(guards).toHaveLength(1);
+    const check = guards[0]!;
+    expect(check({ name: 'mcp__github__search_issues' })).toBeUndefined();
+    expect(check({ name: 'mcp__docs__anything' })).toBeUndefined();
+    expect(check({ name: 'mcp__github__create_issue' })).toContain('not authorized');
+    expect(check({ name: 'mcp__other__search_issues' })).toContain('not authorized');
+    expect(check({ name: 'bash' })).toBeUndefined();
+  });
+
+  it('fails closed when an MCP policy is present but tools.guard is unavailable', () => {
+    process.env.BROOK_MCP_POLICY = JSON.stringify({ allowAllServers: [], allowedTools: [] });
+    const ctx = {
+      tools: {
+        register() {
+          return undefined;
+        },
+      },
+      on() {
+        return undefined;
+      },
+    };
+    expect(() => apply(ctx as never)).toThrow('tools.guard');
+  });
+
   it('registers the question tool only when the attempt allows questions', () => {
     process.env.BROOK_ASK_USER_LEVEL = 'off';
     const off = createContext();

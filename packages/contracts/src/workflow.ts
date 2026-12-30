@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { askUserLevelSchema } from './question.js';
 import { skillIdSchema } from './skill.js';
+import { mcpBindingSchema } from './mcp.js';
 
 export const passMethodSchema = z.enum(['owner_submit', 'ai_ready', 'review']);
 export type PassMethod = z.infer<typeof passMethodSchema>;
@@ -65,6 +66,8 @@ export const aiSpecSchema = z.object({
   ask_user_level: askUserLevelSchema.optional(),
   /** Application-level skills selected for this agent. */
   skills: z.array(skillIdSchema).default([]),
+  /** Application-level MCP servers selected for this agent and their tool grants. */
+  mcp: z.array(mcpBindingSchema).default([]),
 });
 export type AiSpec = z.infer<typeof aiSpecSchema>;
 

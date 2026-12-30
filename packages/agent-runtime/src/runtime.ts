@@ -21,6 +21,13 @@ export interface AgentRuntimeDescriptor {
     userQuestions: boolean;
     /** Whether this runtime can host a multi-turn application conversation. */
     conversation?: boolean;
+    /** User MCP server injection capability. */
+    mcp?: {
+      stdio: boolean;
+      streamableHttp: boolean;
+      /** How a per-agent tool allowlist is enforced at execution time. */
+      toolFilter: 'guard' | 'config' | 'none';
+    };
   };
 }
 

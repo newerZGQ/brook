@@ -29,6 +29,7 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
       agent: 'fake',
       prompt: 'Draft the deliverable for this stage from the declared inputs and write it to artifacts/draft.md.',
       skills: [],
+      mcp: [],
       ask_user_level: 'medium',
     },
   },
@@ -81,6 +82,7 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
       prompt:
         'Draft the PRD from the Requirement Brief and declared context. Write the complete PRD to artifacts/prd.md.',
       skills: [],
+      mcp: [],
       timeout_seconds: 1800,
       ask_user_level: 'medium',
     },
@@ -114,6 +116,7 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
       prompt:
         'Draft the Technical Design from the PRD. Write it to artifacts/technical-design.md.',
       skills: [],
+      mcp: [],
       timeout_seconds: 1800,
       ask_user_level: 'medium',
     },

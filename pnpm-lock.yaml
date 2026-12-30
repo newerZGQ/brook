@@ -212,6 +212,9 @@ importers:
       '@brook/adapter-fake':
         specifier: workspace:*
         version: link:../../packages/adapters/fake
+      '@brook/agent-adapter-kit':
+        specifier: workspace:*
+        version: link:../../packages/agent-adapter-kit
       '@brook/agent-runtime':
         specifier: workspace:*
         version: link:../../packages/agent-runtime
@@ -354,6 +357,9 @@ importers:
       '@brook/agent-runtime':
         specifier: workspace:*
         version: link:../agent-runtime
+      '@modelcontextprotocol/client':
+        specifier: 2.2.0
+        version: 2.2.0
     devDependencies:
       '@types/node':
         specifier: ^22.10.2

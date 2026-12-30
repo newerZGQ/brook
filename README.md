@@ -1,16 +1,16 @@
-# Brook — From Enterprise Experience to Workflow-Driven Multi-Agent Execution v0.9
+# Brook — From Enterprise Experience to Workflow-Driven Multi-Agent Execution v0.11
 
 Brook is a local, single-owner product for turning the experience an enterprise already has into
 reusable, human-readable workflow assets, then letting workflows and multiple AI agents do
 the work. It combines fixed long-running processes, AI automations, human gates, explicit
 rounds, and file-based state: a team writes down how it scopes requirements, reviews a
-design, or applies a house rule once — as a Skill, Agent, Workflow, or Blueprint — and every
+design, or applies a house rule once — as a Skill, MCP server, Agent, Workflow, or Blueprint — and every
 project that uses it executes that knowledge through AI agents, deterministic scripts, file
 transfers, and owner decisions. The Agent drawer lets the owner author those assets and
 operate projects directly through Brook tools, with the same validation and state machine
 as the UI.
 
-The core goal is the ability to manage Context, Skills, Agents, Workflows, and Blueprints:
+The core goal is the ability to manage Context, Skills, MCP servers, Agents, Workflows, and Blueprints:
 the user states an intent, and the AI assembles those assets into an executable workflow or
 blueprint and runs it. This is recorded as principle 03 in
 [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
@@ -25,9 +25,11 @@ non-negotiable storage rules are in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 This repository implements the v0.4 single-owner core, v0.5 agent questions, and the v0.6
 multi-machine execution and project blueprint features, plus v0.7 single-registration workers
 and project-internal push/pull transfer agents, plus v0.8 Agent conversations that edit the
-authoring libraries and operate projects through Brook tools. The v0.9 working tree replaces
-the old rework model with a single manual retry action and a per-workflow coordinator, and
-adds workflow-level loop counts. The documents are:
+authoring libraries and operate projects through Brook tools. v0.9 replaces the old rework
+model with a single manual retry action and a per-workflow coordinator, and adds
+workflow-level loop counts. v0.10 lets the conversation agent assemble workflows and
+declare outputs. v0.11 adds a managed MCP server library with explicit per-Agent tool
+grants. The documents are:
 
 - `docs/PRODUCT-VISION.md` (product purpose: capture enterprise experience, execute it with
   workflows and multiple agents, and improve it from real project feedback)
@@ -39,9 +41,12 @@ adds workflow-level loop counts. The documents are:
 - `docs/PRD-Agent-Conversation-v0.8.md`
 - `docs/PRD-Coordinator-Retry-v0.9.md` (single manual retry action and per-workflow coordinator;
   supersedes the old rework, reopen, request-changes, and automatic attempt-retry model)
+- `docs/TECH-DESIGN-Agent-Assembled-Workflows-v0.10.md`
+- `docs/TECH-DESIGN-MCP-Management-v0.11.md` (application-level MCP server library, Agent
+  tool grants, project snapshots, DSH/Codex injection, and Agent authoring support)
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
   is visible to the user, captured experience is executed through workflows and agents, and
-  the AI assembles managed context, skills, agents, and workflows into an executable workflow
+  the AI assembles managed context, skills, MCP servers, agents, and workflows into an executable workflow
   or blueprint from the user's goal)
 
 The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps are now
@@ -61,7 +66,8 @@ Brook's reason to exist is to help an enterprise turn existing experience into w
 workflows and multiple AI agents can execute directly. The loop has three stages:
 
 1. **Capture.** Write existing know-how into the application libraries: a **Skill** for
-   standards and instructions, an **Agent** for one step's inputs, parameters, prompt,
+   standards and instructions, an **MCP server** for reusable external tools, an **Agent**
+   for one step's inputs, parameters, prompt,
    automation, runtime, and limits, a **Workflow** for the ordered process and human gates,
    and a **Blueprint** for assembling several workflows into a project. Project-specific
    context stays in the project workspace. Capture is explicit: either the owner edits the
@@ -107,7 +113,7 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow library, agent library, blueprint library, skill library, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
+| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow/agent/blueprint/skill/MCP libraries, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -268,7 +274,7 @@ Review → Technical Design → Technical Review → Final Approval.
 The Agent Library supports **reusable agents** stored under
 `<app-data>/agents/` that capture one agent's pass method, declared inputs, declared outputs, string parameters, automation
 (none, AI, TypeScript script, or transfer), AI prompt, agent runtime, model, timeout,
-`ask_user_level`, selected skills, and worker override. Workflows store agent ids, edges, and
+`ask_user_level`, selected skills, MCP server/tool grants, and worker override. Workflows store agent ids, edges, and
 one workflow coordinator plus an optional workflow-level loop count; they
 reference the agent library instead of copying agent definitions. In the workflow editor,
 click agents from the **Agents** palette to reference them, then connect them on the canvas.
@@ -298,6 +304,53 @@ workflow, or a workflow referenced by a blueprint, cannot be deleted until those
 references are removed. Existing projects keep their own compiled workflow and skill
 snapshots. Deleted built-in entries are not recreated on restart.
 
+### MCP servers
+
+The **MCP** page manages connection definitions under `<app-data>/mcp-servers/`. A
+definition supports stdio (`command`, `args`, and an `env` mapping) or Streamable HTTP
+(`url`, static `headers`, and credential headers). It stores only Context environment
+variable names, never credential values; for example a stdio mapping
+`GITHUB_PERSONAL_ACCESS_TOKEN: GITHUB_MCP_TOKEN` resolves from the executing machine's
+Context at attempt time. Runtime-reserved names (`BROOK_*`, `DSH_*`, `CODEX_*`,
+`OPENAI_*`, `DEEPSEEK_*`, `PATH`, `HOME`, proxy and loader variables) cannot be referenced
+as MCP launch variables, so a definition cannot override the tool bridge or runtime
+credentials.
+
+An AI Agent selects servers and tools explicitly with `ai.mcp`:
+
+```yaml
+ai:
+  agent: dsh
+  prompt: Draft the PRD.
+  mcp:
+    - server: github
+      tools: [search_issues, get_issue]
+```
+
+`tools` is a non-empty raw tool-name list or the literal `all`; it is never implicit.
+Tool grants are the authorization because unattended attempts have no per-call approval
+prompt. Codex enforces the selected tools with `enabled_tools`; DSH installs a worker-plugin
+guard for `mcp__<server>__<tool>` calls. Only AI Agents on a runtime declaring MCP support
+can bind servers; the fake runtime, coordinators, scripts, transfers, and the Agent
+conversation assistant do not execute user MCP tools. The conversation assistant can
+create/edit MCP assets, bind them to Agents, and probe their tool lists through Brook tools.
+
+Each attempt starts only its selected servers, runs a preflight connection and tool-list
+check, and then starts the runtime's own MCP connections. Selected tools missing from the
+server fail the attempt before the model runs; failures are recorded with codes such as
+`mcp_server_unavailable`, `mcp_credentials_missing`, or `mcp_tool_missing`. Server processes
+use the attempt workspace as their working directory and selected Context values as their
+environment. A server's own instructions and tool results remain untrusted external input.
+
+Creating a project snapshots selected server definitions under `progress/mcp-servers/`
+and records their hashes in `project.yaml` (`mcp_snapshots`). Library edits apply to later
+projects; existing projects keep their snapshots. Project snapshots freeze the connection
+definition and tool grant, but not the tools a remote server exposes later: explicit tools
+that disappear fail, while `all` accepts server-side additions. A server still referenced by
+an Agent cannot be deleted. Interactive OAuth is not supported; provide a pre-provisioned
+token through Context. The **Probe and list tools** button probes a connection and lists
+tools without calling them; stdio probes execute the configured command.
+
 ## Blueprints and project composition
 
 A workflow agent can select an execution worker, either through the workflow default or a
@@ -314,7 +367,7 @@ Blueprints live under `<app-data>/blueprints/`, can include the same workflow mo
 once, and add cross-workflow handoffs. Each
 workflow entry references a workflow by id, so workflow and agent edits are visible in the
 blueprint immediately. Project creation compiles the referenced workflows into project-scoped agent
-ids, one frozen workflow, and frozen skill snapshots.
+ids, one frozen workflow, and frozen skill and MCP server snapshots.
 
 The blueprint editor uses the same drag canvas as the workflow editor. Each workflow is a
 draggable container that shows its workflow agents and internal edges. Dragging from an agent
@@ -569,7 +622,7 @@ Conversation storage is deliberately small:
 
 ```text
 <app-data>/
-  agent-skills/<id>.md                 # six built-in operator guides (seeded, editable files)
+  agent-skills/<id>.md                 # seven built-in operator guides (seeded, editable files)
   conversations/<conv-id>/
     conversation.yaml                  # runtime/model route + SDK session_ref + timestamps
     messages.jsonl                     # final user/assistant text for UI display only
@@ -690,9 +743,11 @@ The generated `workflow-worker` profile is based on `@deepseek-ai/dsh-sdk-minima
   conditional `workflow_ask_user` tool through the per-attempt Attempt Tool API;
 - mounts `@deepseek-ai/dsh-credentials-local` so the worker resolves deployment-layer
   credentials from `DSH_HOME/.credentials.yaml`;
-- uses no interactive answerer, subagents, Web search, or MCP servers; the only
-  owner-question channel is `workflow_ask_user`. Brook skills are injected as prompt
-  sections from the project's frozen skill snapshots. The model can read and write
+- uses no interactive answerer, subagents, or Web search; user-selected MCP servers are
+  mounted only for the current Agent attempt. A worker-plugin guard denies MCP tool calls
+  outside the Agent's tool grant. The only owner-question channel is `workflow_ask_user`.
+  Brook skills are injected as prompt sections from the project's frozen skill snapshots,
+  and selected MCP definitions are mounted as attempt-scoped MCP servers. The model can read and write
   declared workspace paths with the native tools, with the stage prompt deciding whether
   an input should be modified.
 
@@ -764,7 +819,11 @@ Codex support is built in (`@brook/adapter-codex`) and uses the official
 `@openai/codex-sdk`. Codex runs as a per-attempt SDK thread directly in the agent
 workspace with `workspace-write`, no network, no web search, and no approval prompts.
 Workspace files are read and written in place; `records/` is read-only. Configured
-Read/write `context.paths` are passed to the thread as `--add-dir` directories.
+Read/write `context.paths` are passed to the thread as `--add-dir` directories. An
+Agent's selected MCP servers are added per attempt: stdio servers go through a small
+launcher that passes only the mapped Context variables, and HTTP credential headers use
+Codex `env_http_headers` backed by process variables set for that attempt. Codex applies
+the explicit tool list through `enabled_tools`.
 
 ```yaml
 agentRuntimes:
@@ -806,11 +865,11 @@ apps/
   web/                     React + Vite SPA (English-first)
 packages/
   contracts/               Zod schemas and shared types (workflows, agents, state, events, API)
-  core/                    Agent, workflow, and blueprint libraries and validation, state machine,
+  core/                    Agent, workflow, blueprint, skill, and MCP libraries and validation, state machine,
                            ProjectActor, journal, projections, scheduler, worker manager, Attempt Tool API
                            tools, files
   agent-runtime/           AgentRuntime + conversation SPI, protocol version, registry
-  agent-adapter-kit/       Shared adapter helpers: prompt sections, env allowlists, health cache
+  agent-adapter-kit/       Shared adapter helpers: prompt sections, env allowlists, MCP probe/preflight, health cache
   adapters/
     fake/                  Deterministic fake agent for development/tests
     dsh/                   DSH SDK adapter (@deepseek-ai/dsh-sdk-client) + worker/chat profiles
@@ -856,10 +915,11 @@ Core rules implemented:
 - File edits never pass/fail/retry an agent. Workspace edits remain possible while an
   automation runs and may be overwritten by a successful attempt. Records are read-only
   through the API.
-- Workflow, agent, blueprint, and skill libraries live in the application-level data
+- Workflow, agent, blueprint, skill, and MCP libraries live in the application-level data
   directory and reference each other by id. Project creation resolves those references
-  into one frozen `progress/workflow.yaml`, copies selected skills into `progress/skills/`,
-  and records the workflow SHA-256; later library edits do not affect existing projects.
+  into one frozen `progress/workflow.yaml`, copies selected skills into `progress/skills/`
+  and MCP definitions into `progress/mcp-servers/`, and records the workflow SHA-256;
+  later library edits do not affect existing projects.
   Tampering with the copied workflow makes the project read-only (digest mismatch).
 - Worker dispatch preserves the single project attempt rule. An agent waits for its named
   worker without starting an execution timeout. Remote workspace files stay in the
@@ -876,6 +936,7 @@ progress/
   workflow.yaml
   loops.yaml
   skills/<skill-id>.yaml
+  mcp-servers/<server-id>.yaml
   agents/<agent-id>/agent.yaml
   comments/<agent-id>.json
   inbox/inbox.json
@@ -899,6 +960,9 @@ Main endpoints (all JSON except SSE):
 - Skill library: `GET/POST /api/skills`, `GET/PUT /api/skills/:id`,
   `DELETE /api/skills/:id`, `POST /api/skills/:id/duplicate`,
   `POST /api/skills/validate`
+- MCP server library: `GET/POST /api/mcp-servers`, `GET/PUT /api/mcp-servers/:id`,
+  `DELETE /api/mcp-servers/:id`, `POST /api/mcp-servers/:id/duplicate`,
+  `POST /api/mcp-servers/validate`, `POST /api/mcp-servers/probe`
 - Workflows: `GET/POST /api/workflows`, `GET/PUT /api/workflows/:id`,
   `DELETE /api/workflows/:id`, `POST /api/workflows/:id/duplicate`,
   `POST /api/workflows/validate`
@@ -975,6 +1039,13 @@ Implemented test layers:
   migration to `workflows` and `agents`.
 - `packages/agent-adapter-kit/test/kit.test.ts` — shared adapter-kit tests for prompt
   sections (including skills), environment filtering, and health caching.
+- `packages/agent-adapter-kit/test/mcp.test.ts` — stdio MCP fixture tests for tool
+  probing, Context-variable-only launch environments, missing credentials, and preflight
+  tool checks.
+- `packages/core/test/mcp.test.ts` — MCP library validation and CRUD, secret-boundary
+  checks, Agent bindings, and duplicate/unsupported-runtime rules.
+- `apps/server/test/mcp.test.ts` — API-level MCP CRUD/probe, project snapshots, reference
+  deletion protection, and the MCP definitions/environment handed to an attempt.
 - `apps/server/test/integration.test.ts` — service/API integration tests with the fake
   agent: full Requirements Development flow, review records, event audit, AI timeout,
   reject and manual retry, coordinator retry/no-op and human-decision locks, per-agent
@@ -989,17 +1060,20 @@ Implemented test layers:
   assembly/validation, worker
   registration/dispatch/completion, and waiting-worker
   cancellation.
-- `packages/adapters/dsh/test/adapter.test.ts` — 12 DSH SDK adapter tests with a stub DSH
+- `packages/adapters/dsh/test/adapter.test.ts` — 17 DSH SDK adapter tests with a stub DSH
   Agent CLI: health/profile checks, SDK JSON-RPC lifecycle, per-attempt env and
   tool-bridge credentials, project-local session storage, failure handling, and
   abort/process termination, question prompt/env injection, and automatic worker-profile
-  provisioning with default provider/model, coordinator mode prompt/env/read-only patch, and
-  token-usage reporting.
-- `packages/adapters/codex/test/adapter.test.ts` — 8 Codex SDK adapter tests with a stub
+  provisioning with provider routes and default provider/model, coordinator mode
+  prompt/env/read-only patch, token-usage reporting, plus user MCP patch generation, guard
+  policy env, preflight failure, and secret-free launch patches.
+- `packages/adapters/codex/test/adapter.test.ts` — 11 Codex SDK adapter tests with a stub
   Codex CLI: health, thread execution in the agent workspace, directory inputs, MCP
-  configuration, and stdio `workflow_ask_user` / coordinator-decision protocol tests.
-- `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 3 plugin tests for
-  conditional question/coordinator-tool registration and Attempt Tool API forwarding.
+  configuration, stdio `workflow_ask_user` / coordinator-decision protocol tests, user
+  MCP launcher/header configuration, preflight failure, and secret-free config values.
+- `packages/adapters/dsh-worker-plugin/test/plugin.test.ts` — 5 plugin tests for
+  conditional question/coordinator-tool registration, Attempt Tool API forwarding, and the
+  MCP tool-grant guard.
 - `apps/server/test/conversations.test.ts` — Agent conversation files, new/send/isolate/409/
   cancel, restart reload, internal tool auth, Skill update, project creation + start, and
   project file read/write through the turn-scoped tool API.
@@ -1038,9 +1112,11 @@ pnpm e2e
 
 ## Scope
 
-This is the v0.9 single-owner product: no login/accounts, no participants/roles/reviewers,
+This is the v0.11 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
-no Run layer, no Office/PDF generation, and no external notifications. Agent conversations
+no Run layer, no Office/PDF generation, and no external notifications. MCP support is for
+stdio and Streamable HTTP tools with pre-provisioned Context tokens; interactive OAuth,
+resource/prompt templates, and persistent MCP connection pools are out of scope. Agent conversations
 have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Agent and
 workflow libraries and blueprints are local to the application data directory. Worker
 execution is supported only on a trusted private network with no worker authentication;
