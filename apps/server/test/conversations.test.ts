@@ -10,7 +10,11 @@ import type {
   ConversationSummary,
   Skill,
 } from '@brook/contracts';
-import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
+import {
+  AGENT_PROTOCOL_VERSION,
+  type AgentRuntimeRegistry,
+  type ConversationTurnRequest,
+} from '@brook/agent-runtime';
 import { loadAppConfig } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
@@ -22,6 +26,7 @@ interface Harness {
   app: FastifyInstance;
   service: ProductService;
   conversations: ConversationManager;
+  runtimes: AgentRuntimeRegistry;
   appDataDir: string;
   close: () => Promise<void>;
 }
@@ -45,7 +50,7 @@ async function setup(
   const config = await loadAppConfig(dir);
   configure?.(config);
   const hub = new SseHub();
-  const { service, conversations } = await createService({
+  const { service, conversations, runtimes } = await createService({
     appDataDir: dir,
     config,
     hub,
@@ -57,6 +62,7 @@ async function setup(
     app,
     service,
     conversations,
+    runtimes,
     appDataDir: dir,
     close: async () => {
       await conversations.shutdown().catch(() => undefined);
@@ -269,47 +275,6 @@ describe('Agent conversations', () => {
     expect(before).toMatch(/session_ref:.*fake-chat:/);
   });
 
-  it('saves DSH conversation writable roots and rejects invalid ones', async () => {
-    const { app, appDataDir } = await setup();
-    const allowed = path.join(appDataDir, 'allowed-extra');
-    await fs.mkdir(allowed, { recursive: true });
-    const saved = await app.inject({
-      method: 'PUT',
-      url: '/api/agent-settings',
-      payload: {
-        runtimes: [{ id: 'dsh', conversationWritableRoots: [allowed] }],
-        profiles: [],
-      },
-    });
-    expect(saved.statusCode).toBe(200);
-    const settings = saved.json() as {
-      runtimes: Array<{ id: string; options: Record<string, unknown> }>;
-    };
-    const dsh = settings.runtimes.find((runtime) => runtime.id === 'dsh');
-    expect(dsh?.options.conversationWritableRoots).toEqual([realpathSync(allowed)]);
-
-    const relative = await app.inject({
-      method: 'PUT',
-      url: '/api/agent-settings',
-      payload: {
-        runtimes: [{ id: 'dsh', conversationWritableRoots: ['relative/path'] }],
-        profiles: [],
-      },
-    });
-    expect(relative.statusCode).toBe(400);
-    const missing = await app.inject({
-      method: 'PUT',
-      url: '/api/agent-settings',
-      payload: {
-        runtimes: [
-          { id: 'dsh', conversationWritableRoots: [path.join(appDataDir, 'does-not-exist')] },
-        ],
-        profiles: [],
-      },
-    });
-    expect(missing.statusCode).toBe(400);
-  });
-
   it('saves Context paths with descriptions and rejects invalid ones', async () => {
     const { app, service, appDataDir } = await setup();
     const allowed = path.join(appDataDir, 'repo');
@@ -358,6 +323,42 @@ describe('Agent conversations', () => {
       (cleared.json() as { paths: Array<{ path: string; desc: string }> }).paths,
     ).toEqual([]);
     expect(service.getConfig().context.paths).toEqual([]);
+  });
+
+  it('passes shared Context paths to conversation turns', async () => {
+    const allowed = path.join(
+      await mkdtemp(path.join(os.tmpdir(), 'brook-context-conversation-test-')),
+      'repo',
+    );
+    cleanups.push(() => rm(path.dirname(allowed), { recursive: true, force: true }));
+    await fs.mkdir(allowed, { recursive: true });
+    const { app, runtimes } = await setup(undefined, (config) => {
+      config.context.paths = [{ path: allowed, desc: 'Repo', access: 'write' }];
+    });
+    const runtime = runtimes.get('fake');
+    if (!runtime?.startConversationTurn) throw new Error('fake conversation runtime missing');
+    const startConversationTurn = runtime.startConversationTurn.bind(runtime);
+    const seen: ConversationTurnRequest[] = [];
+    runtimes.set('fake', Object.assign(Object.create(runtime), {
+      startConversationTurn: async (request, host) => {
+        seen.push(request);
+        return startConversationTurn(request, host);
+      },
+    }));
+    const conversation = await createConversation(app);
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/messages`,
+      payload: { text: 'Check the shared paths' },
+    });
+    await waitForDetail(
+      app,
+      conversation.id,
+      (current) => !current.running && current.messages.length === 2,
+    );
+    expect(seen.at(-1)?.contextPaths).toEqual([
+      { path: allowed, desc: 'Repo', access: 'write' },
+    ]);
   });
 
   it('covers Agent, Workflow and Blueprint CRUD through the generic library tools', async () => {

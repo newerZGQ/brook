@@ -1,15 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type {
-  AgentDefinition,
-  ContextPath,
-  ContextUpdate,
-  ContextView,
-} from '@brook/contracts';
+import type { ContextPath, ContextUpdate, ContextView } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { useAgent, useAgents, useAgentSettings, useContextView, useMcpServers } from '../hooks';
-import { AgentFilesEditor } from '../agent-files-editor';
+import { useContextView, useMcpServers } from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -71,26 +65,14 @@ function parseEnvText(text: string): Record<string, string> {
 
 export function ContextPage() {
   const contextQuery = useContextView();
-  const agentsQuery = useAgents();
-  const settingsQuery = useAgentSettings();
   const mcpServersQuery = useMcpServers();
   const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const selectedAgentId = searchParams.get('agent') ?? '';
-  const agentQuery = useAgent(selectedAgentId);
 
   const [envText, setEnvText] = useState('');
   const [paths, setPaths] = useState<ContextPath[]>([]);
   const [contextDraftReady, setContextDraftReady] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
   const [contextFeedback, setContextFeedback] = useState<string | null>(null);
-  const [agentDraft, setAgentDraft] = useState<AgentDefinition | null>(null);
-  const [agentDirty, setAgentDirty] = useState(false);
-  const [agentError, setAgentError] = useState<string | null>(null);
-  const [agentFeedback, setAgentFeedback] = useState<string | null>(null);
-  const [loadedAgentRevision, setLoadedAgentRevision] = useState<number | null>(null);
-  const [assistantPaths, setAssistantPaths] = useState<Record<string, string>>({});
-  const [assistantPathsReady, setAssistantPathsReady] = useState(false);
 
   const applyContextDraft = (view: ContextView) => {
     setEnvText(serializeEnv(view.env));
@@ -111,34 +93,6 @@ export function ContextPage() {
     applyContextDraft(contextQuery.data);
     setContextDraftReady(true);
   }, [contextQuery.data, contextDraftReady]);
-
-  useEffect(() => {
-    const agent = agentQuery.data;
-    if (!agent) return;
-    if (loadedAgentRevision === agent.revision && agentDraft) return;
-    setAgentDraft(structuredClone(agent));
-    setLoadedAgentRevision(agent.revision);
-    setAgentDirty(false);
-    setAgentError(null);
-    setAgentFeedback(null);
-  }, [agentQuery.data, agentDraft, loadedAgentRevision]);
-
-  useEffect(() => {
-    if (!settingsQuery.data || assistantPathsReady) return;
-    const next: Record<string, string> = {};
-    for (const runtime of settingsQuery.data.runtimes) {
-      if (runtime.adapter !== 'builtin:dsh') continue;
-      const options = runtime.options as Record<string, unknown>;
-      const roots = Array.isArray(options.conversationWritableRoots)
-        ? options.conversationWritableRoots.filter(
-            (value): value is string => typeof value === 'string',
-          )
-        : [];
-      next[runtime.id] = roots.join('\n');
-    }
-    setAssistantPaths(next);
-    setAssistantPathsReady(true);
-  }, [settingsQuery.data, assistantPathsReady]);
 
   const saveContext = useMutation({
     mutationFn: (update: ContextUpdate) =>
@@ -181,83 +135,14 @@ export function ContextPage() {
     },
   });
 
-  const saveAssistantPaths = useMutation({
-    mutationFn: () =>
-      api('/api/agent-settings', {
-        method: 'PUT',
-        body: {
-          runtimes: Object.entries(assistantPaths).map(([id, text]) => {
-            const roots = text
-              .split(/\r?\n/)
-              .map((value) => value.trim())
-              .filter(Boolean);
-            return {
-              id,
-              conversationWritableRoots: roots.length > 0 ? roots : null,
-            };
-          }),
-          profiles: [],
-        },
-      }),
-    onSuccess: () => {
-      setContextError(null);
-      setContextFeedback('Assistant context paths saved.');
-      void queryClient.invalidateQueries({ queryKey: ['agent-settings'] });
-    },
-    onError: (err) => {
-      setContextFeedback(null);
-      setContextError(errorMessage(err));
-    },
-  });
-
-  const saveAgent = useMutation({
-    mutationFn: (agent: AgentDefinition) =>
-      api<AgentDefinition>(`/api/agents/${encodeURIComponent(agent.id)}`, {
-        method: 'PUT',
-        body: agent,
-        ifMatch: loadedAgentRevision ?? agent.revision,
-      }),
-    onSuccess: (saved) => {
-      setAgentError(null);
-      setAgentFeedback('Agent files saved.');
-      setAgentDirty(false);
-      setLoadedAgentRevision(saved.revision);
-      setAgentDraft((current) => (current ? { ...current, revision: saved.revision } : current));
-      queryClient.setQueryData(['library-agent', saved.id], saved);
-      void queryClient.invalidateQueries({ queryKey: ['context'] });
-      void queryClient.invalidateQueries({ queryKey: ['agents'] });
-    },
-    onError: (err) => {
-      setAgentFeedback(null);
-      setAgentError(errorMessage(err));
-    },
-  });
-
-  const agents = agentsQuery.data ?? [];
   const mcpEnvUsage = new Map<string, string[]>();
   for (const server of mcpServersQuery.data ?? []) {
     for (const key of server.envKeys) {
       mcpEnvUsage.set(key, [...(mcpEnvUsage.get(key) ?? []), server.name]);
     }
   }
-  const view = contextQuery.data;
-  const selectedAgentSummary = useMemo(
-    () => agents.find((agent) => agent.id === selectedAgentId) ?? null,
-    [agents, selectedAgentId],
-  );
-
-  if (contextQuery.isLoading || agentsQuery.isLoading) {
-    return <Loading label="Loading context…" />;
-  }
+  if (contextQuery.isLoading) return <Loading label="Loading context…" />;
   if (contextQuery.error) return <ErrorBanner message={errorMessage(contextQuery.error)} />;
-  if (agentsQuery.error) return <ErrorBanner message={errorMessage(agentsQuery.error)} />;
-
-  const selectAgent = (agentId: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (agentId) next.set('agent', agentId);
-    else next.delete('agent');
-    setSearchParams(next, { replace: true });
-  };
 
   const addPath = () => {
     setPaths((current) => [...current, { path: '', access: 'write', desc: '' }]);
@@ -294,19 +179,16 @@ export function ContextPage() {
     });
   };
 
-  const totalFiles = view?.agents.reduce((count, agent) => count + agent.files.length, 0) ?? 0;
-
   return (
     <div>
       <PageHeader
         title="Context"
-        subtitle="Every path, file, and environment variable agents can access."
+        subtitle="Every path and environment variable agents and the Assistant can access."
       />
       <InfoBanner>
-        Environment variables and paths apply to new agent attempts on this machine. File
-        declarations are saved on each agent and are visible to AI prompts, readiness checks, and
-        output validation. {totalFiles} file{totalFiles === 1 ? '' : 's'} across {agents.length}{' '}
-        agent{agents.length === 1 ? '' : 's'}.
+        Environment variables and paths apply to new agent attempts on this machine; read/write
+        accessible paths are also used by the Assistant's native file and shell tools. Declared
+        agent files are edited on each agent in the Agents tab.
       </InfoBanner>
       <ErrorBanner message={contextError} onDismiss={() => setContextError(null)} />
       {contextFeedback && <div className="banner success">{contextFeedback}</div>}
@@ -356,8 +238,9 @@ export function ContextPage() {
           <span className="muted small">Outside the project workspace</span>
         </div>
         <p className="muted small">
-          Existing absolute directories. Read/write paths are added to the runtime sandbox; read-only
-          paths are shared as context references. Remote workers keep their own Context.
+          Existing absolute, non-symlink directories. Read/write paths are added to the runtime
+          sandbox and become the DSH Assistant's writable roots; read-only paths are shared as
+          context references. Remote workers keep their own Context.
         </p>
         {paths.length === 0 ? (
           <p className="muted small writable-root-empty">No paths configured.</p>
@@ -418,119 +301,6 @@ export function ContextPage() {
           >
             {savePaths.isPending ? 'Saving…' : 'Save paths'}
           </button>
-        </div>
-      </div>
-
-      {Object.keys(assistantPaths).length > 0 && (
-        <div className="card">
-          <div className="card-head">
-            <h2>Assistant paths</h2>
-            <span className="muted small">DSH conversation runtimes</span>
-          </div>
-          <p className="muted small">
-            Existing absolute directories the DSH assistant may write to when native file and shell
-            tools are enabled. One per line. Leave empty to keep native tools disabled for that
-            runtime.
-          </p>
-          {Object.entries(assistantPaths).map(([runtimeId, value]) => (
-            <Field label={runtimeId} key={runtimeId}>
-              <textarea
-                rows={3}
-                value={value}
-                placeholder={'/Users/you/project\n/Users/you/notes'}
-                onChange={(event) => {
-                  setAssistantPaths((current) => ({
-                    ...current,
-                    [runtimeId]: event.target.value,
-                  }));
-                  setContextFeedback(null);
-                }}
-              />
-            </Field>
-          ))}
-          <div className="button-row">
-            <button
-              type="button"
-              className="button small"
-              disabled={saveAssistantPaths.isPending}
-              onClick={() => saveAssistantPaths.mutate()}
-            >
-              {saveAssistantPaths.isPending ? 'Saving…' : 'Save assistant paths'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="card">
-        <div className="card-head">
-          <h2>Agent files</h2>
-          <span className="muted small">Workspace paths agents can access</span>
-        </div>
-        <p className="muted small">
-          Inputs, outputs, string parameter files, and transfer paths are declared per agent. Choose
-          an agent to edit its accessible files.
-        </p>
-        <div className="context-agents-layout">
-          <div className="context-agent-list">
-            {(view?.agents ?? []).map((agent) => (
-              <button
-                type="button"
-                key={agent.id}
-                className={`context-agent-row${agent.id === selectedAgentId ? ' selected' : ''}`}
-                onClick={() => selectAgent(agent.id)}
-              >
-                <span className="context-agent-name">{agent.name}</span>
-                <span className="muted small">
-                  {agent.files.length} file{agent.files.length === 1 ? '' : 's'}
-                </span>
-              </button>
-            ))}
-            {(view?.agents ?? []).length === 0 && (
-              <p className="muted small">No agents yet. Create one in Agents.</p>
-            )}
-          </div>
-          <div className="context-agent-editor">
-            {!selectedAgentId ? (
-              <p className="muted">
-                Select an agent to view and edit its accessible files.
-              </p>
-            ) : !selectedAgentSummary ? (
-              <p className="muted">Agent not found.</p>
-            ) : agentQuery.isLoading ? (
-              <Loading label="Loading agent files…" />
-            ) : agentQuery.error ? (
-              <ErrorBanner message={errorMessage(agentQuery.error)} />
-            ) : agentDraft ? (
-              <>
-                <div className="card-head">
-                  <div>
-                    <h3>{agentDraft.name}</h3>
-                    <div className="muted small">
-                      Revision {agentDraft.revision} · <Link to={`/agents/${encodeURIComponent(agentDraft.id)}`}>Open agent</Link>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="button primary small"
-                    disabled={saveAgent.isPending || !agentDirty}
-                    onClick={() => saveAgent.mutate(agentDraft)}
-                  >
-                    {saveAgent.isPending ? 'Saving…' : 'Save agent files'}
-                  </button>
-                </div>
-                <ErrorBanner message={agentError} onDismiss={() => setAgentError(null)} />
-                {agentFeedback && <div className="banner success">{agentFeedback}</div>}
-                <AgentFilesEditor
-                  agent={agentDraft}
-                  onChange={(next) => {
-                    setAgentDraft(next);
-                    setAgentDirty(true);
-                    setAgentFeedback(null);
-                  }}
-                />
-              </>
-            ) : null}
-          </div>
         </div>
       </div>
 

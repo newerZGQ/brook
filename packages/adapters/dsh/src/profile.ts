@@ -126,20 +126,21 @@ export function resolveChatProfileDir(options: DshAgentRuntimeOptions): string {
 }
 
 /**
- * Resolve the user-configured conversation writable roots to existing physical
- * absolute directories. DSH's additionalWritableRoots rejects missing paths,
+ * Resolve shared Context read/write paths to existing physical absolute
+ * directories. DSH's additionalWritableRoots rejects missing paths,
  * non-directories and symlinks on every call, so normalize them once here.
  */
-export function resolveConversationWritableRoots(options: DshAgentRuntimeOptions): string[] {
-  const configured = options.conversationWritableRoots;
+export function resolveConversationWritableRoots(
+  configured: string[] | undefined,
+): string[] {
   if (configured === undefined) return [];
   if (!Array.isArray(configured)) {
-    throw new Error('conversationWritableRoots must be an array of absolute directory paths');
+    throw new Error('Context read/write paths must be an array of absolute directory paths');
   }
   const roots: string[] = [];
   for (const raw of configured) {
     if (typeof raw !== 'string' || !raw.trim()) {
-      throw new Error('conversationWritableRoots entries must be non-empty strings');
+      throw new Error('Context read/write path entries must be non-empty strings');
     }
     let candidate = raw.trim();
     if (candidate === '~' || candidate.startsWith('~/')) {
@@ -197,7 +198,7 @@ export function chatProfilePatch(
     mode: read-only
     workspaceRoot: !!js process.cwd()
 `
-      : `# The owner configured conversationWritableRoots. Native file and shell tools
+      : `# The owner configured shared Context read/write paths. Native file and shell tools
 # are enabled under workspace-write. Reads use DSH's normal unconfined policy;
 # writes are limited to the workspace, these roots, and OS temp directories.
 - id: persistent-bash
@@ -244,7 +245,10 @@ export interface ChatProfileInstall {
 }
 
 /** Create/refresh the restricted DSH conversation profile on demand. */
-export function ensureChatProfile(options: DshAgentRuntimeOptions): ChatProfileInstall {
+export function ensureChatProfile(
+  options: DshAgentRuntimeOptions,
+  writableRoots: string[] = [],
+): ChatProfileInstall {
   const profileHome = resolveDshProfileHome(options);
   const profileName = resolveChatProfileName(options);
   const profileDir = path.join(profileHome, 'profiles', profileName);
@@ -276,7 +280,7 @@ export function ensureChatProfile(options: DshAgentRuntimeOptions): ChatProfileI
   const patchPath = path.join(profileDir, 'cordis.patch.yml');
   const desiredPatch = chatProfilePatch(
     resolveCredentialsPath(options),
-    resolveConversationWritableRoots(options),
+    resolveConversationWritableRoots(writableRoots),
     options.providerRoutes,
   );
   if (!existsSync(patchPath)) {

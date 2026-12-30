@@ -477,11 +477,11 @@ values in `ctx.env`). Scripts run with the agent workspace as their working dire
 all point at that workspace. `ctx.readInput`, `ctx.readArtifact`, and `ctx.writeArtifact`
 read declared inputs and read or write workspace files directly; `records/` is read-only.
 
-The **Context** tab is the single management surface for every path, file, and environment
-variable an agent may access. It contains the shared environment variables, accessible
-paths outside the workspace, and each agent's declared workspace files (inputs, outputs,
-string parameter file, and transfer paths). Agent editors link to Context instead of
-duplicating these fields.
+The **Context** tab is the single management surface for every path and environment
+variable an agent may access. It contains the shared environment variables and accessible
+paths outside the workspace. Each agent's declared workspace files (inputs, outputs,
+string parameter file, and transfer paths) are edited in the **Agent files** section of
+that agent's editor in the Agents tab.
 
 Context environment variables use `.env` format (`KEY=value` per line, with `#` comment
 lines and quoted values) and are stored under `context.env` in `config.yaml`. Secret-looking
@@ -494,13 +494,14 @@ into prompts are sent to the selected agent runtime.
 Context accessible paths are stored under `context.paths`. Each row is `{ path, access,
 desc }`, where `path` is an existing absolute path (no symlinks), `access` is `read` or
 `write`, and the optional `desc` is shown to AI agents next to that path. Read/write paths
-are granted to AI attempts executed on this machine: DSH workers receive them as
-`additionalWritableRoots` in the per-attempt sandbox patch, and Codex threads receive them
-as `additionalDirectories`. Reads outside the workspace were already unrestricted; this
-list grants writes. Read-only paths are listed in prompts as context references. Declared
-inputs and outputs remain workspace-relative, so changes here are not part of project
-records or review. Remote workers read their own `context.paths` from their
-`config.yaml`; script agents are unsandboxed and ignore the list.
+are granted to AI attempts executed on this machine and to DSH Assistant conversation
+turns: DSH workers and the Assistant receive them as `additionalWritableRoots` in the
+sandbox patch, and Codex threads receive them as `additionalDirectories`. Reads outside
+the workspace were already unrestricted; this list grants writes. Read-only paths are
+listed in prompts as context references. Declared inputs and outputs remain
+workspace-relative, so changes here are not part of project records or review. Remote
+workers read their own `context.paths` from their `config.yaml`; script agents are
+unsandboxed and ignore the list.
 
 ## Manual retry and workflow coordinator
 
@@ -647,18 +648,21 @@ Conversation storage is deliberately small:
   comments, and workspace file access. Library updates require the revision returned by a
   read; agent actions use that agent's revision while `start` uses the project revision. A 409
   is returned to the model, which must read again before retrying.
-- **Native filesystem/shell tools are opt-in for DSH.** By default the auto-provisioned
-  `brook-agent` profile disables its shell and filesystem tools and runs read-only, so the
-  conversation writes only through Brook tools. In **Settings → DSH → Advanced settings →
-  Conversation writable paths**, add existing absolute directories (no symlinks) to set
-  `conversationWritableRoots`. The next turn switches the profile to `workspace-write` with
-  `additionalWritableRoots`, replaces the fs backend with `@deepseek-ai/dsh-fs-sandbox`, and
-  enables `tool-fs` plus the native bash/PowerShell tool. Writes are then allowed only in
-  those roots, the conversation workspace, and OS temp directories; other paths stay
-  read-only. DSH does not confine reads once file tools are enabled: any file readable by
-  the OS user can be read. Clear the list to return to the tool-less read-only profile.
-  Project state still belongs to `ProductService`; the agent never directly edits
-  `progress/`, frozen project snapshots, `config.yaml`, or credentials.
+- **Native filesystem/shell tools are opt-in for DSH and use the shared Context paths.**
+  By default the auto-provisioned `brook-agent` profile disables its shell and filesystem
+  tools and runs read-only, so the conversation writes only through Brook tools. Add
+  existing absolute directories (no symlinks) as **Read / write** entries under **Context
+  → Accessible paths**; the same list feeds DSH workflow attempts and the Assistant. When
+  at least one read/write path exists, the next conversation turn rewrites the
+  `brook-agent` profile to `workspace-write` with `additionalWritableRoots`, replaces the
+  fs backend with `@deepseek-ai/dsh-fs-sandbox`, and enables `tool-fs` plus the native
+  bash/PowerShell tool. Writes are then allowed only in those roots, the conversation
+  workspace, and OS temp directories; other paths stay read-only. DSH does not confine
+  reads once file tools are enabled: any file readable by the OS user can be read. Remove
+  all read/write paths to return to the tool-less read-only profile. Read-only Context paths
+  are listed in the Assistant's system prompt as references. Project state still belongs to
+  `ProductService`; the agent never directly edits `progress/`, frozen project snapshots,
+  `config.yaml`, or credentials.
 - **Codex is currently less isolated than DSH.** Codex conversations run in the empty
   conversation workspace with the read-only sandbox, no network, and shell feature flags
   disabled, but the CLI still loads the user's `CODEX_HOME` (`~/.codex`) config, hooks,
@@ -1082,8 +1086,8 @@ Implemented test layers:
 - DSH adapter tests additionally cover the restricted `brook-agent` profile, the per-turn MCP
   patch (without secret values in the file), resume, and a `turn/end` error mapping. Codex
   tests cover conversation threading/MCP configuration, resume, and shell feature disabling.
-  DSH conversation tests also cover opt-in `conversationWritableRoots`: fs-sandbox, workspace-write,
-  additionalWritableRoots, and validation of missing/relative roots.
+  DSH conversation tests also cover opt-in shared Context read/write paths: fs-sandbox,
+  workspace-write, additionalWritableRoots, and validation of missing/relative roots.
 
 Manual/real acceptance run in this implementation environment (DSH 0.3.0-rc.3):
 

@@ -18,6 +18,7 @@ import {
 } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
 import { WorkerEditor, type WorkerValue } from '../worker-editor';
+import { AgentFilesEditor } from '../agent-files-editor';
 
 const passMethods: Array<{ value: AgentDefinition['pass_method']; label: string }> = [
   { value: 'owner_submit', label: 'Owner submit' },
@@ -213,17 +214,16 @@ export function AgentEditorPage() {
         </div>
 
         <div className="card-head">
-          <h3>Context files and paths</h3>
+          <h3>Agent files</h3>
+          <span className="muted small">Workspace paths this agent can access</span>
         </div>
         <p className="muted small">
-          Inputs, outputs, string parameter files, and transfer paths are managed in the
-          Context tab so every file this agent can access lives in one place.
+          Inputs, outputs, string parameter files, and transfer paths declared for this agent.
         </p>
-        <div className="button-row">
-          <Link className="button small" to={`/context?agent=${encodeURIComponent(agentId)}`}>
-            Manage in Context
-          </Link>
-        </div>
+        <AgentFilesEditor
+          agent={draft}
+          onChange={(next) => updateDraft(() => next)}
+        />
 
               <WorkerEditor
                 ai={draft.ai}
@@ -234,8 +234,7 @@ export function AgentEditorPage() {
                 skills={skills.data ?? []}
                 mcpServers={mcpServers.data ?? []}
                 defaultAgent={defaultAgentId()}
-                agentId={agentId}
-          defaultTimeoutSeconds={1800}
+                defaultTimeoutSeconds={1800}
           onChange={(next: WorkerValue) =>
             updateDraft((prev) => {
               const updated = { ...prev };

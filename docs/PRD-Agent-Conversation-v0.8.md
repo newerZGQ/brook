@@ -33,8 +33,8 @@ Agent 问答和多机 worker 执行；v0.8 的 Agent 对话把这个闭环变成
 Brook 不保存 turn 文件、工具调用记录、工具结果或额外的操作审计日志。当前进行中的 turn 只在
 服务进程内存里；重启后进行中的 turn 不会恢复。工具调用统一通过 Brook MCP 工具桥执行，
 写入仍然经过 `ProductService` 的校验、revision、ProjectActor 和 journal；Agent 默认没有
-通用 shell，也不能直接写 `progress/`、`config.yaml`、凭据或项目冻结快照（除非 owner 显式
-配置 DSH `conversationWritableRoots`，见 §4.3）。
+通用 shell，也不能直接写 `progress/`、`config.yaml`、凭据或项目冻结快照（除非 owner 在
+Context 中配置了可写 accessible paths，见 §4.3）。
 
 **确认策略（MVP）：** 没有服务端挂起的确认 UI。/删除/项目状态动作等由内置操作 skill 要求
 Agent 在对话中先向 owner 确认，但这是模型指令，不是强制闸门。服务端仍然强制执行校验、
@@ -56,8 +56,8 @@ revision 冲突、impact token 和状态机前置条件。
 - 服务端强制审批 UI；turn 文件、工具调用审计、撤销/回滚、文件版本历史。
 - 修改 `config.yaml` / `.env` / 凭据 / 应用数据目录 / `progress/` / 项目冻结快照。
 - 对话中切换 runtime 或 model（换会话即可），或恢复一个被外部删除的 SDK session。
-- 默认不开放通用 shell 或任意路径文件访问；只有 owner 显式配置 DSH
-  `conversationWritableRoots` 时，允许的目录才启用原生文件/shell 工具写入。
+- 默认不开放通用 shell 或任意路径文件访问；只有 owner 在 Context 中配置了可写
+  accessible paths 时，允许的目录才启用原生文件/shell 工具写入。
 
 ## 2. 用户可见行为
 
@@ -189,15 +189,16 @@ runtime 出现在新会话选择器。Fake、DSH、Codex 都实现了它。`star
 - **未配置可写路径（默认）**：禁用 persistent bash / pwsh；关闭 `tool-fs` 的
   read/readImage/write/edit；sandbox 设成 read-only；credentials-local 从部署 DSH home
   读取凭据（与 worker profile 同样方式）。
-- **配置了 `conversationWritableRoots`**：owner 在 Settings → DSH → Advanced settings 中
-  提供一组已存在的绝对目录（不允许 symlink）。每个 turn 的 managed profile 会：
+- **配置了可写的 Context accessible paths**：owner 在 Context 中提供一组已存在的绝对目录
+  （不允许 symlink，read/write 标记）。每个 turn 会按当前 `context.paths` 重写 managed
+  profile，并：
   - 启用 `tool-fs` 的 read/readImage/write/edit 与平台对应的 persistent bash/pwsh；
   - 禁用 `dsh-fs-local` 并插入 `@deepseek-ai/dsh-fs-sandbox`；
   - 设 sandbox `mode: workspace-write`，`additionalWritableRoots` 为这些目录的物理绝对路径；
   - 写入只允许会话 workspace、这些目录和 OS temp；其它路径保持只读；**DSH 的
     sandbox 不限制读取**，所以启用文件工具后模型能读取 OS 用户可读的任意文件。这个限制
     必须在 UI/文档里明确，不能声称它是“仅这些目录可读”。
-  - 清空列表后下一 turn 回到无文件/shell 工具的 read-only profile。
+  - 没有 read/write 路径后，下一 turn 回到无文件/shell 工具的 read-only profile。
 - 每个 turn 写一个 `runtime/patches/<turnId>.patch.yml`：sessions 根放到该会话 runtime 下；
   `@deepseek-ai/dsh-mcp-client` 用 stdio 连接共享工具进程，`serverName: brook`，env 用
   `!!js process.env.BROOK_*` 引用；token 不写进 patch。
@@ -298,8 +299,8 @@ runtime/model 等输入用 zod 校验；409 表示同一会话已有 active turn
 
 ## 8. 安全、恢复和已知边界
 
-- **DSH 默认无文件/shell 工具**；只有 owner 显式配置 `conversationWritableRoots` 才启用
-  `tool-fs` + persistent shell。此时文件写入由 `dsh-fs-sandbox` + workspace-write +
+- **DSH 默认无文件/shell 工具**；只有 owner 在 Context 中配置了可写的 accessible paths 才
+  启用 `tool-fs` + persistent shell。此时文件写入由 `dsh-fs-sandbox` + workspace-write +
   additionalWritableRoots 限定在允许目录、会话 workspace 和 OS temp；读取不受 DSH sandbox
   限制。Codex 使用空 cwd + read-only sandbox + shell feature disabled，但仍加载用户的
   `CODEX_HOME` 配置/plugins/MCP，不能当作同等隔离环境。
@@ -321,7 +322,7 @@ runtime/model 等输入用 zod 校验；409 表示同一会话已有 active turn
 - `packages/contracts/src/conversation.ts` — 会话与消息 schema。
 - `packages/agent-runtime/src/conversation.ts` — Conversation SPI。
 - `packages/adapters/dsh/src/runtime.ts` / `profile.ts` — DSH chat profile、会话 turn 与
-  `conversationWritableRoots` 的 fs-sandbox/additionalWritableRoots 配置。
+  共享 Context 可写路径的 fs-sandbox/additionalWritableRoots 配置。
 - `packages/adapters/codex/src/runtime.ts` — Codex thread、MCP config、shell 限制。
 - `packages/adapters/fake/src/index.ts` — 测试用会话 runtime。
 - `apps/server/src/conversations.ts` — 文件存储、turn 生命周期、token 鉴权。
@@ -338,7 +339,7 @@ runtime/model 等输入用 zod 校验；409 表示同一会话已有 active turn
   Skill 更新、项目创建+start、文件读写。
 - `apps/server/test/conversation-mcp.test.ts` — stdio MCP 到内部 HTTP 的 tools/call 转发。
 - `packages/adapters/dsh/test/adapter.test.ts` — 受限 chat profile、MCP patch 无 token 泄漏、
-  新会话与 resume、turn/end error 映射，以及 `conversationWritableRoots` 触发 fs-sandbox/
+  新会话与 resume、turn/end error 映射，以及共享 Context 可写路径触发 fs-sandbox/
   workspace-write/additionalWritableRoots 与无效路径拒绝。
 - `packages/adapters/codex/test/adapter.test.ts` — 新线程/恢复线程、read-only/禁 shell 配置、
   MCP env_vars、操作说明只在首轮输入。

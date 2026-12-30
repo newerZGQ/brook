@@ -1,4 +1,4 @@
-import type { ResolvedAgentProfile } from './protocol.js';
+import type { AttemptContextPath, ResolvedAgentProfile } from './protocol.js';
 
 /**
  * Environment variables forwarded from the conversation host to the shared
@@ -32,6 +32,12 @@ export interface ConversationTurnRequest {
   systemPrompt: string;
   /** Existing SDK session to resume; omitted for the first turn. */
   sessionRef?: string;
+  /**
+   * Shared Context paths visible to this turn. Read/write entries become the
+   * conversation runtime's writable roots when native file and shell tools are
+   * enabled; read-only entries are prompt references.
+   */
+  contextPaths?: AttemptContextPath[];
   /** Empty scratch directory for the SDK process; never app-data or a repo. */
   workspaceDir: string;
   /** Conversation-owned directory for runtime session logs and launch patches. */

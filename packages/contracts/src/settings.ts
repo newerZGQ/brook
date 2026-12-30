@@ -50,8 +50,6 @@ export const agentSettingsRuntimeUpdateSchema = z.object({
   home: z.string().nullable().optional(),
   profileHome: z.string().nullable().optional(),
   workerProfile: z.string().nullable().optional(),
-  /** DSH conversation workspace-write extras. null/[] clears them. */
-  conversationWritableRoots: z.array(z.string().trim().min(1)).max(64).nullable().optional(),
 });
 
 export type AgentSettingsRuntimeUpdate = z.infer<typeof agentSettingsRuntimeUpdateSchema>;

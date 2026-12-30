@@ -30,7 +30,7 @@
 | Skill | `<app-data>/skills/<id>.yaml` | `ai.skills` 按 id 选择，项目创建时快照，执行时注入 prompt |
 | Agent | `<app-data>/agents/<id>.yaml` | Workflow 通过 id 引用 |
 | Workflow / Blueprint | 其他应用级库 | Workflow 引用 Agent，Blueprint 引用 Workflow |
-| Context | `config.yaml` 的 `context.env`、`context.paths` | 全局生效；Agent 的文件声明在 Context 中汇总展示 |
+| Context | `config.yaml` 的 `context.env`、`context.paths` | 全局生效；Agent 的文件声明在 Agent 编辑页维护 |
 
 已有 MCP 代码都是产品内部桥接：
 

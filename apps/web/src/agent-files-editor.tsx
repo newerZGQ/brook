@@ -9,7 +9,7 @@ import { Field } from './components';
 
 /**
  * Editor for every workspace file an agent may access. It is rendered under the
- * Context tab so paths, files, and environment resources live in one place.
+ * agent editor so every file this agent can access lives in one place.
  */
 export function AgentFilesEditor({
   agent,

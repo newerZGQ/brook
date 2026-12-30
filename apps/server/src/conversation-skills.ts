@@ -93,7 +93,8 @@ Load this before creating or editing an Agent.
 - Only ai or script Agents may declare outputs. After automation succeeds, every declared
   output must exist in the workspace; missing outputs fail the agent with \`missing_outputs\`.
 - Inputs, outputs, string parameter files, and transfer paths are all agent Context files.
-  The owner can also edit them from the Context tab; keep the prompt consistent with the paths.
+  The owner can also edit them from the agent editor's Agent files section; keep the prompt
+  consistent with the paths.
 - String parameters live in one workspace JSON file referenced by \`string_params.path\`;
   each entry has name, value, description, and a required flag. Prompts reference values
   as \`{{name}}\`.

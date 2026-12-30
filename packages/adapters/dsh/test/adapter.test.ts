@@ -840,11 +840,7 @@ describe('DshAgentRuntime', () => {
     expect(readOnlyPatch).toContain('disabled: true');
     expect(readOnlyPatch).not.toContain('additionalWritableRoots');
 
-    ensureChatProfile({
-      home,
-      profileHome: home,
-      conversationWritableRoots: [allowed, second],
-    });
+    ensureChatProfile({ home, profileHome: home }, [allowed, second]);
     const writablePatch = await readFile(patchPath, 'utf8');
     expect(writablePatch).toContain('@deepseek-ai/dsh-fs-sandbox');
     expect(writablePatch).toContain('mode: workspace-write');
@@ -859,21 +855,65 @@ describe('DshAgentRuntime', () => {
     expect(writablePatch).not.toContain('- id: persistent-pwsh\n  disabled: true');
     expect(writablePatch).toContain("disabled: !!js process.platform === 'win32'");
 
-    expect(
-      resolveConversationWritableRoots({ conversationWritableRoots: [allowed] }),
-    ).toEqual([realpathSync(allowed)]);
-    expect(() =>
-      resolveConversationWritableRoots({ conversationWritableRoots: ['relative/path'] }),
-    ).toThrow('must be absolute');
+    expect(resolveConversationWritableRoots([allowed])).toEqual([realpathSync(allowed)]);
+    expect(() => resolveConversationWritableRoots(['relative/path'])).toThrow('must be absolute');
     await expect(
       (async () => {
-        ensureChatProfile({
-          home,
-          profileHome: home,
-          conversationWritableRoots: [path.join(dir, 'missing')],
-        });
+        ensureChatProfile({ home, profileHome: home }, [path.join(dir, 'missing')]);
       })(),
     ).rejects.toThrow('does not exist');
+  });
+
+  it('uses shared Context read/write paths for conversation profile roots', async () => {
+    const { dir, executable, home, request: attemptRequest } = await setup();
+    const writable = path.join(dir, 'context-writable');
+    const readOnly = path.join(dir, 'context-read-only');
+    await mkdir(writable, { recursive: true });
+    await mkdir(readOnly, { recursive: true });
+    const runtime = new DshAgentRuntime({
+      executable,
+      home,
+      env: {},
+      terminationGraceMs: 500,
+      shutdownGraceMs: 500,
+    });
+    const workspaceDir = path.join(dir, 'context-path-workspace');
+    const runtimeDir = path.join(dir, 'context-path-runtime');
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(runtimeDir, { recursive: true });
+    const result = await runtime.startConversationTurn(
+      {
+        conversationId: 'conv-context-paths',
+        turnId: 'turn_context_paths',
+        profile: { ...attemptRequest.profile, options: {} },
+        prompt: 'Hello',
+        systemPrompt: 'Use Brook tools.',
+        contextPaths: [
+          { path: writable, desc: 'Writable repo', access: 'write' },
+          { path: readOnly, desc: 'Read-only notes', access: 'read' },
+        ],
+        workspaceDir,
+        runtimeDir,
+        tools: {
+          command: process.execPath,
+          args: [path.join(dir, 'mcp.mjs')],
+          env: { BROOK_TOOL_API_BASE: 'http://127.0.0.1:9' },
+        },
+      },
+      {
+        signal: new AbortController().signal,
+        setSessionRef: () => undefined,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const profilePatch = await readFile(
+      path.join(home, 'profiles', 'brook-agent', 'cordis.patch.yml'),
+      'utf8',
+    );
+    expect(profilePatch).toContain('mode: workspace-write');
+    expect(profilePatch).toContain('additionalWritableRoots:');
+    expect(profilePatch).toContain(`- ${JSON.stringify(realpathSync(writable))}`);
+    expect(profilePatch).not.toContain(JSON.stringify(realpathSync(readOnly)));
   });
 
   it('mounts configured pi-ai provider routes in conversation and worker profiles', async () => {

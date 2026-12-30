@@ -358,6 +358,7 @@ export class ConversationManager {
 
   private async buildSystemPrompt(meta: AgentConversation): Promise<string> {
     const dir = agentSkillsDir(this.options.appDataDir);
+    const contextPaths = this.options.service.getConfig().context.paths ?? [];
     let core: string;
     try {
       core = await fs.readFile(path.join(dir, 'brook-core.md'), 'utf8');
@@ -382,6 +383,19 @@ export class ConversationManager {
             `The owner opened this conversation from project ${meta.project_id}. It is context, not a permission scope. Read the project snapshot before acting.`,
           ]
         : []),
+      ...(contextPaths.length > 0
+        ? [
+            '',
+            '## Shared Context paths',
+            'The owner configured these accessible paths:',
+            ...contextPaths.map((entry) => {
+              const access = entry.access === 'write' ? 'read/write' : 'read-only';
+              return entry.desc
+                ? `- ${entry.path} (${access}) — ${entry.desc}`
+                : `- ${entry.path} (${access})`;
+            }),
+          ]
+        : []),
     ].join('\n');
   }
 
@@ -403,6 +417,7 @@ export class ConversationManager {
       options,
     };
     const dir = this.conversationDir(id);
+    const contextPaths = this.options.service.getConfig().context.paths ?? [];
     return {
       conversationId: id,
       turnId,
@@ -410,6 +425,7 @@ export class ConversationManager {
       prompt: userText,
       systemPrompt,
       ...(meta.session_ref ? { sessionRef: meta.session_ref } : {}),
+      ...(contextPaths.length > 0 ? { contextPaths } : {}),
       workspaceDir: path.join(dir, 'workspace'),
       runtimeDir: path.join(dir, 'runtime'),
       tools: {

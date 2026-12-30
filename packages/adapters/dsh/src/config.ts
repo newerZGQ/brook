@@ -26,14 +26,6 @@ export interface DshAgentRuntimeOptions {
   workerProfile?: string;
   /** Conversation profile name under `$DSH_HOME/profiles`. Defaults to `brook-agent`. */
   chatProfile?: string;
-  /**
-   * Extra existing absolute directories the DSH conversation may write to.
-   * When non-empty, the conversation profile enables native file/shell tools
-   * in workspace-write mode with these as additionalWritableRoots. The
-   * conversation workspace and OS temp dirs stay writable. Reads are not
-   * confined by DSH once file tools are enabled.
-   */
-  conversationWritableRoots?: string[];
   /** Optional override for the bundled `@brook/dsh-worker-plugin` package directory. */
   workerPluginDir?: string;
   /**

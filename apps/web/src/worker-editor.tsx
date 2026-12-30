@@ -61,7 +61,6 @@ export function WorkerEditor({
   skills,
   mcpServers,
   defaultTimeoutSeconds,
-  agentId,
   onChange,
 }: {
   ai?: AiSpec;
@@ -73,7 +72,6 @@ export function WorkerEditor({
   skills: SkillSummary[];
   mcpServers: McpServerSummary[];
   defaultTimeoutSeconds: number;
-  agentId?: string;
   onChange: (next: WorkerValue) => void;
 }) {
   const mode = workerModeOf({ ai, script, push, pull });
@@ -449,14 +447,9 @@ export function WorkerEditor({
           </div>
           <p className="muted small">
             Source <code>{transfer.source || 'not set'}</code> → target{' '}
-            <code>{transfer.target || 'not set'}</code>. Transfer paths are managed in Context so
-            all accessible files live in one place.
+            <code>{transfer.target || 'not set'}</code>. Transfer paths are edited in the Agent
+            files section above.
           </p>
-          {agentId && (
-            <Link className="button small" to={`/context?agent=${encodeURIComponent(agentId)}`}>
-              Manage files in Context
-            </Link>
-          )}
         </>
       )}
     </div>
