@@ -74,7 +74,12 @@ export interface ConversationDetail extends ConversationSummary {
 
 export const createConversationBodySchema = z
   .object({
-    runtime: z.string().trim().min(1).max(100),
+    /**
+     * Omit to start with the Assistant defaults configured in Settings
+     * (`assistant` in config.yaml). Naming the configured runtime also inherits
+     * its configured model/provider/reasoning effort when they are omitted.
+     */
+    runtime: z.string().trim().min(1).max(100).optional(),
     model: z.string().trim().min(1).max(300).optional(),
     provider: z.string().trim().min(1).max(300).optional(),
     reasoning_effort: z.string().trim().min(1).max(100).optional(),

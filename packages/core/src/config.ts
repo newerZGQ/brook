@@ -32,6 +32,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     },
     environment: {},
     context: { prompt: '', paths: [] },
+    assistant: { runtime: '', model: '', provider: '', reasoningEffort: '' },
     ai: { concurrency: 1 },
     paths: {
       workflows: path.join(appDataDir, 'workflows'),
@@ -280,6 +281,31 @@ export async function saveContextSettings(
   }
   raw.schema = 'app-config/v1';
   raw.context = context;
+  appConfigSchema.parse(raw);
+  await atomicWrite(configPath, toYaml(raw));
+  await fs.chmod(configPath, 0o600).catch(() => undefined);
+}
+
+/** Persist only the Assistant conversation defaults while preserving other config fields. */
+export async function saveAssistantSettings(
+  appDataDir: string,
+  assistant: AppConfig['assistant'],
+): Promise<void> {
+  await ensureDir(appDataDir);
+  const configPath = path.join(appDataDir, 'config.yaml');
+  let raw: Record<string, unknown>;
+  try {
+    const parsed: unknown = YAML.parse(await fs.readFile(configPath, 'utf8')) ?? {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.yaml must contain an object');
+    }
+    raw = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    raw = defaultAppConfig(appDataDir) as unknown as Record<string, unknown>;
+  }
+  raw.schema = 'app-config/v1';
+  raw.assistant = assistant;
   appConfigSchema.parse(raw);
   await atomicWrite(configPath, toYaml(raw));
   await fs.chmod(configPath, 0o600).catch(() => undefined);

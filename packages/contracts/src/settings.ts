@@ -69,6 +69,29 @@ export const agentSettingsUpdateSchema = z.object({
 });
 export type AgentSettingsUpdate = z.infer<typeof agentSettingsUpdateSchema>;
 
+/**
+ * Default route new Assistant conversations start with. Blank means "leave it
+ * to the runtime": blank runtime picks the first conversation-capable runtime,
+ * blank model/provider/reasoningEffort use the runtime's own defaults.
+ */
+export const assistantSettingsSchema = z.object({
+  runtime: z.string(),
+  model: z.string(),
+  provider: z.string(),
+  reasoningEffort: z.string(),
+});
+export type AssistantSettings = z.infer<typeof assistantSettingsSchema>;
+
+export const assistantSettingsUpdateSchema = z
+  .object({
+    runtime: z.string().trim().max(100).optional(),
+    model: z.string().trim().max(300).optional(),
+    provider: z.string().trim().max(300).optional(),
+    reasoningEffort: z.string().trim().max(100).optional(),
+  })
+  .strict();
+export type AssistantSettingsUpdate = z.infer<typeof assistantSettingsUpdateSchema>;
+
 /** Application-level environment variables (secrets are masked by the API). */
 export const environmentSettingsSchema = z.object({
   env: environmentVariablesSchema,

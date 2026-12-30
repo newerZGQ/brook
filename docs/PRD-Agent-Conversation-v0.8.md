@@ -21,10 +21,11 @@ Agent 问答和多机 worker 执行；v0.8 的 Agent 对话把这个闭环变成
 动作。执行仍由工作流、ProjectActor 和状态机负责，Agent 不能绕过它们。当前产品定位见
 `docs/PRODUCT-VISION.md`。
 
-每个页面右上角的 AI icon 打开右侧 Agent 浮窗；浮窗允许 owner 新建会话，选择 DSH、Codex
-（或配置好的其他支持对话的 runtime）及可选的 model、provider、reasoning effort，通过自然语言
-修改作者库和操作项目。浮窗随 app shell 常驻，切换页面不会卸载，因此可以在任何页面让 Agent
-修改。会话上下文由运行时的
+每个页面右上角的 AI icon 打开右侧 Agent 浮窗；浮窗允许 owner 新建会话，通过自然语言
+修改作者库和操作项目。新会话不再每次弹窗选择：runtime（DSH、Codex 或配置好的其他支持对话的
+runtime）以及可选的 model、provider、reasoning effort 由 **Settings → Assistant conversation
+defaults** 统一配置（`config.yaml` 的 `assistant` 段），点 **New** 直接用这套默认值创建会话。
+浮窗随 app shell 常驻，切换页面不会卸载，因此可以在任何页面让 Agent 修改。会话上下文由运行时的
 原生 SDK session 保存和恢复，Brook 只保存：
 
 1. `conversation.yaml`：runtime/model 路由和 SDK session 指针；
@@ -45,7 +46,8 @@ revision 冲突、impact token 和状态机前置条件。
 ### 目标
 
 - 新建会话；会话列表可以从磁盘恢复；消息显示不因刷新或进程重启丢失。
-- 新建会话时复用 `agentRuntimes` 配置，只显示声明了 `conversation: true` 的 runtime。
+- 新建会话时复用 `agentRuntimes` 配置，只使用声明了 `conversation: true` 的 runtime；
+  Settings 里的 Assistant 默认值决定新会话的 runtime / model / provider / reasoning effort。
 - Agent 能读取/校验/创建/修改/复制/删除 Skill、Agent、Workflow、Blueprint。
 - Agent 能查看项目快照、创建项目、执行 owner 动作、读写项目工作区文件、管理评论。
 - 所有持久内容都是可读文件；模型上下文不依赖 Brook 重放消息文件。
@@ -65,8 +67,11 @@ revision 冲突、impact token 和状态机前置条件。
   不遮挡全局导航）。切换页面时浮窗保持打开并保留当前会话；关闭后重新打开进入上次会话；
   刷新页面后默认选中最新的会话。旧的 `/agent`、`/agent/:conversationId` 书签重定向到
   `/projects`。
-- **New conversation** 弹窗选择 Agent、Model，以及 Advanced 中的 Provider / Reasoning effort。
-  发送第一条消息后 runtime/model 固定。
+- **New** 直接用 **Settings → Assistant conversation defaults** 里配置的 runtime、model
+  （以及可选的 Provider / Reasoning effort）创建并打开新会话，不再弹窗选择；runtime 留空时
+  按 DSH → Codex → 其他 → 模拟 runtime 的顺序取第一个可用的对话 runtime，model 留空时用
+  runtime 自己的默认模型。runtime/model 在会话创建后固定。默认值存于 `config.yaml` 的
+  `assistant` 段，通过 `GET/PUT /api/assistant-settings` 读写。
 - 浮窗顶部的会话选择器显示派生标题（首条 user 消息）和运行中状态，并提供 New 入口。
 - 发送消息后立即显示 user 消息和“Agent is working…”；浮窗在 `running` 时轮询详情并用
   全局 SSE 的 `conversation.changed` 事件刷新。不显示或保存工具轨迹。
@@ -292,15 +297,22 @@ Service 校验、revision、actor/journal 和内部 API 鉴权承担。
 
 ```text
 GET    /api/conversations                  → { conversations: ConversationSummary[] }
-POST   /api/conversations                  → { runtime, model?, provider?, reasoning_effort?, project_id? }
+POST   /api/conversations                  → { runtime?, model?, provider?, reasoning_effort?, project_id? }
 GET    /api/conversations/:id              → ConversationDetail
 POST   /api/conversations/:id/messages     → 202 { ok, turnId }
 POST   /api/conversations/:id/cancel       → { cancelled: boolean }
+GET    /api/assistant-settings             → { runtime, model, provider, reasoningEffort }
+PUT    /api/assistant-settings             → { runtime?, model?, provider?, reasoningEffort? }
 ```
 
 `ConversationDetail` = 会话元数据 + `messages` + `running` +（进程内）`error` + `unanswered`。
 runtime/model 等输入用 zod 校验；409 表示同一会话已有 active turn。全局 SSE 增加
-`conversation.changed`（带 `conversationId`），现有前端全局流只把它当作失效提示。
+`conversation.changed`（带 `conversationId`）和 `assistant.changed`，现有前端全局流只把它们当作失效提示。
+
+`POST /api/conversations` 省略 `runtime` 时使用 Settings 的 Assistant 默认值；省略
+model/provider/reasoning effort 时，如果会话运行在配置的默认 runtime 上就继承对应默认值，
+显式指定其他 runtime 时不继承默认 model。`PUT /api/assistant-settings` 只更新传入的字段并写回
+`config.yaml` 的 `assistant` 段；非对话 runtime 或未知 runtime 返回 400。
 
 没有持久 turn / event API；没有对话删除、重命名或 runtime 切换 API。
 

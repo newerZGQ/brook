@@ -11,6 +11,7 @@ import {
 import {
   actionBodySchema,
   agentSettingsUpdateSchema,
+  assistantSettingsUpdateSchema,
   contextUpdateSchema,
   environmentSettingsUpdateSchema,
   answerQuestionBodySchema,
@@ -489,6 +490,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.put('/api/environment', async (req) => {
     const body = environmentSettingsUpdateSchema.parse(req.body ?? {});
     return updateEnvironment(service, body);
+  });
+
+  app.get('/api/assistant-settings', async () => service.getAssistantSettings());
+
+  app.put('/api/assistant-settings', async (req) => {
+    const body = assistantSettingsUpdateSchema.parse(req.body ?? {});
+    return service.updateAssistantSettings(body);
   });
 
   // ---------------------------------------------------------------------------

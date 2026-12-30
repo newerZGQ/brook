@@ -2327,6 +2327,84 @@ describe('agent settings UI API', () => {
   });
 });
 
+describe('assistant conversation defaults', () => {
+  it('persists the Assistant runtime and model and rejects unusable runtimes', async () => {
+    const { app, service, appDataDir } = await setup();
+
+    const initial = await app.inject({ method: 'GET', url: '/api/assistant-settings' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({
+      runtime: '',
+      model: '',
+      provider: '',
+      reasoningEffort: '',
+    });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { runtime: 'fake', model: 'fake-chat', reasoningEffort: 'high' },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({
+      runtime: 'fake',
+      model: 'fake-chat',
+      provider: '',
+      reasoningEffort: 'high',
+    });
+    expect(service.getConfig().assistant).toEqual({
+      runtime: 'fake',
+      model: 'fake-chat',
+      provider: '',
+      reasoningEffort: 'high',
+    });
+    expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain('fake-chat');
+
+    // A partial update keeps the other configured values.
+    const partial = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { model: 'fake-other' },
+    });
+    expect(partial.statusCode).toBe(200);
+    expect(service.getConfig().assistant.runtime).toBe('fake');
+    expect(service.getConfig().assistant.model).toBe('fake-other');
+    expect(service.getConfig().assistant.reasoningEffort).toBe('high');
+
+    const fetched = await app.inject({ method: 'GET', url: '/api/assistant-settings' });
+    expect(fetched.json()).toEqual({
+      runtime: 'fake',
+      model: 'fake-other',
+      provider: '',
+      reasoningEffort: 'high',
+    });
+
+    const unknown = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { runtime: 'does-not-exist' },
+    });
+    expect(unknown.statusCode).toBe(400);
+
+    const transfer = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { runtime: TRANSFER_RUNTIME_ID },
+    });
+    expect(transfer.statusCode).toBe(400);
+    expect(service.getConfig().assistant.runtime).toBe('fake');
+
+    // A blank runtime returns to the automatic first-available-runtime default.
+    const cleared = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { runtime: '' },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(service.getConfig().assistant.runtime).toBe('');
+  });
+});
+
 describe('environment settings, script workers, and prompt interpolation', () => {
   it('persists environment variables, masks secret-looking values, and preserves masks on save', async () => {
     const { app, service, appDataDir } = await setup();

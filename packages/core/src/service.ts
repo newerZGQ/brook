@@ -29,6 +29,8 @@ import type {
   WorkflowLibraryEntry,
   ContextUpdate,
   ContextView,
+  AssistantSettings,
+  AssistantSettingsUpdate,
   EnvironmentVariables,
 } from '@brook/contracts';
 import {
@@ -67,7 +69,12 @@ import {
   analyzeGraph,
   resolveWorkflowEntry,
 } from './workflow.js';
-import { saveAgentSettings, saveContextSettings, saveEnvironmentSettings } from './config.js';
+import {
+  saveAgentSettings,
+  saveAssistantSettings,
+  saveContextSettings,
+  saveEnvironmentSettings,
+} from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
   compileBlueprint,
@@ -1830,6 +1837,47 @@ export class ProductService {
     await saveContextSettings(this.appDataDir, this.options.config.context);
     this.options.emitSse({ type: 'context.changed', at: new Date().toISOString() });
     return this.getContext();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Assistant defaults: the route new Assistant conversations start with
+  // ---------------------------------------------------------------------------
+
+  getAssistantSettings(): AssistantSettings {
+    const assistant = this.options.config.assistant;
+    return {
+      runtime: assistant.runtime,
+      model: assistant.model,
+      provider: assistant.provider,
+      reasoningEffort: assistant.reasoningEffort,
+    };
+  }
+
+  async updateAssistantSettings(
+    input: AssistantSettingsUpdate,
+  ): Promise<AssistantSettings> {
+    const assistant = this.options.config.assistant;
+    const next = {
+      runtime: (input.runtime ?? assistant.runtime).trim(),
+      model: (input.model ?? assistant.model).trim(),
+      provider: (input.provider ?? assistant.provider).trim(),
+      reasoningEffort: (input.reasoningEffort ?? assistant.reasoningEffort).trim(),
+    };
+    if (next.runtime) {
+      const runtime = this.options.runtimes.get(next.runtime);
+      if (!runtime) {
+        throw badRequest(`agent runtime not found: ${next.runtime}`);
+      }
+      if (runtime.describe().capabilities.conversation !== true) {
+        throw badRequest(
+          `agent runtime "${next.runtime}" does not support conversations`,
+        );
+      }
+    }
+    Object.assign(assistant, next);
+    await saveAssistantSettings(this.appDataDir, assistant);
+    this.options.emitSse({ type: 'assistant.changed', at: new Date().toISOString() });
+    return this.getAssistantSettings();
   }
 
   async getEnvironment(): Promise<EnvironmentVariables> {

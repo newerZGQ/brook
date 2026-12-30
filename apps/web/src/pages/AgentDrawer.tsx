@@ -3,17 +3,14 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ConversationDetail } from '@brook/contracts';
 import { api, errorMessage } from '../api';
-import { agentAdapterLabel, agentRuntimeIdLabel } from '../agent-labels';
+import { agentRuntimeIdLabel } from '../agent-labels';
 import {
   EmptyState,
   ErrorBanner,
-  Field,
   Loading,
-  Modal,
   formatDateTime,
 } from '../components';
-import { useConversation, useConversations, useRuntimeModels, useRuntimes } from '../hooks';
-import type { RuntimeInfo } from '../types';
+import { useAssistantSettings, useConversation, useConversations } from '../hooks';
 import { splitProjectPaths } from '../project-links';
 
 function renderMessageText(text: string): ReactNode[] {
@@ -28,183 +25,6 @@ function renderMessageText(text: string): ReactNode[] {
   );
 }
 
-function conversationRuntimes(runtimeList: RuntimeInfo[]): RuntimeInfo[] {
-  return runtimeList
-    .filter((runtime) => runtime.registered && runtime.capabilities?.conversation === true)
-    .sort((a, b) => {
-      const rank = (runtime: RuntimeInfo) =>
-        runtime.id === 'dsh' ? 0 : runtime.id === 'codex' ? 1 : runtime.adapter === 'builtin:fake' ? 99 : 50;
-      return rank(a) - rank(b);
-    });
-}
-
-function runtimeLabel(runtime: RuntimeInfo): string {
-  return runtime.displayName ?? agentAdapterLabel(runtime.adapter);
-}
-
-function NewConversationModal({
-  open,
-  onClose,
-  onCreated,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onCreated: (conversation: ConversationDetail) => void;
-}) {
-  const queryClient = useQueryClient();
-  const runtimesQuery = useRuntimes();
-  const runtimes = conversationRuntimes(runtimesQuery.data ?? []);
-  const [runtimeId, setRuntimeId] = useState('');
-  const [model, setModel] = useState('');
-  const [provider, setProvider] = useState('');
-  const [reasoningEffort, setReasoningEffort] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const effectiveRuntimeId = runtimeId || runtimes[0]?.id || '';
-  const selectedRuntime = runtimes.find((runtime) => runtime.id === effectiveRuntimeId);
-  const modelDiscovery =
-    selectedRuntime?.adapter === 'builtin:dsh' || selectedRuntime?.adapter === 'builtin:codex';
-  const modelsQuery = useRuntimeModels(modelDiscovery ? effectiveRuntimeId : undefined);
-  const discoveredModels = modelDiscovery ? (modelsQuery.data?.models ?? []) : [];
-  const useModelSelect = modelDiscovery && !modelsQuery.isError && discoveredModels.length > 0;
-
-  const create = useMutation({
-    mutationFn: () =>
-      api<ConversationDetail>('/api/conversations', {
-        method: 'POST',
-        body: {
-          runtime: effectiveRuntimeId,
-          ...(model.trim() ? { model: model.trim() } : {}),
-          ...(provider.trim() ? { provider: provider.trim() } : {}),
-          ...(reasoningEffort.trim() ? { reasoning_effort: reasoningEffort.trim() } : {}),
-        },
-      }),
-    onSuccess: (conversation) => {
-      setError(null);
-      setModel('');
-      setProvider('');
-      setReasoningEffort('');
-      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-      onCreated(conversation);
-    },
-    onError: (err) => setError(errorMessage(err)),
-  });
-
-  if (!open) return null;
-
-  const close = () => {
-    setError(null);
-    create.reset();
-    onClose();
-  };
-
-  return (
-    <Modal
-      title="New conversation"
-      onClose={close}
-      footer={
-        <>
-          <button type="button" className="button" onClick={close}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="button primary"
-            disabled={!effectiveRuntimeId || create.isPending}
-            onClick={() => create.mutate()}
-          >
-            {create.isPending ? 'Starting…' : 'Start conversation'}
-          </button>
-        </>
-      }
-    >
-      <ErrorBanner message={error} onDismiss={() => setError(null)} />
-      <p className="muted small">
-        Conversations are local. The assistant can read Brook’s libraries and projects, and write
-        through Brook’s validated tools. Runtime and model are fixed for this conversation.
-      </p>
-      {runtimesQuery.isLoading ? (
-        <Loading label="Loading agent runtimes…" />
-      ) : runtimes.length === 0 ? (
-        <ErrorBanner message="No registered agent runtime supports conversations. Configure DSH or Codex in Settings first." />
-      ) : (
-        <>
-          <Field
-            label="Runtime"
-            hint="Uses the same agentRuntimes configuration and credentials as workflow Agents. Unhealthy runtimes remain selectable and will report the error on send."
-          >
-            <select
-              value={effectiveRuntimeId}
-              onChange={(event) => {
-                setRuntimeId(event.target.value);
-                setModel('');
-                setProvider('');
-                setReasoningEffort('');
-              }}
-            >
-              {runtimes.map((runtime) => (
-                <option key={runtime.id} value={runtime.id}>
-                  {runtimeLabel(runtime)} ({runtime.id})
-                  {runtime.health?.ok === false ? ' — unavailable' : ''}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field
-            label="Model"
-            hint={
-              modelDiscovery
-                ? modelsQuery.isError
-                  ? `Could not load models: ${errorMessage(modelsQuery.error)}. Enter a model ID or leave blank for the runtime default.`
-                  : 'Loaded from the runtime. Leave blank for the runtime default.'
-                : 'Optional model ID. Leave blank for the runtime default.'
-            }
-          >
-            {useModelSelect ? (
-              <select value={model} onChange={(event) => setModel(event.target.value)}>
-                <option value="">Runtime default</option>
-                {discoveredModels.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder="Runtime default"
-              />
-            )}
-          </Field>
-          <details className="prompt-details">
-            <summary>Advanced model options</summary>
-            <Field label="Provider" hint="Optional provider id, mainly for DSH.">
-              <input
-                value={provider}
-                placeholder="e.g. deepseek-official"
-                onChange={(event) => setProvider(event.target.value)}
-              />
-            </Field>
-            <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
-              <input
-                value={reasoningEffort}
-                placeholder="e.g. high"
-                onChange={(event) => setReasoningEffort(event.target.value)}
-              />
-            </Field>
-          </details>
-          {selectedRuntime?.health?.ok === false && (
-            <p className="muted small">
-              Runtime health: {selectedRuntime.health.details ?? 'unavailable'}. You can still start
-              the conversation; sending will show the runtime error.
-            </p>
-          )}
-        </>
-      )}
-    </Modal>
-  );
-}
-
 export function AgentDrawer({
   open,
   onClose,
@@ -216,12 +36,20 @@ export function AgentDrawer({
   const conversationsQuery = useConversations();
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
   const conversationQuery = useConversation(open ? conversationId : undefined);
-  const [newOpen, setNewOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const assistantSettings = useAssistantSettings();
 
   const conversation = conversationQuery.data;
   const conversations = conversationsQuery.data ?? [];
+  const route = assistantSettings.data;
+  const routeSummary = route
+    ? [
+        route.runtime ? agentRuntimeIdLabel(route.runtime) : 'first available runtime',
+        route.model || 'runtime default model',
+      ].join(' · ')
+    : null;
 
   useEffect(() => {
     if (!open || conversationId || !conversationsQuery.data) return;
@@ -230,13 +58,36 @@ export function AgentDrawer({
   }, [open, conversationId, conversationsQuery.data]);
 
   useEffect(() => {
-    if (!open || newOpen) return;
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, newOpen, onClose]);
+  }, [open, onClose]);
+
+  const newConversation = useMutation({
+    mutationFn: () =>
+      api<ConversationDetail>('/api/conversations', {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: (created) => {
+      setCreateError(null);
+      setConversationId(created.id);
+      setDraft('');
+      setSendError(null);
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversation', created.id] });
+    },
+    onError: (err) => setCreateError(errorMessage(err)),
+  });
+
+  const startConversation = () => {
+    if (newConversation.isPending) return;
+    setCreateError(null);
+    newConversation.mutate();
+  };
 
   const send = useMutation({
     mutationFn: async (text: string) =>
@@ -293,8 +144,18 @@ export function AgentDrawer({
             <div className="muted small">Edit libraries or operate projects from any page.</div>
           </div>
           <div className="agent-drawer-head-actions">
-            <button type="button" className="button small" onClick={() => setNewOpen(true)}>
-              New
+            <button
+              type="button"
+              className="button small"
+              disabled={newConversation.isPending}
+              title={
+                routeSummary
+                  ? `New conversation — ${routeSummary} (Settings)`
+                  : 'New conversation using the runtime and model from Settings.'
+              }
+              onClick={startConversation}
+            >
+              {newConversation.isPending ? 'Starting…' : 'New'}
             </button>
             <button
               type="button"
@@ -337,6 +198,7 @@ export function AgentDrawer({
         </div>
 
         <div className="agent-drawer-body">
+          <ErrorBanner message={createError} onDismiss={() => setCreateError(null)} />
           {conversationsQuery.isError ? (
             <ErrorBanner message={errorMessage(conversationsQuery.error)} />
           ) : !conversationId ? (
@@ -346,8 +208,13 @@ export function AgentDrawer({
               <EmptyState
                 title="Start a conversation"
                 action={
-                  <button type="button" className="button primary" onClick={() => setNewOpen(true)}>
-                    New conversation
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={newConversation.isPending}
+                    onClick={startConversation}
+                  >
+                    {newConversation.isPending ? 'Starting…' : 'New conversation'}
                   </button>
                 }
               >
@@ -464,20 +331,6 @@ export function AgentDrawer({
           ) : null}
         </div>
       </aside>
-
-      {newOpen && (
-        <NewConversationModal
-          open
-          onClose={() => setNewOpen(false)}
-          onCreated={(conversation) => {
-            setNewOpen(false);
-            setConversationId(conversation.id);
-            setDraft('');
-            setSendError(null);
-            void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-          }}
-        />
-      )}
     </>
   );
 }

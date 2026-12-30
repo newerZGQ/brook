@@ -86,6 +86,18 @@ function deriveTitle(messages: ConversationMessage[]): string {
 }
 
 /**
+ * Selector order for conversation runtimes: DSH first, then Codex, then any
+ * other runtime, with the simulated runtime last. Mirrors the Settings runtime
+ * selector so the automatic default matches what the owner sees.
+ */
+function conversationRuntimeRank(id: string, adapter: string): number {
+  if (id === 'dsh') return 0;
+  if (id === 'codex') return 1;
+  if (adapter === 'builtin:fake') return 99;
+  return 50;
+}
+
+/**
  * File-backed lightweight conversation state.
  *
  * conversation.yaml stores the runtime/model route and SDK session pointer.
@@ -268,15 +280,75 @@ export class ConversationManager {
     };
   }
 
+  /** Registered runtimes that declare conversation support, in selector order. */
+  private conversationRuntimeIds(): string[] {
+    const agentRuntimes = this.options.service.getConfig().agentRuntimes;
+    const entries: Array<{ id: string; adapter: string }> = [];
+    for (const id of this.options.runtimes.ids()) {
+      const runtime = this.options.runtimes.get(id);
+      if (!runtime) continue;
+      if (runtime.describe().capabilities.conversation !== true) continue;
+      entries.push({ id, adapter: agentRuntimes[id]?.adapter ?? '' });
+    }
+    entries.sort(
+      (a, b) =>
+        conversationRuntimeRank(a.id, a.adapter) - conversationRuntimeRank(b.id, b.adapter) ||
+        a.id.localeCompare(b.id),
+    );
+    return entries.map((entry) => entry.id);
+  }
+
+  /**
+   * The route a new conversation starts with. A request that names a runtime
+   * uses that runtime; otherwise the Assistant defaults from Settings apply.
+   * Omitted model/provider/reasoning effort inherit the configured default when
+   * the conversation runs on the runtime the owner configured.
+   */
+  private resolveConversationRoute(input: CreateConversationInput): {
+    runtime: string;
+    model?: string;
+    provider?: string;
+    reasoning_effort?: string;
+  } {
+    const assistant = this.options.service.getConfig().assistant;
+    const defaultRuntime =
+      assistant.runtime.trim() || this.conversationRuntimeIds()[0] || '';
+    if (!input.runtime && !defaultRuntime) {
+      throw new AppError(
+        'bad_request',
+        'no conversation runtime is available; choose an Assistant runtime in Settings',
+      );
+    }
+    const runtime = input.runtime ?? defaultRuntime;
+    const inheritsDefaults = runtime === defaultRuntime;
+    const pick = (explicit: string | undefined, configured: string): string | undefined => {
+      if (explicit) return explicit;
+      const value = configured.trim();
+      return inheritsDefaults && value ? value : undefined;
+    };
+    return {
+      runtime,
+      model: pick(input.model, assistant.model),
+      provider: pick(input.provider, assistant.provider),
+      reasoning_effort: pick(input.reasoning_effort, assistant.reasoningEffort),
+    };
+  }
+
   async createConversation(input: CreateConversationInput): Promise<ConversationDetail> {
-    const runtime = this.options.runtimes.get(input.runtime);
+    const route = this.resolveConversationRoute(input);
+    const runtime = this.options.runtimes.get(route.runtime);
     if (!runtime) {
-      throw new AppError('bad_request', `agent runtime not found: ${input.runtime}`);
+      throw new AppError(
+        'bad_request',
+        input.runtime
+          ? `agent runtime not found: ${route.runtime}`
+          : `the Assistant runtime configured in Settings is not available: ${route.runtime}`,
+      );
     }
     if (runtime.describe().capabilities.conversation !== true) {
       throw new AppError(
         'bad_request',
-        `agent runtime "${input.runtime}" does not support conversations`,
+        `agent runtime "${route.runtime}" does not support conversations`,
       );
     }
     if (input.project_id) {
@@ -292,10 +364,10 @@ export class ConversationManager {
     const meta = agentConversationSchema.parse({
       schema: 'agent-conversation/v1',
       id,
-      runtime: input.runtime,
-      ...(input.model ? { model: input.model } : {}),
-      ...(input.provider ? { provider: input.provider } : {}),
-      ...(input.reasoning_effort ? { reasoning_effort: input.reasoning_effort } : {}),
+      runtime: route.runtime,
+      ...(route.model ? { model: route.model } : {}),
+      ...(route.provider ? { provider: route.provider } : {}),
+      ...(route.reasoning_effort ? { reasoning_effort: route.reasoning_effort } : {}),
       ...(input.project_id ? { project_id: input.project_id } : {}),
       created_at: now,
       updated_at: now,

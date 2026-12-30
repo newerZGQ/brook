@@ -39,6 +39,19 @@ export const contextConfigSchema = z.object({
 });
 export type ContextConfig = z.infer<typeof contextConfigSchema>;
 
+/**
+ * Default route for new Assistant conversations. Blank fields fall back to the
+ * first registered runtime that declares `conversation: true` and to that
+ * runtime's own provider/model defaults.
+ */
+export const assistantConfigSchema = z.object({
+  runtime: z.string().trim().max(100).default(''),
+  model: z.string().trim().max(300).default(''),
+  provider: z.string().trim().max(300).default(''),
+  reasoningEffort: z.string().trim().max(100).default(''),
+});
+export type AssistantConfig = z.infer<typeof assistantConfigSchema>;
+
 export const appConfigSchema = z.object({
   schema: z.literal('app-config/v1').default('app-config/v1'),
   server: z
@@ -53,6 +66,8 @@ export const appConfigSchema = z.object({
   environment: environmentVariablesSchema.default({}),
   /** Shared Context: instance prompt and accessible paths. */
   context: contextConfigSchema.default({}),
+  /** Default runtime/model route for new Assistant conversations. */
+  assistant: assistantConfigSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({

@@ -656,6 +656,94 @@ describe('Agent conversations', () => {
     });
     expect(script.statusCode).toBe(400);
   });
+
+  it('starts new conversations with the Assistant defaults saved in Settings', async () => {
+    const { app, service, appDataDir } = await setup();
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: {
+        runtime: 'fake',
+        model: 'fake-chat',
+        provider: 'deepseek-official',
+        reasoningEffort: 'high',
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({
+      runtime: 'fake',
+      model: 'fake-chat',
+      provider: 'deepseek-official',
+      reasoningEffort: 'high',
+    });
+    expect(service.getConfig().assistant.model).toBe('fake-chat');
+    expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
+      'fake-chat',
+    );
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      payload: {},
+    });
+    expect(created.statusCode).toBe(200);
+    const conversation = created.json() as ConversationDetail;
+    expect(conversation.runtime).toBe('fake');
+    expect(conversation.model).toBe('fake-chat');
+    expect(conversation.provider).toBe('deepseek-official');
+    expect(conversation.reasoning_effort).toBe('high');
+    expect(
+      await readFile(path.join(appDataDir, 'conversations', conversation.id, 'conversation.yaml'), 'utf8'),
+    ).toContain('model: fake-chat');
+  });
+
+  it('falls back to the first available conversation runtime when Settings leaves it blank', async () => {
+    const { app } = await setup(undefined, (config) => {
+      config.agentRuntimes = { 'fake-chat': { adapter: 'builtin:fake', options: {} } };
+    });
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      payload: {},
+    });
+    expect(created.statusCode).toBe(200);
+    const conversation = created.json() as ConversationDetail;
+    expect(conversation.runtime).toBe('fake-chat');
+    expect(conversation.model).toBeUndefined();
+  });
+
+  it('does not apply the configured model to a conversation on another runtime', async () => {
+    const { app } = await setup(undefined, (config) => {
+      config.agentRuntimes['fake-2'] = { adapter: 'builtin:fake', options: {} };
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/assistant-settings',
+      payload: { runtime: 'fake', model: 'fake-chat' },
+    });
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      payload: { runtime: 'fake-2' },
+    });
+    expect(created.statusCode).toBe(200);
+    const conversation = created.json() as ConversationDetail;
+    expect(conversation.runtime).toBe('fake-2');
+    expect(conversation.model).toBeUndefined();
+  });
+
+  it('reports a missing runtime when Settings has no Assistant runtime', async () => {
+    const { app } = await setup(undefined, (config) => {
+      config.agentRuntimes = {};
+    });
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      payload: {},
+    });
+    expect(created.statusCode).toBe(400);
+    expect(created.json().error.message).toMatch(/runtime/i);
+  });
 });
 
 function metadataListFor(response: { json: () => unknown }): ConversationSummary[] {

@@ -5,11 +5,24 @@ import type {
   AgentApiKeySource,
   AgentSettings,
   AgentSettingsUpdate,
+  AssistantSettings,
   EnvironmentSettings,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
-import { useAgentSettings, useEnvironment, useMcpServers, useRuntimes, useSystem } from '../hooks';
+import {
+  conversationRuntimeChoices,
+  conversationRuntimeLabel,
+} from '../conversation-runtimes';
+import {
+  useAgentSettings,
+  useAssistantSettings,
+  useEnvironment,
+  useMcpServers,
+  useRuntimeModels,
+  useRuntimes,
+  useSystem,
+} from '../hooks';
 import {
   ErrorBanner,
   Field,
@@ -241,6 +254,183 @@ function ApiKeyField({
   );
 }
 
+/**
+ * Default route for new Assistant conversations. The drawer's New button starts
+ * a conversation with these values instead of asking again every time.
+ */
+function AssistantDefaultsCard() {
+  const queryClient = useQueryClient();
+  const runtimesQuery = useRuntimes();
+  const settingsQuery = useAssistantSettings();
+  const [draft, setDraft] = useState<AssistantSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!draft && settingsQuery.data) setDraft(settingsQuery.data);
+  }, [draft, settingsQuery.data]);
+
+  const choices = conversationRuntimeChoices(runtimesQuery.data ?? []);
+  const effectiveRuntimeId = draft?.runtime || choices[0]?.id || '';
+  const selectedRuntime =
+    choices.find((runtime) => runtime.id === effectiveRuntimeId) ??
+    (runtimesQuery.data ?? []).find((runtime) => runtime.id === effectiveRuntimeId);
+  const modelDiscovery =
+    selectedRuntime?.adapter === 'builtin:dsh' || selectedRuntime?.adapter === 'builtin:codex';
+  const modelsQuery = useRuntimeModels(modelDiscovery ? effectiveRuntimeId : undefined);
+  const discoveredModels = modelDiscovery ? (modelsQuery.data?.models ?? []) : [];
+  const currentModel = draft?.model ?? '';
+  const modelOptions =
+    currentModel && !discoveredModels.some((item) => item.id === currentModel)
+      ? [{ id: currentModel, name: currentModel }, ...discoveredModels]
+      : discoveredModels;
+  const useModelSelect = modelDiscovery && !modelsQuery.isError && modelOptions.length > 0;
+
+  const save = useMutation({
+    mutationFn: (update: AssistantSettings) =>
+      api<AssistantSettings>('/api/assistant-settings', { method: 'PUT', body: update }),
+    onSuccess: (saved) => {
+      setDraft(saved);
+      setError(null);
+      setFeedback('Assistant defaults saved. New conversations use this runtime and model.');
+      queryClient.setQueryData(['assistant-settings'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['assistant-settings'] });
+    },
+    onError: (err) => {
+      setFeedback(null);
+      setError(errorMessage(err));
+    },
+  });
+
+  const update = (patch: Partial<AssistantSettings>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setFeedback(null);
+  };
+
+  const onSave = () => {
+    if (!draft) return;
+    setError(null);
+    setFeedback(null);
+    save.mutate(draft);
+  };
+
+  const onDiscard = () => {
+    setError(null);
+    setFeedback(null);
+    void settingsQuery.refetch().then((result) => {
+      if (result.data) setDraft(result.data);
+    });
+  };
+
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>Assistant conversation defaults</h2>
+        <span className="muted small">New conversations</span>
+      </div>
+      <p className="muted small">
+        The Assistant drawer starts every new conversation with this runtime and model. Existing
+        conversations keep the route they were created with.
+      </p>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      {feedback && <InfoBanner>{feedback}</InfoBanner>}
+      {settingsQuery.isLoading ? (
+        <Loading label="Loading assistant defaults…" />
+      ) : settingsQuery.error ? (
+        <ErrorBanner message={errorMessage(settingsQuery.error)} />
+      ) : draft ? (
+        <>
+          <Field
+            label="Runtime"
+            hint="Uses the same agentRuntimes configuration and credentials as workflow Agents."
+          >
+            <select
+              value={draft.runtime}
+              onChange={(event) => update({ runtime: event.target.value, model: '' })}
+            >
+              <option value="">Automatic — first available runtime</option>
+              {choices.map((runtime) => (
+                <option key={runtime.id} value={runtime.id}>
+                  {conversationRuntimeLabel(runtime)} ({runtime.id})
+                  {runtime.health?.ok === false ? ' — unavailable' : ''}
+                </option>
+              ))}
+              {draft.runtime && !choices.some((runtime) => runtime.id === draft.runtime) && (
+                <option value={draft.runtime}>{draft.runtime} — not available</option>
+              )}
+            </select>
+          </Field>
+          <Field
+            label="Model"
+            hint={
+              modelDiscovery
+                ? modelsQuery.isError
+                  ? `Could not load models: ${errorMessage(modelsQuery.error)}. Enter a model ID or leave blank for the runtime default.`
+                  : 'Loaded from the runtime. Leave blank for the runtime default.'
+                : 'Leave blank for the runtime default model.'
+            }
+          >
+            {useModelSelect ? (
+              <select
+                value={currentModel}
+                onChange={(event) => update({ model: event.target.value })}
+              >
+                <option value="">Runtime default</option>
+                {modelOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={currentModel}
+                placeholder="Runtime default"
+                onChange={(event) => update({ model: event.target.value })}
+              />
+            )}
+          </Field>
+          <details className="prompt-details">
+            <summary>Advanced model options</summary>
+            <Field label="Provider" hint="Optional provider id, mainly for DSH.">
+              <input
+                value={draft.provider}
+                placeholder="e.g. deepseek-official"
+                onChange={(event) => update({ provider: event.target.value })}
+              />
+            </Field>
+            <Field label="Reasoning effort" hint="Optional, for runtimes that support it.">
+              <input
+                value={draft.reasoningEffort}
+                placeholder="e.g. high"
+                onChange={(event) => update({ reasoningEffort: event.target.value })}
+              />
+            </Field>
+          </details>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button primary"
+              disabled={save.isPending}
+              onClick={onSave}
+            >
+              {save.isPending ? 'Saving…' : 'Save assistant defaults'}
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={save.isPending || settingsQuery.isFetching}
+              onClick={onDiscard}
+            >
+              {settingsQuery.isFetching ? 'Loading…' : 'Discard changes'}
+            </button>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const runtimes = useRuntimes();
   const system = useSystem();
@@ -368,7 +558,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, and environment variables."
+        subtitle="Provider credentials, endpoints, environment variables, and Assistant defaults."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -489,6 +679,8 @@ export function SettingsPage() {
             </p>
           </>
         ) : null}
+
+      <AssistantDefaultsCard />
 
       <div className="card">
         <div className="card-head">

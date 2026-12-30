@@ -509,6 +509,10 @@ the stored value and deleting a line removes the variable. Scripts always receiv
 values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
 left literal. Values injected into prompts are sent to the selected agent runtime.
 
+The same **Settings** page also holds the **Assistant conversation defaults**: the runtime,
+model, provider, and reasoning effort that the Assistant drawer uses when starting a new
+conversation, stored under `assistant` in `config.yaml`.
+
 ## Manual retry and workflow coordinator
 
 Every workflow defines one **coordinator**. It is a workflow-level special role with a
@@ -619,11 +623,30 @@ is forwarded through environment variables, not written into project files.
 The **Agent drawer** is a local owner-facing conversation workspace opened from the AI icon
 at the top-right of every page. It floats on the right, stays open while navigating, and
 keeps the in-memory conversation selection until the page is reloaded. A new conversation
-selects any registered runtime whose descriptor declares
-`capabilities.conversation: true` (the built-in DSH, Codex, and fake runtimes do), plus
+uses the **Assistant conversation defaults** configured in **Settings** instead of asking
+again in a dialog: the runtime (any registered runtime whose descriptor declares
+`capabilities.conversation: true`; the built-in DSH, Codex, and fake runtimes do) and an
 optional model, provider, and reasoning effort through the same `agentRuntimes` config and
-credentials that workflow Agents use. Runtime and model are fixed once the first message is
-sent; start a new conversation to change them.
+credentials that workflow Agents use. Leaving the runtime blank picks the first available
+conversation runtime (DSH before Codex). Runtime and model are fixed once a conversation
+exists; start a new conversation to change route.
+
+The defaults live under `assistant` in `config.yaml` and are readable/writable through
+`GET/PUT /api/assistant-settings`:
+
+```yaml
+assistant:
+  runtime: dsh                 # blank: first available conversation runtime
+  model: ...                   # blank: the runtime's default model
+  provider: ...                # optional, mainly DSH
+  reasoningEffort: ...         # optional
+```
+
+`POST /api/conversations` accepts `{ runtime?, model?, provider?, reasoning_effort?,
+project_id? }`: an omitted `runtime` starts with the configured defaults, and omitting
+model/provider/reasoning effort inherits the configured default when the conversation runs
+on the configured runtime. A request that names a different runtime uses only the fields it
+sends.
 
 Conversation storage is deliberately small:
 
