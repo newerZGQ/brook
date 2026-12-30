@@ -310,19 +310,26 @@ describe('Agent conversations', () => {
     expect(missing.statusCode).toBe(400);
   });
 
-  it('saves node writable roots and rejects invalid ones', async () => {
+  it('saves node writable roots with descriptions and rejects invalid ones', async () => {
     const { app, service, appDataDir } = await setup();
     const allowed = path.join(appDataDir, 'repo');
     await fs.mkdir(allowed, { recursive: true });
     const saved = await app.inject({
       method: 'PUT',
       url: '/api/agent-settings',
-      payload: { runtimes: [], profiles: [], nodeWritableRoots: [allowed] },
+      payload: {
+        runtimes: [],
+        profiles: [],
+        nodeWritableRoots: [{ path: allowed, desc: 'Payments repo' }],
+      },
     });
     expect(saved.statusCode).toBe(200);
-    const settings = saved.json() as { nodeWritableRoots: string[] };
-    expect(settings.nodeWritableRoots).toEqual([realpathSync(allowed)]);
-    expect(service.getConfig().nodeWritableRoots).toEqual([realpathSync(allowed)]);
+    const settings = saved.json() as {
+      nodeWritableRoots: Array<{ path: string; desc: string }>;
+    };
+    const expected = { path: realpathSync(allowed), desc: 'Payments repo' };
+    expect(settings.nodeWritableRoots).toEqual([expected]);
+    expect(service.getConfig().nodeWritableRoots).toEqual([expected]);
     expect(await readFile(path.join(appDataDir, 'config.yaml'), 'utf8')).toContain(
       realpathSync(allowed),
     );
@@ -330,7 +337,11 @@ describe('Agent conversations', () => {
     const relative = await app.inject({
       method: 'PUT',
       url: '/api/agent-settings',
-      payload: { runtimes: [], profiles: [], nodeWritableRoots: ['relative/path'] },
+      payload: {
+        runtimes: [],
+        profiles: [],
+        nodeWritableRoots: [{ path: 'relative/path', desc: '' }],
+      },
     });
     expect(relative.statusCode).toBe(400);
 
@@ -340,7 +351,7 @@ describe('Agent conversations', () => {
       payload: {
         runtimes: [],
         profiles: [],
-        nodeWritableRoots: [path.join(appDataDir, 'does-not-exist')],
+        nodeWritableRoots: [{ path: path.join(appDataDir, 'does-not-exist'), desc: '' }],
       },
     });
     expect(missing.statusCode).toBe(400);
@@ -351,7 +362,10 @@ describe('Agent conversations', () => {
       payload: { runtimes: [], profiles: [], nodeWritableRoots: [] },
     });
     expect(cleared.statusCode).toBe(200);
-    expect((cleared.json() as { nodeWritableRoots: string[] }).nodeWritableRoots).toEqual([]);
+    expect(
+      (cleared.json() as { nodeWritableRoots: Array<{ path: string; desc: string }> })
+        .nodeWritableRoots,
+    ).toEqual([]);
     expect(service.getConfig().nodeWritableRoots).toEqual([]);
   });
 

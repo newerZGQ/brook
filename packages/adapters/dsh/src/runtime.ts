@@ -306,7 +306,7 @@ export class DshAgentRuntime implements AgentRuntime {
             '    mode: workspace-write',
             '    workspaceRoot: !!js process.cwd()',
             '    additionalWritableRoots:',
-            ...writableRoots.map((root) => `      - ${JSON.stringify(root)}`),
+            ...writableRoots.map((root) => `      - ${JSON.stringify(root.path)}`),
           ]
         : [];
     const launchPatch = [

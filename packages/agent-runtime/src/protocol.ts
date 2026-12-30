@@ -106,6 +106,12 @@ export interface AttemptMaterials {
   workspaceDir: string;
 }
 
+export interface AttemptWritableRoot {
+  path: string;
+  /** Owner-provided description shown to the model. */
+  desc: string;
+}
+
 export interface ResolvedAgentProfile {
   id: string;
   runtimeId: string;
@@ -128,7 +134,7 @@ export interface AttemptRequest {
    * also write to. The executing machine supplies its own list; coordinator
    * attempts only read.
    */
-  writableRoots?: string[];
+  writableRoots?: AttemptWritableRoot[];
   timeoutMs: number;
 }
 

@@ -438,7 +438,10 @@ describe('DshAgentRuntime', () => {
       terminationGraceMs: 500,
       shutdownGraceMs: 500,
     });
-    const rootsRequest: AttemptRequest = { ...request, writableRoots: [root] };
+    const rootsRequest: AttemptRequest = {
+      ...request,
+      writableRoots: [{ path: root, desc: 'External repository' }],
+    };
     const result = await runtime.start(
       rootsRequest,
       hostFor(
@@ -459,6 +462,7 @@ describe('DshAgentRuntime', () => {
     const prompt = await readFile(`${capturePath}.prompt.txt`, 'utf8');
     expect(prompt).toContain('Additional writable directories');
     expect(prompt).toContain(root);
+    expect(prompt).toContain('External repository');
   });
 
   it('injects the question policy, question tool name, and prior answers into the prompt', async () => {

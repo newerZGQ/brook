@@ -424,12 +424,13 @@ stored value and deleting a line removes the variable. Scripts always receive th
 values. AI stage prompts expand `${NAME}` references from the same map; unknown names are
 left literal. Values injected into prompts are sent to the selected agent runtime.
 
-Settings also includes a **Node writable paths** list, stored as `nodeWritableRoots` in
-`config.yaml`. Each entry is an existing absolute directory (no symlinks), one per line.
-AI node attempts executed on this machine may also write there: DSH workers receive these
-directories as `additionalWritableRoots` in the per-attempt sandbox patch, and Codex
-threads receive them as `additionalDirectories`. Reads outside the workspace were already
-unrestricted; this list grants writes. Declared inputs and outputs remain
+Settings also includes a **Node writable paths** editor, stored as `nodeWritableRoots` in
+`config.yaml`. Add paths as rows in the UI; each row is `{ path, desc }`, where `path` is an
+existing absolute directory (no symlinks) and the optional `desc` is shown to AI nodes next
+to that directory. AI node attempts executed on this machine may write there: DSH workers
+receive these directories as `additionalWritableRoots` in the per-attempt sandbox patch,
+and Codex threads receive them as `additionalDirectories`. Reads outside the workspace
+were already unrestricted; this list grants writes. Declared inputs and outputs remain
 workspace-relative, so changes here are not part of project records or review. Remote
 workers read their own `nodeWritableRoots` from their `config.yaml`; script nodes are
 unsandboxed and ignore the list.

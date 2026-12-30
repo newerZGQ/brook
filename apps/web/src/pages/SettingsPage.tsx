@@ -5,6 +5,7 @@ import type {
   AgentSettings,
   AgentSettingsUpdate,
   AppDataLocationInfo,
+  NodeWritableRoot,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
@@ -35,7 +36,7 @@ interface RuntimeDraft {
 
 interface SettingsDraft {
   runtimes: RuntimeDraft[];
-  nodeWritableRoots: string;
+  nodeWritableRoots: NodeWritableRoot[];
   envText: string;
 }
 
@@ -105,7 +106,10 @@ function parseEnvText(text: string): Record<string, string> {
 function settingsDraft(settings: AgentSettings): SettingsDraft {
   return {
     envText: serializeEnv(settings.env ?? {}),
-    nodeWritableRoots: (settings.nodeWritableRoots ?? []).join('\n'),
+    nodeWritableRoots: (settings.nodeWritableRoots ?? []).map((root) => ({
+      path: root.path,
+      desc: root.desc,
+    })),
     runtimes: settings.runtimes.map((runtime) => {
       const options = runtime.options;
       const env = isRecord(options.env) ? options.env : {};
@@ -174,9 +178,8 @@ function buildUpdate(draft: SettingsDraft): AgentSettingsUpdate {
     }
   }
   const nodeWritableRoots = draft.nodeWritableRoots
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .filter(Boolean);
+    .map((root) => ({ path: root.path.trim(), desc: root.desc.trim() }))
+    .filter((root) => root.path.length > 0);
   return {
     runtimes,
     profiles: [],
@@ -356,8 +359,46 @@ export function SettingsPage() {
     setFeedback(null);
   };
 
-  const updateNodeWritableRoots = (nodeWritableRoots: string) => {
-    setDraft((prev) => (prev ? { ...prev, nodeWritableRoots } : prev));
+  const updateNodeWritableRoot = (
+    index: number,
+    patch: Partial<NodeWritableRoot>,
+  ) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            nodeWritableRoots: prev.nodeWritableRoots.map((root, current) =>
+              current === index ? { ...root, ...patch } : root,
+            ),
+          }
+        : prev,
+    );
+    setFeedback(null);
+  };
+
+  const addNodeWritableRoot = () => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            nodeWritableRoots: [...prev.nodeWritableRoots, { path: '', desc: '' }],
+          }
+        : prev,
+    );
+    setFeedback(null);
+  };
+
+  const removeNodeWritableRoot = (index: number) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            nodeWritableRoots: prev.nodeWritableRoots.filter(
+              (_root, current) => current !== index,
+            ),
+          }
+        : prev,
+    );
     setFeedback(null);
   };
 
@@ -497,20 +538,60 @@ export function SettingsPage() {
                 <span className="muted small">AI node attempts</span>
               </div>
               <p className="muted small">
-                Existing absolute directories, one per line. AI node attempts executed on this
+                Existing absolute directories. Add one path per row; each row can include a short
+                description that AI nodes see next to the path. AI node attempts executed on this
                 machine may also read and write files here; the sandbox otherwise limits writes to
                 the project workspace. Declared inputs and outputs remain workspace-relative, so
                 changes here are not tracked by the project. Remote workers use their own{' '}
                 <code>nodeWritableRoots</code>; script nodes are not sandboxed.
               </p>
-              <Field label="Writable directories">
-                <textarea
-                  rows={3}
-                  value={draft.nodeWritableRoots}
-                  placeholder={'/Users/you/repo\n/Users/you/notes'}
-                  onChange={(event) => updateNodeWritableRoots(event.target.value)}
-                />
-              </Field>
+              {draft.nodeWritableRoots.length === 0 ? (
+                <p className="muted small writable-root-empty">
+                  No writable paths configured.
+                </p>
+              ) : (
+                <div className="writable-root-list">
+                  {draft.nodeWritableRoots.map((root, index) => (
+                    <div className="writable-root-row" key={index}>
+                      <Field label="Path">
+                        <input
+                          value={root.path}
+                          placeholder="/Users/you/repo"
+                          onChange={(event) =>
+                            updateNodeWritableRoot(index, { path: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Description">
+                        <input
+                          value={root.desc}
+                          placeholder="Optional description"
+                          onChange={(event) =>
+                            updateNodeWritableRoot(index, { desc: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <button
+                        type="button"
+                        className="button danger small"
+                        onClick={() => removeNodeWritableRoot(index)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button small"
+                  disabled={draft.nodeWritableRoots.length >= 64}
+                  onClick={addNodeWritableRoot}
+                >
+                  Add path
+                </button>
+              </div>
             </div>
 
             <div className="card">

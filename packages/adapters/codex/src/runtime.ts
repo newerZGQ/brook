@@ -200,7 +200,7 @@ export class CodexAgentRuntime implements AgentRuntime {
         )
       : this.options.config;
     const additionalDirectories =
-      coordinator ? [] : (request.writableRoots ?? []);
+      coordinator ? [] : (request.writableRoots ?? []).map((root) => root.path);
 
     const codex = new Codex({
       codexPathOverride: codexBinary,

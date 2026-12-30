@@ -235,7 +235,10 @@ describe('CodexAgentRuntime', () => {
     const { runtime, request, captureFile, attemptDir, dir } = await setup();
     const root = path.join(dir, 'external-repo');
     await mkdir(root, { recursive: true });
-    const rootsRequest: AttemptRequest = { ...request, writableRoots: [root] };
+    const rootsRequest: AttemptRequest = {
+      ...request,
+      writableRoots: [{ path: root, desc: 'External repository' }],
+    };
     const result = await runtime.start(rootsRequest, {
       signal: new AbortController().signal,
       runtimeDir: path.join(attemptDir, 'runtime'),
@@ -263,6 +266,7 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args[addDirIndex + 1]).toBe(root);
     expect(capture.input).toContain('Additional writable directories');
     expect(capture.input).toContain(root);
+    expect(capture.input).toContain('External repository');
     expect(capture.input).toContain(
       'Work inside the project workspace or the additional writable directories',
     );

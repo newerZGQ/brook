@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { environmentVariablesSchema } from './config.js';
+import { environmentVariablesSchema, nodeWritableRootSchema } from './config.js';
 
 export const agentApiKeySourceSchema = z.enum(['config', 'environment', 'credentials-file']);
 
@@ -31,7 +31,7 @@ export const agentSettingsSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeSchema),
   profiles: z.array(agentSettingsProfileSchema),
   /** Directories AI node attempts on this machine may write to beyond the workspace. */
-  nodeWritableRoots: z.array(z.string()).default([]),
+  nodeWritableRoots: z.array(nodeWritableRootSchema).max(64).default([]),
   /** Secret-looking values are masked in API responses. */
   env: environmentVariablesSchema.default({}),
 });
@@ -72,7 +72,7 @@ export const agentSettingsUpdateSchema = z.object({
   runtimes: z.array(agentSettingsRuntimeUpdateSchema).default([]),
   profiles: z.array(agentSettingsProfileUpdateSchema).default([]),
   /** Replaces the full list when present; omitted preserves it. */
-  nodeWritableRoots: z.array(z.string().trim().min(1)).max(64).nullable().optional(),
+  nodeWritableRoots: z.array(nodeWritableRootSchema).max(64).nullable().optional(),
   /** Replaces the full variable map when present; omitted preserves it. */
   env: environmentVariablesSchema.optional(),
 });

@@ -20,6 +20,13 @@ export const agentProfileConfigSchema = z.object({
 });
 export type AgentProfileConfig = z.infer<typeof agentProfileConfigSchema>;
 
+/** One additional directory that AI node attempts may write to. */
+export const nodeWritableRootSchema = z.object({
+  path: z.string().trim().min(1),
+  desc: z.string().trim().default(''),
+});
+export type NodeWritableRoot = z.infer<typeof nodeWritableRootSchema>;
+
 export const appConfigSchema = z.object({
   schema: z.literal('app-config/v1').default('app-config/v1'),
   server: z
@@ -38,7 +45,7 @@ export const appConfigSchema = z.object({
    * already unrestricted. Remote workers keep their own list in config.yaml;
    * script nodes are unsandboxed and do not consult this list.
    */
-  nodeWritableRoots: z.array(z.string().trim().min(1)).max(64).default([]),
+  nodeWritableRoots: z.array(nodeWritableRootSchema).max(64).default([]),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
   paths: z
     .object({

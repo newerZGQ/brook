@@ -47,7 +47,9 @@ export function renderPrompt(request: AttemptRequest): string {
   if (request.writableRoots && request.writableRoots.length > 0) {
     lines.push('');
     lines.push('Additional writable directories outside the project workspace:');
-    for (const root of request.writableRoots) lines.push(`- ${root}`);
+    for (const root of request.writableRoots) {
+      lines.push(root.desc ? `- ${root.path} — ${root.desc}` : `- ${root.path}`);
+    }
     lines.push(
       'You may read and write files in these directories in addition to the project workspace. Writes outside the workspace are allowed only in these directories.',
     );

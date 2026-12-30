@@ -689,6 +689,33 @@ textarea:focus {
   margin: 4px 0 8px;
 }
 
+.writable-root-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.writable-root-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.writable-root-row .field {
+  margin-bottom: 0;
+}
+
+.writable-root-empty {
+  margin: 0 0 10px;
+}
+
+@media (max-width: 720px) {
+  .writable-root-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;

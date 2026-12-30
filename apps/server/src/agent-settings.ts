@@ -7,6 +7,7 @@ import {
   type AgentSettings,
   type AgentSettingsUpdate,
   type AppConfig,
+  type NodeWritableRoot,
 } from '@brook/contracts';
 import { AppError, type ProductService } from '@brook/core';
 
@@ -99,6 +100,47 @@ function normalizedOptional(value: string | null | undefined): string | null | u
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizedWritableDirectory(raw: string, label: string): string | null {
+  const candidate = raw.trim();
+  if (!candidate) return null;
+  if (!path.isAbsolute(candidate)) {
+    throw new AppError(
+      'bad_request',
+      `${label} writable path must be absolute: ${raw}`,
+      undefined,
+      400,
+    );
+  }
+  let stat;
+  try {
+    stat = lstatSync(candidate);
+  } catch {
+    throw new AppError(
+      'bad_request',
+      `${label} writable path does not exist: ${raw}`,
+      undefined,
+      400,
+    );
+  }
+  if (stat.isSymbolicLink()) {
+    throw new AppError(
+      'bad_request',
+      `${label} writable path must not be a symlink: ${raw}`,
+      undefined,
+      400,
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new AppError(
+      'bad_request',
+      `${label} writable path must be a directory: ${raw}`,
+      undefined,
+      400,
+    );
+  }
+  return realpathSync(candidate);
+}
+
 function normalizeWritableRoots(
   value: string[] | null | undefined,
   label: string,
@@ -107,45 +149,25 @@ function normalizeWritableRoots(
   if (value === null) return null;
   const roots: string[] = [];
   for (const raw of value) {
-    const candidate = raw.trim();
-    if (!candidate) continue;
-    if (!path.isAbsolute(candidate)) {
-      throw new AppError(
-        'bad_request',
-        `${label} writable path must be absolute: ${raw}`,
-        undefined,
-        400,
-      );
-    }
-    let stat;
-    try {
-      stat = lstatSync(candidate);
-    } catch {
-      throw new AppError(
-        'bad_request',
-        `${label} writable path does not exist: ${raw}`,
-        undefined,
-        400,
-      );
-    }
-    if (stat.isSymbolicLink()) {
-      throw new AppError(
-        'bad_request',
-        `${label} writable path must not be a symlink: ${raw}`,
-        undefined,
-        400,
-      );
-    }
-    if (!stat.isDirectory()) {
-      throw new AppError(
-        'bad_request',
-        `${label} writable path must be a directory: ${raw}`,
-        undefined,
-        400,
-      );
-    }
-    const physical = realpathSync(candidate);
-    if (!roots.includes(physical)) roots.push(physical);
+    const physical = normalizedWritableDirectory(raw, label);
+    if (!physical || roots.includes(physical)) continue;
+    roots.push(physical);
+  }
+  return roots.length > 0 ? roots : null;
+}
+
+function normalizeNodeWritableRoots(
+  value: NodeWritableRoot[] | null | undefined,
+): NodeWritableRoot[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const roots: NodeWritableRoot[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const physical = normalizedWritableDirectory(entry.path, 'node');
+    if (!physical || seen.has(physical)) continue;
+    seen.add(physical);
+    roots.push({ path: physical, desc: entry.desc.trim() });
   }
   return roots.length > 0 ? roots : null;
 }
@@ -195,7 +217,10 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
       runtime: profile.runtime,
       options: redactSecrets(profile.options) as Record<string, unknown>,
     })),
-    nodeWritableRoots: [...(config.nodeWritableRoots ?? [])],
+    nodeWritableRoots: (config.nodeWritableRoots ?? []).map((root) => ({
+      path: root.path,
+      desc: root.desc,
+    })),
     env: maskedEnvironment(config.env),
   };
 }
@@ -299,8 +324,7 @@ export async function updateAgentSettings(
 
   let nextNodeWritableRoots: AppConfig['nodeWritableRoots'] | undefined;
   if (input.nodeWritableRoots !== undefined) {
-    nextNodeWritableRoots =
-      normalizeWritableRoots(input.nodeWritableRoots, 'node') ?? [];
+    nextNodeWritableRoots = normalizeNodeWritableRoots(input.nodeWritableRoots) ?? [];
   }
 
   await service.applyAgentSettings(

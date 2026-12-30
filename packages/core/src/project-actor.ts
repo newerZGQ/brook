@@ -41,6 +41,7 @@ import {
 import type {
   AttemptRequest,
   AttemptResult,
+  AttemptWritableRoot,
   ResolvedAgentProfile,
   TaskPackage,
   WorkerToolset,
@@ -123,7 +124,7 @@ export interface ProjectActorOptions {
   /** Owner-configured environment for script workers and AI prompts. */
   resolveEnvironment?: () => Record<string, string>;
   /** Owner-configured absolute directories local node attempts may also write to. */
-  resolveWritableRoots?: () => string[];
+  resolveWritableRoots?: () => AttemptWritableRoot[];
   /** Runtime check used to park automated nodes whose target worker is absent. */
   workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
@@ -2130,7 +2131,7 @@ export class ProjectActor {
         const task = await this.buildTask(c, node, def, attemptNumber);
         const retryNote = node.retry_note;
         const timeoutMs = workerTimeoutSeconds(def) * 1000;
-        const localWritableRoots =
+        const localWritableRoots: AttemptWritableRoot[] =
           targetWorker === 'local' ? [...(this.options.resolveWritableRoots?.() ?? [])] : [];
         const request: AttemptRequest = {
           attemptId,
