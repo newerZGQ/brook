@@ -296,6 +296,20 @@ export class WorkerManager {
     this.changed();
   }
 
+  /**
+   * Advertise a new concurrency for the built-in local worker. The scheduler
+   * owns the real gate for local attempts; this keeps the worker listing and
+   * availability notifications in step with it.
+   */
+  setLocalConcurrency(concurrency: number): void {
+    const local = this.workers.get(this.localKey());
+    if (!local || !Number.isFinite(concurrency)) return;
+    const next = Math.max(1, Math.trunc(concurrency));
+    if (local.concurrency === next) return;
+    local.concurrency = next;
+    this.changed();
+  }
+
   list(): WorkerInfo[] {
     return [...this.workers.values()]
       .sort((a, b) => {

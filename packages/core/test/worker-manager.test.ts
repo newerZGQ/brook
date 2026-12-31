@@ -60,4 +60,30 @@ describe('WorkerManager unique worker names', () => {
       await manager.shutdown();
     }
   });
+
+  it('updates the local worker concurrency for the worker listing', async () => {
+    let changes = 0;
+    const manager = new WorkerManager({
+      sweepIntervalMs: 60_000,
+      localConcurrency: 1,
+      onChange: () => {
+        changes += 1;
+      },
+    });
+    try {
+      const local = () => manager.list().find((worker) => worker.local);
+      expect(local()?.concurrency).toBe(1);
+
+      manager.setLocalConcurrency(4);
+      expect(local()?.concurrency).toBe(4);
+      expect(changes).toBeGreaterThan(0);
+
+      // Setting the same value again does not notify listeners.
+      const seen = changes;
+      manager.setLocalConcurrency(4);
+      expect(changes).toBe(seen);
+    } finally {
+      await manager.shutdown();
+    }
+  });
 });

@@ -2408,6 +2408,56 @@ describe('assistant conversation defaults', () => {
   });
 });
 
+describe('AI concurrency settings', () => {
+  it('persists the limit and applies it to the running coordinator immediately', async () => {
+    const { app, service, appDataDir } = await setup();
+
+    const initial = await app.inject({ method: 'GET', url: '/api/ai-settings' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({ concurrency: 1 });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/ai-settings',
+      payload: { concurrency: 4 },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({ concurrency: 4 });
+
+    // The running coordinator picks the value up without a restart.
+    expect(service.getConfig().ai.concurrency).toBe(4);
+    expect(service.scheduler.concurrency).toBe(4);
+    expect(
+      service.workers.list().find((worker) => worker.local)?.concurrency,
+    ).toBe(4);
+
+    // Only the ai block is rewritten; other config sections survive.
+    const configText = await readFile(path.join(appDataDir, 'config.yaml'), 'utf8');
+    expect(configText).toContain('concurrency: 4');
+    const reloaded = await loadAppConfig(appDataDir);
+    expect(reloaded.ai.concurrency).toBe(4);
+    expect(reloaded.schema).toBe('app-config/v1');
+    expect(Object.keys(reloaded.agentRuntimes)).toContain('fake');
+    expect(reloaded.assistant).toEqual(service.getConfig().assistant);
+
+    for (const invalid of [
+      { concurrency: 0 },
+      { concurrency: 65 },
+      { concurrency: 2.5 },
+      {},
+    ]) {
+      const rejected = await app.inject({
+        method: 'PUT',
+        url: '/api/ai-settings',
+        payload: invalid,
+      });
+      expect(rejected.statusCode).toBe(400);
+    }
+    expect(service.getConfig().ai.concurrency).toBe(4);
+    expect(service.scheduler.concurrency).toBe(4);
+  });
+});
+
 describe('environment settings, script workers, and prompt interpolation', () => {
   it('persists environment variables, masks secret-looking values, and preserves masks on save', async () => {
     const { app, service, appDataDir } = await setup();

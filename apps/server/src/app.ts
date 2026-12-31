@@ -10,6 +10,7 @@ import {
 } from '@brook/agent-runtime';
 import {
   actionBodySchema,
+  aiSettingsUpdateSchema,
   agentSettingsUpdateSchema,
   assistantSettingsUpdateSchema,
   componentListQuerySchema,
@@ -536,6 +537,13 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.put('/api/assistant-settings', async (req) => {
     const body = assistantSettingsUpdateSchema.parse(req.body ?? {});
     return service.updateAssistantSettings(body);
+  });
+
+  app.get('/api/ai-settings', async () => service.getAiSettings());
+
+  app.put('/api/ai-settings', async (req) => {
+    const body = aiSettingsUpdateSchema.parse(req.body ?? {});
+    return service.updateAiSettings(body);
   });
 
   // ---------------------------------------------------------------------------

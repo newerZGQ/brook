@@ -29,12 +29,15 @@ import type {
   WorkflowLibraryEntry,
   ContextUpdate,
   ContextView,
+  AiSettings,
+  AiSettingsUpdate,
   AssistantSettings,
   AssistantSettingsUpdate,
   EnvironmentVariables,
 } from '@brook/contracts';
 import {
   blueprintSchema,
+  MAX_AI_CONCURRENCY,
   workflowLibraryEntrySchema,
 } from '@brook/contracts';
 import { WorkerToolError } from '@brook/agent-runtime';
@@ -70,6 +73,7 @@ import {
   resolveWorkflowEntry,
 } from './workflow.js';
 import {
+  saveAiSettings,
   saveAgentSettings,
   saveAssistantSettings,
   saveContextSettings,
@@ -2000,6 +2004,40 @@ export class ProductService {
     await saveAssistantSettings(this.appDataDir, assistant);
     this.options.emitSse({ type: 'assistant.changed', at: new Date().toISOString() });
     return this.getAssistantSettings();
+  }
+
+  // ---------------------------------------------------------------------------
+  // AI concurrency: the global limit on attempts running at the same time
+  // ---------------------------------------------------------------------------
+
+  getAiSettings(): AiSettings {
+    return { concurrency: this.options.config.ai.concurrency };
+  }
+
+  /**
+   * Change the global AI attempt limit. Unlike other config edits this applies
+   * to the running coordinator without a restart: raising the limit starts
+   * queued attempts immediately, and lowering it lets attempts that already
+   * started finish while keeping new ones queued.
+   */
+  async updateAiSettings(input: AiSettingsUpdate): Promise<AiSettings> {
+    const concurrency = input.concurrency;
+    if (
+      !Number.isInteger(concurrency) ||
+      concurrency < 1 ||
+      concurrency > MAX_AI_CONCURRENCY
+    ) {
+      throw badRequest(
+        `AI concurrency must be an integer between 1 and ${MAX_AI_CONCURRENCY}`,
+      );
+    }
+    // Persist first so a failed write leaves the running limit untouched.
+    await saveAiSettings(this.appDataDir, { concurrency });
+    this.options.config.ai.concurrency = concurrency;
+    this.scheduler.setConcurrency(concurrency);
+    // Updates the local worker listing and wakes work waiting for capacity.
+    this.workers.setLocalConcurrency(concurrency);
+    return this.getAiSettings();
   }
 
   async getEnvironment(): Promise<EnvironmentVariables> {

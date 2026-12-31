@@ -92,6 +92,34 @@ export const assistantSettingsUpdateSchema = z
   .strict();
 export type AssistantSettingsUpdate = z.infer<typeof assistantSettingsUpdateSchema>;
 
+/**
+ * Upper bound for the global AI attempt limit. It matches the worker
+ * concurrency cap so one machine is never asked to run more attempts than a
+ * registered worker may declare.
+ */
+export const MAX_AI_CONCURRENCY = 64;
+
+/**
+ * Global limit on concurrently running AI attempts (`ai.concurrency`). Raising
+ * it starts queued attempts immediately; lowering it lets in-flight attempts
+ * finish and only blocks new ones.
+ */
+export const aiSettingsSchema = z.object({
+  concurrency: z.number().int().positive(),
+});
+export type AiSettings = z.infer<typeof aiSettingsSchema>;
+
+export const aiSettingsUpdateSchema = z
+  .object({
+    concurrency: z
+      .number()
+      .int()
+      .min(1, 'AI concurrency must be at least 1')
+      .max(MAX_AI_CONCURRENCY, `AI concurrency must be at most ${MAX_AI_CONCURRENCY}`),
+  })
+  .strict();
+export type AiSettingsUpdate = z.infer<typeof aiSettingsUpdateSchema>;
+
 /** Application-level environment variables (secrets are masked by the API). */
 export const environmentSettingsSchema = z.object({
   env: environmentVariablesSchema,

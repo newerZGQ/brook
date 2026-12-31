@@ -550,6 +550,13 @@ The same **Settings** page also holds the **Assistant conversation defaults**: t
 model, provider, and reasoning effort that the Assistant drawer uses when starting a new
 conversation, stored under `assistant` in `config.yaml`.
 
+**Settings** also edits the global **AI concurrency** limit (1–64, stored as
+`ai.concurrency` in `config.yaml`). It is the one setting that changes a running
+coordinator immediately: saving raises or lowers the cap on attempts running at once
+across all projects, raising it starts queued attempts right away, and lowering it lets
+in-flight attempts finish before new ones start. Each project still runs one attempt at a
+time.
+
 ## Manual retry and workflow coordinator
 
 Every workflow defines one **coordinator**. It is a workflow-level special role with a
@@ -997,7 +1004,8 @@ Core rules implemented:
   atomically. Startup replays unfinished journals, rebuilds inbox and record projections,
   and treats interrupted attempts as failed attempts (`agent_lost_on_restart`).
 - Per-project AI attempts are serialized (one attempt per project); the global cap is
-  `ai.concurrency` (default 1).
+  `ai.concurrency` (default 1), editable in **Settings** and applied to the running
+  coordinator without a restart.
 - File edits never pass/fail/retry an agent. Workspace edits remain possible while an
   automation runs and may be overwritten by a successful attempt. Records are read-only
   through the API.
@@ -1070,6 +1078,10 @@ Main endpoints (all JSON except SSE):
   secret-looking values are masked in responses.
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
   secrets are write-only and updated values apply to future attempts without restart
+- AI concurrency: `GET/PUT /api/ai-settings` with `{ concurrency }` (1–64) — the global
+  cap on concurrent AI attempts; unlike other config edits it applies to the running
+  coordinator immediately (raising it starts queued attempts, lowering it lets in-flight
+  attempts finish)
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
   `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`. Conversation
   files hold only the session pointer and a UI message mirror; see Agent conversations above.

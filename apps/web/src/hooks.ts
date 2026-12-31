@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  AiSettings,
   AgentSettings,
   AssistantSettings,
   ComponentDetail,
@@ -391,6 +392,13 @@ export function useAssistantSettings() {
   return useQuery({
     queryKey: ['assistant-settings'],
     queryFn: () => api<AssistantSettings>('/api/assistant-settings'),
+  });
+}
+
+export function useAiSettings() {
+  return useQuery({
+    queryKey: ['ai-settings'],
+    queryFn: () => api<AiSettings>('/api/ai-settings'),
   });
 }
 

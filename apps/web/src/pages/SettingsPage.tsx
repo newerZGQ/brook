@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
+  AiSettings,
   AgentApiKeySource,
   AgentSettings,
   AgentSettingsUpdate,
   AssistantSettings,
   EnvironmentSettings,
 } from '@brook/contracts';
+import { MAX_AI_CONCURRENCY } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import {
@@ -15,6 +17,7 @@ import {
   conversationRuntimeLabel,
 } from '../conversation-runtimes';
 import {
+  useAiSettings,
   useAgentSettings,
   useAssistantSettings,
   useEnvironment,
@@ -431,6 +434,126 @@ function AssistantDefaultsCard() {
   );
 }
 
+/**
+ * Global limit on AI attempts running at the same time. Unlike the other
+ * settings this one applies to the running coordinator: raising it starts
+ * queued attempts right away and lowering it never interrupts attempts that
+ * already started.
+ */
+function AiConcurrencyCard() {
+  const queryClient = useQueryClient();
+  const settingsQuery = useAiSettings();
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!draft && settingsQuery.data) setDraft(String(settingsQuery.data.concurrency));
+  }, [draft, settingsQuery.data]);
+
+  const save = useMutation({
+    mutationFn: (concurrency: number) =>
+      api<AiSettings>('/api/ai-settings', { method: 'PUT', body: { concurrency } }),
+    onSuccess: (saved) => {
+      setDraft(String(saved.concurrency));
+      setError(null);
+      setFeedback(
+        `Up to ${saved.concurrency} AI attempt${saved.concurrency === 1 ? '' : 's'} can run at once. The change is active now.`,
+      );
+      queryClient.setQueryData(['ai-settings'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['ai-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['workers'] });
+      void queryClient.invalidateQueries({ queryKey: ['system'] });
+    },
+    onError: (err) => {
+      setFeedback(null);
+      setError(errorMessage(err));
+    },
+  });
+
+  const trimmed = draft.trim();
+  const next = Number(trimmed);
+  const valid =
+    trimmed !== '' && Number.isInteger(next) && next >= 1 && next <= MAX_AI_CONCURRENCY;
+
+  const onSave = () => {
+    setError(null);
+    setFeedback(null);
+    if (!valid) {
+      setError(`Enter a whole number between 1 and ${MAX_AI_CONCURRENCY}.`);
+      return;
+    }
+    save.mutate(next);
+  };
+
+  const onDiscard = () => {
+    setError(null);
+    setFeedback(null);
+    void settingsQuery.refetch().then((result) => {
+      if (result.data) setDraft(String(result.data.concurrency));
+    });
+  };
+
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>AI concurrency</h2>
+        <span className="muted small">Applies immediately</span>
+      </div>
+      <p className="muted small">
+        The most AI attempts that may run at the same time across all projects. Each project
+        still runs one attempt at a time. Saving applies to the running coordinator without a
+        restart: raising the limit starts queued attempts right away, and lowering it lets
+        attempts already running finish before new ones start.
+      </p>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      {feedback && <InfoBanner>{feedback}</InfoBanner>}
+      {settingsQuery.isLoading ? (
+        <Loading label="Loading AI concurrency…" />
+      ) : settingsQuery.error ? (
+        <ErrorBanner message={errorMessage(settingsQuery.error)} />
+      ) : (
+        <>
+          <Field
+            label="Concurrent attempts"
+            hint={`Whole number from 1 to ${MAX_AI_CONCURRENCY}. Stored as ai.concurrency in config.yaml.`}
+          >
+            <input
+              type="number"
+              min={1}
+              max={MAX_AI_CONCURRENCY}
+              step={1}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setFeedback(null);
+              }}
+            />
+          </Field>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button primary"
+              disabled={save.isPending}
+              onClick={onSave}
+            >
+              {save.isPending ? 'Saving…' : 'Save AI concurrency'}
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={save.isPending || settingsQuery.isFetching}
+              onClick={onDiscard}
+            >
+              {settingsQuery.isFetching ? 'Loading…' : 'Discard changes'}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const runtimes = useRuntimes();
   const system = useSystem();
@@ -558,7 +681,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, environment variables, and Assistant defaults."
+        subtitle="Provider credentials, endpoints, AI concurrency, environment variables, and Assistant defaults."
       />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
@@ -681,6 +804,8 @@ export function SettingsPage() {
         ) : null}
 
       <AssistantDefaultsCard />
+
+      <AiConcurrencyCard />
 
       <div className="card">
         <div className="card-head">

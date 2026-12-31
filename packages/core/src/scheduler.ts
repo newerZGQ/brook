@@ -107,6 +107,25 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
   constructor(private readonly options: SchedulerOptions) {}
 
+  /** Current global attempt limit. */
+  get concurrency(): number {
+    return this.options.concurrency;
+  }
+
+  /**
+   * Change the global attempt limit while the coordinator is running. Raising it
+   * starts queued attempts immediately; lowering it never interrupts an attempt
+   * that already started and only keeps new ones from starting.
+   */
+  setConcurrency(concurrency: number): void {
+    if (!Number.isFinite(concurrency)) return;
+    const next = Math.max(1, Math.trunc(concurrency));
+    if (this.options.concurrency === next) return;
+    this.options.concurrency = next;
+    this.options.log?.('attempt concurrency changed', { concurrency: next });
+    this.pump();
+  }
+
   pause(): void {
     this.paused = true;
   }
