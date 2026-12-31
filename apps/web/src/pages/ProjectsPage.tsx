@@ -197,6 +197,34 @@ export function ProjectsPage() {
 }
 
 function ProjectCard({ project }: { project: ProjectSummary }) {
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+  };
+  const toggle = useMutation({
+    mutationFn: () =>
+      api<ProjectResponse>(
+        `/api/projects/${encodeURIComponent(project.id)}/${project.pausedAt ? 'resume' : 'pause'}`,
+        {
+          method: 'POST',
+          ifMatch: project.revision,
+          body: {},
+        },
+      ),
+    onSuccess: () => {
+      setActionError(null);
+      refresh();
+    },
+    onError: (err) => {
+      setActionError(errorMessage(err));
+      refresh();
+    },
+  });
+  const finished = project.status === 'passed' || project.status === 'failed';
+  const canToggle = Boolean(project.startedAt) && !finished;
+  const paused = Boolean(project.pausedAt);
   return (
     <div className="card project-card">
       <div className="project-card-head">
@@ -212,11 +240,15 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
         </div>
         <ProjectStatusBadge status={project.status} />
       </div>
+      {paused && (
+        <div className="muted small">Paused {relativeTime(project.pausedAt)} · running agents are paused</div>
+      )}
       {project.corrupt && (
         <div className="banner error">
           Workflow digest mismatch: this project is read-only until the copied workflow is restored.
         </div>
       )}
+      <ErrorBanner message={actionError} />
       <div className="project-meta">
         <span>Created {formatDateTime(project.createdAt)}</span>
         <span>
@@ -227,6 +259,16 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
         </span>
       </div>
       <div className="project-card-actions">
+        {canToggle && (
+          <button
+            type="button"
+            className={`button small${paused ? ' primary' : ''}`}
+            disabled={toggle.isPending}
+            onClick={() => toggle.mutate()}
+          >
+            {toggle.isPending ? 'Working…' : paused ? 'Resume' : 'Pause'}
+          </button>
+        )}
         <Link className="button" to={`/projects/${project.id}`}>
           Open project
         </Link>

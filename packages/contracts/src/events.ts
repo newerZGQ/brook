@@ -9,8 +9,12 @@ export type EventActor = z.infer<typeof actorSchema>;
 export const eventTypeSchema = z.enum([
   'project.created',
   'project.started',
+  'project.paused',
+  'project.resumed',
   'agent.started',
   'agent.phase_changed',
+  'agent.paused',
+  'agent.resumed',
   'agent.ai.attempt_started',
   'agent.ai.attempt_finished',
   'agent.ai.attempt_aborted_by_owner',

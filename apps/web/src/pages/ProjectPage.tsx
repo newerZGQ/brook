@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import ReactFlow, {
@@ -19,6 +19,7 @@ import {
   formatDateTime,
   InfoBanner,
   Loading,
+  Modal,
   AgentStatusBadge,
   PageHeader,
   PassMethodLabel,
@@ -113,8 +114,16 @@ function eventLabel(
       return 'Project created';
     case 'project.started':
       return 'Project started';
+    case 'project.paused':
+      return 'Project paused';
+    case 'project.resumed':
+      return 'Project resumed';
     case 'agent.started':
       return `Agent started${agent}`;
+    case 'agent.paused':
+      return `Agent paused${agent}`;
+    case 'agent.resumed':
+      return `Agent resumed${agent}`;
     case 'agent.phase_changed':
       return `Phase changed${agent}`;
     case 'agent.ai.attempt_started':
@@ -185,6 +194,13 @@ export function ProjectPage() {
   const project = useProject(projectId);
   const events = useEvents(projectId);
   const narrowLayout = useMediaQuery('(max-width: 760px)');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const refreshProject = () => {
+    void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    void queryClient.invalidateQueries({ queryKey: ['events', projectId] });
+  };
 
   const start = useMutation({
     mutationFn: () => {
@@ -221,6 +237,52 @@ export function ProjectPage() {
       void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['events', projectId] });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+    },
+  });
+
+  const pauseProject = useMutation({
+    mutationFn: () => {
+      if (!project.data) throw new Error('project not loaded');
+      return api<ProjectResponse>(`/api/projects/${projectId}/pause`, {
+        method: 'POST',
+        ifMatch: project.data.project.revision,
+        body: {},
+      });
+    },
+    onSuccess: refreshProject,
+    onError: refreshProject,
+  });
+
+  const resumeProject = useMutation({
+    mutationFn: () => {
+      if (!project.data) throw new Error('project not loaded');
+      return api<ProjectResponse>(`/api/projects/${projectId}/resume`, {
+        method: 'POST',
+        ifMatch: project.data.project.revision,
+        body: {},
+      });
+    },
+    onSuccess: refreshProject,
+    onError: refreshProject,
+  });
+
+  const deleteProject = useMutation({
+    mutationFn: () => {
+      if (!project.data) throw new Error('project not loaded');
+      return api<{ deleted: boolean; projectId: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        { method: 'DELETE', body: { confirm: true } },
+      );
+    },
+    onSuccess: () => {
+      setConfirmDelete(false);
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversation'] });
+      navigate('/projects');
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -271,6 +333,9 @@ export function ProjectPage() {
   const loopingSegments = loops.filter((loop) => loop.count > 1);
   const canStart =
     !meta.started_at && !corrupt && Object.values(agentStates).every((n) => n.status === 'not_run');
+  const paused = Boolean(meta.paused_at);
+  const finished = status === 'passed' || status === 'failed';
+  const canPause = Boolean(meta.started_at) && !paused && !finished;
 
   const sortedEvents = [...(events.data ?? [])].sort((a, b) => b.seq - a.seq).slice(0, 20);
 
@@ -302,6 +367,33 @@ export function ProjectPage() {
                 {start.isPending ? 'Starting…' : 'Start project'}
               </button>
             )}
+            {canPause && (
+              <button
+                type="button"
+                className="button"
+                disabled={pauseProject.isPending || corrupt}
+                onClick={() => pauseProject.mutate()}
+              >
+                {pauseProject.isPending ? 'Pausing…' : 'Pause project'}
+              </button>
+            )}
+            {paused && (
+              <button
+                type="button"
+                className="button primary"
+                disabled={resumeProject.isPending}
+                onClick={() => resumeProject.mutate()}
+              >
+                {resumeProject.isPending ? 'Resuming…' : 'Resume project'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="button danger"
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete project
+            </button>
           </>
         }
       />
@@ -318,6 +410,9 @@ export function ProjectPage() {
       )}
       <ErrorBanner message={start.error ? errorMessage(start.error) : null} />
       <ErrorBanner message={stopLoop.error ? errorMessage(stopLoop.error) : null} />
+      <ErrorBanner message={pauseProject.error ? errorMessage(pauseProject.error) : null} />
+      <ErrorBanner message={resumeProject.error ? errorMessage(resumeProject.error) : null} />
+      <ErrorBanner message={deleteProject.error ? errorMessage(deleteProject.error) : null} />
       {corrupt && (
         <div className="banner error">
           This project&apos;s workflow file was changed after creation, so it is locked. Restore it or create a
@@ -327,6 +422,12 @@ export function ProjectPage() {
       {!meta.started_at && !corrupt && (
         <InfoBanner>
           Start the project to begin at the first step. AI work starts automatically.
+        </InfoBanner>
+      )}
+      {paused && (
+        <InfoBanner>
+          Project paused {meta.paused_at ? formatDateTime(meta.paused_at) : ''}. Running agents were
+          interrupted and continue from where they stopped when you resume the project.
         </InfoBanner>
       )}
       <div className="project-stats">
@@ -342,10 +443,43 @@ export function ProjectPage() {
           <span className="stat-label">Running / Failed</span>
           <span>
             {Object.values(agentStates).filter((n) => n.status === 'running').length} running ·{' '}
+            {Object.values(agentStates).filter((n) => n.status === 'paused').length} paused ·{' '}
             {Object.values(agentStates).filter((n) => n.status === 'failed').length} failed
           </span>
         </div>
       </div>
+
+      {confirmDelete && (
+        <Modal
+          title="Delete project permanently?"
+          onClose={() => setConfirmDelete(false)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button danger"
+                disabled={deleteProject.isPending}
+                onClick={() => deleteProject.mutate()}
+              >
+                {deleteProject.isPending ? 'Deleting…' : 'Delete permanently'}
+              </button>
+            </>
+          }
+        >
+          <p>
+            Deleting <strong>{meta.name}</strong> stops every running agent and permanently removes
+            the project directory: its workflow copy, progress, records, artifacts, inputs and
+            workspace files. Conversation links to this project are cleaned up too.
+          </p>
+          <p className="muted small">
+            This cannot be undone. A Git worktree created for the project, if any, is removed while
+            its branch and commits stay in the repository.
+          </p>
+        </Modal>
+      )}
 
       {loopingSegments.length > 0 && (
         <div className="card">

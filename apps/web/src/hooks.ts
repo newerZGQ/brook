@@ -342,6 +342,21 @@ export function useCreateConversation() {
   });
 }
 
+export function useDeleteConversation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (conversationId: string) =>
+      api<{ deleted: boolean; conversationId: string; projects: string[] }>(
+        `/api/conversations/${encodeURIComponent(conversationId)}`,
+        { method: 'DELETE', body: {} },
+      ),
+    onSuccess: (_result, conversationId) => {
+      queryClient.removeQueries({ queryKey: ['conversation', conversationId] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    },
+  });
+}
+
 export function useContextView() {
   return useQuery({
     queryKey: ['context'],

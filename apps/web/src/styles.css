@@ -680,6 +680,12 @@ p:last-child {
   border-color: #bfdbfe;
 }
 
+.status-paused {
+  background: var(--amber-soft);
+  color: #92400e;
+  border-color: #fde68a;
+}
+
 .status-passed {
   background: var(--green-soft);
   color: #065f46;
@@ -1229,6 +1235,11 @@ textarea:focus {
 .flow-agent.flow-running {
   border-color: #60a5fa;
   background: #eff6ff;
+}
+
+.flow-agent.flow-paused {
+  border-color: #f59e0b;
+  background: #fffbeb;
 }
 
 .flow-agent.flow-passed {
@@ -2821,6 +2832,37 @@ textarea:focus {
 .conversations-list-item.selected {
   background: var(--primary-soft);
   border-color: #bfdbfe;
+}
+
+.conversations-list-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border-radius: 8px;
+}
+
+.conversations-list-row .conversations-list-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.conversations-list-delete {
+  flex-shrink: 0;
+  margin-top: 6px;
+  opacity: 0.55;
+}
+
+.conversations-list-row:hover .conversations-list-delete,
+.conversations-list-delete:focus-visible {
+  opacity: 1;
+}
+
+.conversations-list-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  flex-shrink: 0;
 }
 
 .conversations-list-title {

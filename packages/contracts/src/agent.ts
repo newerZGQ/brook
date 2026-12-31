@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const agentStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
+export const agentStatusSchema = z.enum(['not_run', 'running', 'paused', 'passed', 'failed']);
 export type AgentStatus = z.infer<typeof agentStatusSchema>;
 
 export const agentPhaseSchema = z.enum([
@@ -52,6 +52,23 @@ export const agentAiStateSchema = z.object({
   active_attempt_id: z.string().nullable().default(null),
 });
 export type AgentAiState = z.infer<typeof agentAiStateSchema>;
+
+/**
+ * Information kept while an agent is paused because its project was paused.
+ * A paused agent is not failed: resuming the project restores the agent to
+ * `running` in the same round and continues from the interrupted attempt.
+ */
+export const agentPausedInfoSchema = z.object({
+  /** When the pause interrupted this agent. */
+  at: z.string(),
+  /** Phase the agent had before the pause. */
+  phase: agentPhaseSchema.nullable().default(null),
+  /** True when a running AI attempt was interrupted instead of only waiting. */
+  interrupted_attempt: z.boolean().default(false),
+  /** Runtime session id reported by the interrupted attempt, when known. */
+  session_ref: z.string().nullable().default(null),
+});
+export type AgentPausedInfo = z.infer<typeof agentPausedInfoSchema>;
 
 export const coordinatorDecisionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -108,6 +125,13 @@ export const agentStateSchema = z.object({
   coordinator: coordinatorAgentStateSchema.default({}),
   /** Optional runtime note for the target of the next retry attempt. */
   retry_note: z.string().nullable().default(null),
+  /** Present while the agent is paused by a paused project. */
+  paused: agentPausedInfoSchema.nullable().default(null),
+  /**
+   * Runtime session to resume for the next attempt of the current round. Set
+   * when a pause interrupts an attempt so resume continues instead of restarting.
+   */
+  resume_session_ref: z.string().nullable().default(null),
   last_decision: lastDecisionSchema.nullable().optional(),
   updated_at: z.string(),
 });
@@ -116,6 +140,7 @@ export type AgentState = z.infer<typeof agentStateSchema>;
 export const agentStatusLabels: Record<AgentStatus, string> = {
   not_run: 'Not run',
   running: 'Running',
+  paused: 'Paused',
   passed: 'Passed',
   failed: 'Failed',
 };

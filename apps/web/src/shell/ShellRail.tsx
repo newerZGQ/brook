@@ -19,6 +19,10 @@ export interface ShellRailProps {
   creating: boolean;
   createError: string | null;
   onDismissCreateError: () => void;
+  onDeleteConversation: (id: string) => void;
+  deletingConversationId: string | null;
+  deleteConversationError: string | null;
+  onDismissDeleteConversationError: () => void;
   /** FR-10: true renders the <=64px icon rail. */
   collapsed: boolean;
   onToggleCollapsed: () => void;
@@ -42,6 +46,10 @@ export function ShellRail({
   creating,
   createError,
   onDismissCreateError,
+  onDeleteConversation,
+  deletingConversationId,
+  deleteConversationError,
+  onDismissDeleteConversationError,
   collapsed,
   onToggleCollapsed,
   moreOpen,
@@ -160,6 +168,10 @@ export function ShellRail({
           creating={creating}
           createError={createError}
           onDismissCreateError={onDismissCreateError}
+          onDelete={onDeleteConversation ? (conversation) => onDeleteConversation(conversation.id) : undefined}
+          deletingId={deletingConversationId}
+          deleteError={deleteConversationError}
+          onDismissDeleteError={onDismissDeleteConversationError}
           toolbar={
             <ConversationSearch value={query} onChange={setQuery} inputRef={searchInputRef} />
           }

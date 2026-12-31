@@ -32,6 +32,17 @@ export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 
 export const actionBodySchema = z.object({}).strict();
 
+/**
+ * Body of DELETE /api/projects/:id. Deleting a project is irreversible, so the
+ * request must carry an explicit confirmation: `confirm: true` or the project id.
+ */
+export const deleteProjectBodySchema = z
+  .object({
+    confirm: z.union([z.literal(true), z.string().min(1)]),
+  })
+  .strict();
+export type DeleteProjectInput = z.infer<typeof deleteProjectBodySchema>;
+
 export const approveBodySchema = z.object({ comment: z.string().optional() }).default({});
 export const rejectBodySchema = z.object({ comment: z.string().optional() }).default({});
 export const retryBodySchema = z.object({ note: z.string().optional() }).default({});

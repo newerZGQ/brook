@@ -42,6 +42,8 @@ export const projectSchema = z.object({
   copied_at: z.string(),
   workflow_sha256: z.string(),
   revision: z.number().int().nonnegative().default(0),
+  /** Set while the project is paused; persisted so the pause survives restarts. */
+  paused_at: z.string().nullable().default(null),
   /** Application-level skills resolved and copied when the project was created. */
   skill_snapshots: z.array(projectSkillSnapshotSchema).default([]),
   /** Application-level MCP server definitions resolved and frozen when the project was created. */
@@ -49,7 +51,7 @@ export const projectSchema = z.object({
 });
 export type ProjectMeta = z.infer<typeof projectSchema>;
 
-export const projectStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);
+export const projectStatusSchema = z.enum(['not_run', 'running', 'paused', 'passed', 'failed']);
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 
 export const loopStatusSchema = z.enum(['not_run', 'running', 'passed', 'failed']);

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Codex } from '@openai/codex-sdk';
+import { Codex, type ThreadOptions } from '@openai/codex-sdk';
 import { HealthCache, preflightMcpServers } from '@brook/agent-adapter-kit';
 import {
   AGENT_PROTOCOL_VERSION,
@@ -259,7 +259,7 @@ export class CodexAgentRuntime implements AgentRuntime {
       ...(config ? { config: config as never } : {}),
       ...(this.options.configOverrides ? { configOverrides: this.options.configOverrides } : {}),
     });
-    const thread = codex.startThread({
+    const threadOptions: ThreadOptions = {
       workingDirectory: request.materials.workspaceDir,
       skipGitRepoCheck: this.options.skipGitRepoCheck ?? true,
       sandboxMode:
@@ -270,7 +270,12 @@ export class CodexAgentRuntime implements AgentRuntime {
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort as never } : {}),
-    });
+    };
+    // A resumed attempt continues the interrupted runtime session of the same
+    // round instead of starting a fresh thread.
+    const thread = request.sessionRef
+      ? codex.resumeThread(request.sessionRef, threadOptions)
+      : codex.startThread(threadOptions);
 
     try {
       const turn = await thread.run(renderPrompt(request), { signal: host.signal });
