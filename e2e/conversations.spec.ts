@@ -516,3 +516,159 @@ test('opening a conversation lands on the newest message (scrolls to the bottom)
   );
   await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeLessThanOrEqual(2);
 });
+
+/** Append an open recommendation with `candidates` entries to a conversation. */
+async function seedRecommendation(
+  request: APIRequestContext,
+  conversationId: string,
+  candidates: number,
+): Promise<void> {
+  const workflowResponse = await request.get('/api/components/workflow/requirements-development');
+  expect(workflowResponse.ok()).toBeTruthy();
+  const workflow = (await workflowResponse.json()) as {
+    id: string;
+    name: string;
+    revision: number;
+  };
+  const recommendation = {
+    id: 'rec-e2e-mobile-001',
+    at: new Date().toISOString(),
+    status: 'open',
+    candidates: Array.from({ length: candidates }, (_, index) => ({
+      kind: 'workflow',
+      id: workflow.id,
+      name: index === 0 ? workflow.name : `${workflow.name} ${index + 1}`,
+      revision: workflow.revision,
+      reason: `Candidate ${index + 1} for the mobile layout check. ${'Please review the requested workflow. '.repeat(3)}`,
+      entry_inputs: [],
+      entry_inputs_status: 'ok',
+    })),
+  };
+  await fs.appendFile(
+    path.join(APP_DATA, 'conversations', conversationId, 'recommendations.jsonl'),
+    `${JSON.stringify(recommendation)}\n`,
+    'utf8',
+  );
+}
+
+/** Append a long-titled unanswered conversation: user, assistant, then a trailing user message. */
+async function seedUnansweredLongTitle(conversationId: string): Promise<void> {
+  const now = Date.now();
+  const messages = [
+    {
+      role: 'user',
+      text: 'Please review the mobile conversation layout and report anything that looks off on a narrow screen',
+      at: new Date(now).toISOString(),
+    },
+    { role: 'assistant', text: 'Here is a recommendation.', at: new Date(now + 1000).toISOString() },
+    { role: 'user', text: 'Please suggest a workflow', at: new Date(now + 2000).toISOString() },
+  ];
+  const file = path.join(APP_DATA, 'conversations', conversationId, 'messages.jsonl');
+  await fs.appendFile(file, `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`, 'utf8');
+}
+
+test('at 390px the conversation page hides the page title and clamps a long title to two lines', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await seedTranscript(conversation.id, 'mobile-title', 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  await expect(page.locator('.conversations-page .page-header')).toBeHidden();
+  await expect(page.locator('.conversations-page h1')).toBeHidden();
+
+  const title = page.locator('.conversation-head h2');
+  await expect(title).toBeVisible();
+  await expect(title).toContainText('mobile-title-1 question');
+  const metrics = await title.evaluate((element) => {
+    const style = window.getComputedStyle(element);
+    return {
+      height: element.getBoundingClientRect().height,
+      lineHeight: Number.parseFloat(style.lineHeight),
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    };
+  });
+  expect(metrics.lineHeight).toBeGreaterThan(0);
+  expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight * 2 + 1);
+  // The 64-character title is longer than two lines at 390px, so it is actually clamped.
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  await expect(title).toHaveAttribute('title', /mobile-title-1 question/);
+});
+
+test('at 1440px the conversation page keeps its page header and single-line title', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await seedTranscript(conversation.id, 'desktop-title', 1);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  await expect(page.locator('.conversations-page .page-header')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toBeVisible();
+  const title = page.locator('.conversation-head h2');
+  await expect(title).toBeVisible();
+  const metrics = await title.evaluate((element) => {
+    const style = window.getComputedStyle(element);
+    return {
+      height: element.getBoundingClientRect().height,
+      lineHeight: Number.parseFloat(style.lineHeight),
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    };
+  });
+  expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight + 1);
+  expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight + 1);
+});
+
+test('mobile reminder card and warning banner never push the composer off screen', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await seedRecommendation(request, conversation.id, 3);
+  await seedUnansweredLongTitle(conversation.id);
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 720, height: 640 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/conversations/${conversation.id}`);
+
+    await expect(page.locator('.recommendation-card')).toBeVisible();
+    await expect(page.locator('.banner.warning')).toBeVisible();
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    const boxes = await page.evaluate(() => {
+      const composer = document.querySelector('.agent-composer')!.getBoundingClientRect();
+      const transcript = document.querySelector('.agent-messages')!.getBoundingClientRect();
+      return {
+        composerBottom: composer.bottom,
+        transcriptHeight: transcript.height,
+        innerHeight: window.innerHeight,
+      };
+    });
+    expect(boxes.transcriptHeight).toBeGreaterThan(0);
+    expect(boxes.composerBottom).toBeLessThanOrEqual(boxes.innerHeight + 1);
+  }
+
+  // The reminders still leave a working composer on a phone-sized screen.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/conversations/${conversation.id}`);
+  await composer.fill('does the composer still work');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(page.locator('.agent-message').last()).toContainText(
+    'Simulated reply to: does the composer still work',
+  );
+  await expect(composer).toHaveValue('');
+});
