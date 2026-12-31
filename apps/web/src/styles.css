@@ -436,7 +436,7 @@ p:last-child {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin: -16px -12px 10px;
+  margin: 0 -12px 10px;
   padding: 10px 12px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
@@ -3264,7 +3264,9 @@ textarea:focus {
 
 @media (max-width: 760px) {
   :root {
-    --shell-content-pad: 16px 12px 28px;
+    /* The narrow toolbar is the first child of .shell-middle and owns the top edge:
+       a top padding here would clamp the sticky toolbar below the viewport top. */
+    --shell-content-pad: 0 12px 28px;
   }
 
   .app-shell,

@@ -371,6 +371,77 @@ test('at 720px both sidebars become mutually exclusive drawers', async ({ page, 
   await expect(listButton).toBeFocused();
 });
 
+test('at 390px the narrow toolbar sits flush against the top of the viewport on every route', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const toolbar = page.locator('.shell-toolbar');
+
+  for (const path of ['/projects', '/mcp', '/conversations']) {
+    await page.goto(path);
+    await expect(toolbar).toBeVisible();
+    const box = await toolbar.boundingBox();
+    expect(box).not.toBeNull();
+    // No blank strip above the toolbar: it starts at y = 0 on every route, not only on
+    // the conversation routes where `.shell-middle.is-conversation` removes the padding.
+    expect(box!.y).toBe(0);
+  }
+});
+
+test('at 390px the narrow toolbar stays sticky at the top while the route content scrolls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.goto('/projects');
+  const toolbar = page.locator('.shell-toolbar');
+  const toolbarBox = await toolbar.boundingBox();
+  expect(toolbarBox).not.toBeNull();
+  expect(toolbarBox!.y).toBe(0);
+
+  const outletBox = await page.locator('.shell-outlet').boundingBox();
+  expect(outletBox).not.toBeNull();
+  // The route content starts below the toolbar instead of being pushed down by a blank band.
+  expect(outletBox!.y).toBeGreaterThanOrEqual(toolbarBox!.y + toolbarBox!.height);
+
+  await page.evaluate(() => {
+    const outlet = document.querySelector('.shell-outlet');
+    if (!outlet) throw new Error('missing .shell-outlet');
+    const spacer = document.createElement('div');
+    spacer.style.height = '2000px';
+    outlet.appendChild(spacer);
+    const middle = document.querySelector('.shell-middle');
+    if (middle) middle.scrollTop = 400;
+  });
+  await expect
+    .poll(async () => page.evaluate(() => document.querySelector('.shell-middle')?.scrollTop ?? 0))
+    .toBeGreaterThan(0);
+
+  const scrolledBox = await toolbar.boundingBox();
+  expect(scrolledBox).not.toBeNull();
+  expect(scrolledBox!.y).toBe(0);
+});
+
+test('at 390px the conversation list drawer opens under the flush toolbar without covering its header', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/projects');
+  const toolbar = page.locator('.shell-toolbar');
+  const listButton = page.getByRole('button', { name: 'Conversation list' });
+  await listButton.click();
+  const dialog = page.getByRole('dialog', { name: 'Conversations' });
+  await expect(dialog).toBeVisible();
+
+  const toolbarBox = await toolbar.boundingBox();
+  const brandBox = await dialog.locator('.shell-brand').boundingBox();
+  expect(toolbarBox).not.toBeNull();
+  expect(brandBox).not.toBeNull();
+  expect(toolbarBox!.y).toBe(0);
+  // The drawer header content starts below the toolbar, so the toolbar neither leaves a
+  // blank strip above itself nor covers the conversation list's brand row.
+  expect(brandBox!.y).toBeGreaterThanOrEqual(toolbarBox!.y + toolbarBox!.height);
+});
+
 test('More is a modal sheet at 720px and restores focus to its toolbar trigger', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 1000 });
   await page.goto('/conversations');
