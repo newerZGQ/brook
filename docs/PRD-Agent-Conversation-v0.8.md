@@ -79,6 +79,10 @@ revision 冲突、impact token 和状态机前置条件。
   New conversation 入口。
 - 发送消息后立即显示 user 消息和“Agent is working…”；会话面板在 `running` 时轮询详情并用
   全局 SSE 的 `conversation.changed` 事件刷新。不显示或保存工具轨迹。
+- 打开任一会话（点击会话列表、直接访问 `/conversations/:conversationId` 或在新会话里发出
+  首条消息后）时，消息区直接停在**最新**的一条消息，不做滚动动画，也不会先闪出最早的一条。
+  会话打开期间到达的新消息与“Agent is working…”只在用户仍停留在底部时跟随滚动；用户向上
+  翻看历史时不会被拉回底部。
 - 输入框禁用至 turn 完成；**Stop** 调用取消接口。刷新页面时如果服务进程仍在，可以继续看到
   running 状态；服务进程重启后，未回复的最后一条 user 消息会被标记为 **unanswered**。
 - 失败消息（runtime 不可用、session 丢失、provider 错误等）只在本进程内存中显示。重启后
@@ -356,6 +360,8 @@ model/provider/reasoning effort 时，如果会话运行在配置的默认 runti
 - `apps/web/src/pages/conversations/ConversationList.tsx` — 左侧常驻会话栏里的会话列表
   （新建、搜索、时间分组）。
 - `apps/web/src/pages/conversations/ConversationPanel.tsx` — 会话面板（消息 / 停止 / 轮询 / 输入区）。
+- `apps/web/src/pages/conversations/ConversationMessages.tsx` — 消息区（Markdown 渲染与打开会话
+  即定位到最新一条消息的滚动行为）。
 - `apps/web/src/shell/AppShell.tsx` — 三栏 app shell（左会话栏、中路由内容、右可收起 Sidebar、
   窄屏抽屉与 More 导航面板）。
 - `apps/web/src/App.tsx` — 路由表与 layout route；挂载 AppShell。
@@ -370,3 +376,5 @@ model/provider/reasoning effort 时，如果会话运行在配置的默认 runti
   workspace-write/additionalWritableRoots 与无效路径拒绝。
 - `packages/adapters/codex/test/adapter.test.ts` — 新线程/恢复线程、read-only/禁 shell 配置、
   MCP env_vars、操作说明只在首轮输入。
+- `e2e/conversations.spec.ts` — 会话中心端到端：打开/切换会话后消息区位于最新一条（底部），
+  上翻历史保持不动。

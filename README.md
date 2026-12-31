@@ -755,6 +755,11 @@ Conversation storage is deliberately small:
   on every page. It picks a conversation from the selector, creates a new one, shows the
   final message transcript, polls while `running`, and offers Send / Stop. It does not show
   tool traces (there is nowhere to read them from).
+- **The transcript opens on the newest message.** Selecting a conversation places the
+  transcript viewport at the bottom before the first paint, so the latest turn is what the
+  owner sees instead of the oldest one. Updates that arrive while the conversation is open
+  (new turns, the running indicator) only follow the bottom while the reader has not scrolled
+  up; reading back through earlier messages is never pulled down.
 
 The title is derived from the first user message; there is no rename/delete UI yet. A session
 can be continued from its files after a server restart as long as the selected runtime's

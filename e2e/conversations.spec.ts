@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator } from '@playwright/test';
 
 const APP_DATA = path.resolve('tmp/e2e-app-data');
 
@@ -48,6 +48,40 @@ async function setConversationProjects(conversationId: string, ids: string[]): P
   }
   const block = ids.length > 0 ? ['projects:', ...ids.map((id) => `  - ${id}`)] : ['projects: []'];
   await fs.writeFile(file, `${kept.join('\n').trimEnd()}\n${block.join('\n')}\n`, 'utf8');
+}
+
+/**
+ * Append a long user/assistant transcript straight to `messages.jsonl` so a
+ * conversation overflows its transcript viewport without running a model turn.
+ */
+async function seedTranscript(conversationId: string, label: string, turns: number): Promise<void> {
+  const file = path.join(APP_DATA, 'conversations', conversationId, 'messages.jsonl');
+  const base = Date.parse('2026-12-31T00:00:00.000Z');
+  const lines: string[] = [];
+  for (let index = 1; index <= turns; index += 1) {
+    const at = new Date(base + index * 1000).toISOString();
+    lines.push(
+      JSON.stringify({
+        role: 'user',
+        text: `${label}-${index} question: ${'please review this long transcript '.repeat(4)}`,
+        at,
+      }),
+      JSON.stringify({
+        role: 'assistant',
+        text: `${label}-${index} answer: ${'details of the review follow here '.repeat(6)}`,
+        at,
+      }),
+    );
+  }
+  await fs.appendFile(file, `${lines.join('\n')}\n`, 'utf8');
+}
+
+/** Distance (px) between the transcript viewport bottom and its scrolled-to position. */
+async function transcriptBottomGap(transcript: Locator): Promise<{ gap: number; overflow: number }> {
+  return transcript.evaluate((element) => ({
+    gap: element.scrollHeight - element.scrollTop - element.clientHeight,
+    overflow: element.scrollHeight - element.clientHeight,
+  }));
 }
 
 test('root redirects to the conversation center with a conversation list', async ({ page }) => {
@@ -435,4 +469,50 @@ test('the feed still renders when /api/projects fails (AC-5)', async ({ page, re
   await expect(item.locator('.conversations-list-title')).not.toBeEmpty();
   // The failure is silent: no error banner on the conversation center.
   await expect(page.locator('.banner.error')).toHaveCount(0);
+});
+
+test('opening a conversation lands on the newest message (scrolls to the bottom)', async ({
+  page,
+  request,
+}) => {
+  const older = await createConversationViaApi(request);
+  const newer = await createConversationViaApi(request);
+  await seedTranscript(older.id, 'alpha', 30);
+  await seedTranscript(newer.id, 'beta', 30);
+
+  await page.goto(`/conversations/${older.id}`);
+  const transcript = page.locator('.conversation-messages');
+  await expect(transcript.locator('.agent-message')).toHaveCount(60);
+  // The transcript overflows its viewport, so the scroll position below is meaningful.
+  await expect
+    .poll(async () => (await transcriptBottomGap(transcript)).overflow)
+    .toBeGreaterThan(200);
+  await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeLessThanOrEqual(2);
+  await expect(transcript.locator('.agent-message').last()).toContainText('alpha-30 answer');
+  await expect(transcript.locator('.agent-message').last()).toBeInViewport();
+
+  // Scrolling up to read earlier messages still works.
+  await transcript.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeGreaterThan(200);
+
+  // Clicking another conversation in the rail also opens at that conversation's newest message.
+  await page.locator(`.conversations-list-item[href="/conversations/${newer.id}"]`).click();
+  await page.waitForURL(`**/conversations/${newer.id}`);
+  await expect(transcript.locator('.agent-message').last()).toContainText('beta-30 answer');
+  await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeLessThanOrEqual(2);
+  await expect(transcript.locator('.agent-message').last()).toBeInViewport();
+
+  // Sending while scrolled up also lands on the newest message instead of staying behind.
+  await transcript.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeGreaterThan(200);
+  await page.getByLabel('Message').fill('a brand new question');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(transcript.locator('.agent-message').last()).toContainText(
+    'Simulated reply to: a brand new question',
+  );
+  await expect.poll(async () => (await transcriptBottomGap(transcript)).gap).toBeLessThanOrEqual(2);
 });
