@@ -2839,6 +2839,12 @@ textarea:focus {
   color: var(--muted);
 }
 
+/* A related project running — kept visually apart from the conversation's own
+   `running` badge (which has a solid border). */
+.conversations-list-meta .badge.conversations-list-project-running {
+  border-style: dashed;
+}
+
 .conversations-list-target {
   font-size: 11px;
   white-space: nowrap;

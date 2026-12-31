@@ -56,10 +56,26 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-export function useProjects() {
+/** Poll cadence while a conversation's related project is running. */
+export const RUNNING_PROJECT_POLL_INTERVAL_MS = 1000;
+
+export interface UseProjectsOptions {
+  /**
+   * Optional conditional polling: called with the latest project summaries and
+   * returns the next poll interval in ms, or `false` to stop polling. Omit to
+   * keep `GET /api/projects` un-polled.
+   */
+  refetchInterval?: (projects: readonly ProjectSummary[]) => number | false;
+}
+
+export function useProjects(options: UseProjectsOptions = {}) {
+  const { refetchInterval } = options;
   return useQuery({
     queryKey: ['projects'],
     queryFn: async () => (await api<{ projects: ProjectSummary[] }>('/api/projects')).projects,
+    refetchInterval: refetchInterval
+      ? (query) => (query.state.data ? refetchInterval(query.state.data) : false)
+      : false,
   });
 }
 
