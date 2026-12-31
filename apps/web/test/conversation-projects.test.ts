@@ -102,7 +102,7 @@ describe('runningProjectBadge (AC-1 / AC-2 / AC-3)', () => {
   it('names the single running project and says it is a related project', () => {
     const badge = runningProjectBadge([projects[1]]);
     expect(badge).toEqual({
-      text: '1 running project',
+      count: 1,
       label: '1 related project is running: Beta',
     });
   });
@@ -113,7 +113,7 @@ describe('runningProjectBadge (AC-1 / AC-2 / AC-3)', () => {
       { id: 'prj_f', name: 'Zeta', status: 'running' },
     ]);
     expect(badge).toEqual({
-      text: '2 running projects',
+      count: 2,
       label: '2 related projects are running: Beta, Zeta',
     });
   });

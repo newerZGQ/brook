@@ -64,8 +64,8 @@ export function hasRunningConversationProject(
 }
 
 export interface RunningProjectBadge {
-  /** Short badge copy in the feed meta row, e.g. `1 running project`. */
-  text: string;
+  /** How many related projects are running; the feed shows it when > 1. */
+  count: number;
   /** Full explanation for `title` / `aria-label`, including the project names. */
   label: string;
 }
@@ -81,7 +81,7 @@ export function runningProjectBadge(
   if (count === 0) return null;
   const names = running.map((project) => project.name).join(', ');
   return {
-    text: `${count} running project${count === 1 ? '' : 's'}`,
+    count,
     label:
       count === 1
         ? `1 related project is running: ${names}`

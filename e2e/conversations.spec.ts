@@ -412,14 +412,16 @@ test('a feed item hints when a related project is running (AC-1 / AC-2 / AC-4)',
   await expect(item).toBeVisible();
   await expect(badge).toHaveCount(0);
 
-  // Reload with both related projects running: the badge counts and names them.
+  // Reload with both related projects running: the icon badge counts and names them.
   projects = [
     { id: first.id, name: first.name, status: 'running' },
     { id: second.id, name: second.name, status: 'running' },
   ];
   await page.reload();
   await expect(badge).toBeVisible();
-  await expect(badge).toHaveText('2 running projects');
+  // Icon-only indicator: an icon plus the running count, no running copy.
+  await expect(badge.locator('svg')).toHaveCount(1);
+  await expect(badge).toHaveText('2');
   await expect(badge).toHaveAttribute(
     'aria-label',
     '2 related projects are running: E2E Running Project One, E2E Running Project Two',
@@ -428,16 +430,16 @@ test('a feed item hints when a related project is running (AC-1 / AC-2 / AC-4)',
     'title',
     '2 related projects are running: E2E Running Project One, E2E Running Project Two',
   );
-  // It is distinguishable from the conversation's own `running` badge, which is absent.
-  await expect(item.locator('.badge.status-running')).toHaveCount(1);
-  await expect(item.locator('.badge.status-running', { hasText: /^running$/ })).toHaveCount(0);
+  // It is distinguishable from the conversation's own running icon, which is absent.
+  await expect(item.locator('.conversations-list-running')).toHaveCount(1);
+  await expect(item.locator('.conversations-list-session-running')).toHaveCount(0);
 
   // Polling: the hint follows project status changes without reloading the page.
   projects = [
     { id: first.id, name: first.name, status: 'passed' },
     { id: second.id, name: second.name, status: 'running' },
   ];
-  await expect(badge).toHaveText('1 running project');
+  await expect(badge).toHaveText('');
   await expect(badge).toHaveAttribute(
     'aria-label',
     '1 related project is running: E2E Running Project Two',

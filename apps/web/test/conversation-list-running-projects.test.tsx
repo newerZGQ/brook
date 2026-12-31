@@ -109,34 +109,50 @@ function metaOf(html: string, conversationId: string): string {
 }
 
 describe('ConversationList related-project running hint (AC-1 / AC-2 / AC-3)', () => {
-  it('shows a distinguishable badge for one running related project (AC-1)', () => {
+  it('shows an icon-only badge for one running related project (AC-1)', () => {
     const target = conversation('conv-list0001', { projects: ['prj_b'] });
     const { html } = renderFeed([target], { projects: Object.values(PROJECTS) });
     const meta = metaOf(html, target.id);
-    expect(meta).toContain('>1 running project</span>');
     expect(meta).toContain('title="1 related project is running: Beta"');
     expect(meta).toContain('aria-label="1 related project is running: Beta"');
     expect(meta).toContain(
-      'class="badge status-running conversations-list-project-running"',
+      'class="badge status-running conversations-list-running conversations-list-project-running"',
     );
-    // Only the related-project hint is shown: the assistant is not running.
-    expect(meta).not.toMatch(/>running</);
+    // The badge draws an icon and no running copy: the meta row stays short.
+    expect(meta).toContain('conversations-list-running-icon');
+    expect(meta).not.toContain('running project<');
+    expect(meta).not.toContain('conversations-list-running-count');
+    // Only the related-project indicator is shown: the conversation is not running.
+    expect(meta).not.toContain('conversations-list-session-running');
   });
 
   it('counts every running related project and lists their names (AC-2)', () => {
     const target = conversation('conv-list0002', { projects: ['prj_b', 'prj_a', 'prj_z'] });
     const { html } = renderFeed([target], { projects: Object.values(PROJECTS) });
     const meta = metaOf(html, target.id);
-    expect(meta).toContain('>2 running projects</span>');
     expect(meta).toContain('aria-label="2 related projects are running: Beta, Zeta"');
+    // More than one running project is still readable at a glance as an icon + count.
+    expect(meta).toContain(
+      '<span class="conversations-list-running-count" aria-hidden="true">2</span>',
+    );
   });
 
-  it('keeps the assistant running badge apart from the related-project hint', () => {
+  it('keeps the conversation running icon apart from the related-project icon', () => {
     const target = conversation('conv-list0003', { projects: ['prj_b'], running: true });
     const { html } = renderFeed([target], { projects: Object.values(PROJECTS) });
     const meta = metaOf(html, target.id);
-    expect(meta).toContain('<span class="badge status-running">running</span>');
-    expect(meta).toContain('>1 running project</span>');
+    expect(meta).toContain(
+      'class="badge status-running conversations-list-running conversations-list-session-running"',
+    );
+    expect(meta).toContain('aria-label="This conversation is running"');
+    expect(meta).toContain('conversations-list-running-icon-spin');
+    expect(meta).toContain(
+      'class="badge status-running conversations-list-running conversations-list-project-running"',
+    );
+    expect(meta).toContain('aria-label="1 related project is running: Beta"');
+    // Both indicators are icon-only: no running copy in the meta row.
+    expect(meta).not.toMatch(/>running</);
+    expect(meta).not.toContain('running project<');
   });
 
   it('shows no hint when the related projects are not running (AC-3)', () => {
@@ -155,7 +171,7 @@ describe('ConversationList related-project running hint (AC-1 / AC-2 / AC-3)', (
   it('ignores related ids that /api/projects no longer knows (AC-5)', () => {
     const target = conversation('conv-list0006', { projects: ['prj_gone', 'prj_b'] });
     const { html } = renderFeed([target], { projects: Object.values(PROJECTS) });
-    expect(metaOf(html, target.id)).toContain('>1 running project</span>');
+    expect(metaOf(html, target.id)).toContain('aria-label="1 related project is running: Beta"');
     expect(metaOf(html, target.id)).toContain('Beta');
   });
 
@@ -190,8 +206,10 @@ describe('ConversationList grouping paths (AC-6)', () => {
       projects: Object.values(PROJECTS),
     });
     expect(html).toContain('conversations-group-label');
-    expect(metaOf(html, today.id)).toContain('>1 running project</span>');
-    expect(metaOf(html, older.id)).toContain('>2 running projects</span>');
+    expect(metaOf(html, today.id)).toContain('aria-label="1 related project is running: Beta"');
+    expect(metaOf(html, older.id)).toContain(
+      'aria-label="2 related projects are running: Beta, Zeta"',
+    );
   });
 
   it('renders the same hint on the ungrouped feed', () => {
@@ -200,7 +218,9 @@ describe('ConversationList grouping paths (AC-6)', () => {
       groups: false,
     });
     expect(html).not.toContain('conversations-group-label');
-    expect(metaOf(html, today.id)).toContain('>1 running project</span>');
-    expect(metaOf(html, older.id)).toContain('>2 running projects</span>');
+    expect(metaOf(html, today.id)).toContain('aria-label="1 related project is running: Beta"');
+    expect(metaOf(html, older.id)).toContain(
+      'aria-label="2 related projects are running: Beta, Zeta"',
+    );
   });
 });

@@ -2914,8 +2914,41 @@ textarea:focus {
   color: var(--muted);
 }
 
+/* Feed meta-row running indicators are icon-only pills (conversation itself
+   vs. a related project) so the row stays short. */
+.conversations-list-meta .badge.conversations-list-running {
+  gap: 3px;
+  padding: 2px 5px;
+}
+
+.conversations-list-running-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.conversations-list-running-icon-spin {
+  animation: conversations-running-spin 1.1s linear infinite;
+}
+
+@keyframes conversations-running-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.conversations-list-running-count {
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversations-list-running-icon-spin {
+    animation: none;
+  }
+}
+
 /* A related project running — kept visually apart from the conversation's own
-   `running` badge (which has a solid border). */
+   running indicator (which has a solid border and a spinning arc). */
 .conversations-list-meta .badge.conversations-list-project-running {
   border-style: dashed;
 }

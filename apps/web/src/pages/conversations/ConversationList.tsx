@@ -10,6 +10,7 @@ import {
   runningConversationProjects,
   runningProjectBadge,
 } from './conversationProjects';
+import { ProjectRunningIcon, SessionRunningIcon } from './ConversationRunningIcons';
 import type { ConversationGroup } from './conversationSearch';
 
 export function ConversationList({
@@ -83,15 +84,28 @@ export function ConversationList({
           <span className="conversations-list-meta">
             <span>{relativeTime(conversation.updated_at)}</span>
             {conversation.running ? (
-              <span className="badge status-running">running</span>
+              <span
+                className="badge status-running conversations-list-running conversations-list-session-running"
+                role="img"
+                aria-label="This conversation is running"
+                title="This conversation is running"
+              >
+                <SessionRunningIcon />
+              </span>
             ) : null}
             {projectBadge ? (
               <span
-                className="badge status-running conversations-list-project-running"
+                className="badge status-running conversations-list-running conversations-list-project-running"
+                role="img"
                 title={projectBadge.label}
                 aria-label={projectBadge.label}
               >
-                {projectBadge.text}
+                <ProjectRunningIcon />
+                {projectBadge.count > 1 ? (
+                  <span className="conversations-list-running-count" aria-hidden="true">
+                    {projectBadge.count}
+                  </span>
+                ) : null}
               </span>
             ) : null}
           </span>
