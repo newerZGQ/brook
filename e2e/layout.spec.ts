@@ -251,7 +251,7 @@ test('the conversation list groups entries by recency and only renders non-empty
   await expect(page.getByRole('heading', { name: 'Older' })).toHaveCount(0);
 });
 
-test('the More panel filters destinations and remembers recent visits', async ({ page }) => {
+test('the More panel filters destinations and does not track recent visits', async ({ page }) => {
   await page.goto('/conversations');
   const dialog = await openMore(page);
   const filter = dialog.getByLabel('Filter navigation');
@@ -269,14 +269,29 @@ test('the More panel filters destinations and remembers recent visits', async ({
   await expect(page).toHaveURL(/\/mcp$/);
 
   const mcpDialog = await openMore(page);
-  const recent = mcpDialog.getByRole('region', { name: 'Recent destinations' });
-  await expect(recent).toBeVisible();
-  await expect(recent.getByRole('button', { name: 'MCP' })).toBeVisible();
-  await expect(recent.getByRole('button', { name: 'Settings' })).toBeVisible();
+  await expect(mcpDialog.getByRole('region', { name: 'Recent destinations' })).toHaveCount(0);
+  await expect(mcpDialog.getByRole('heading', { name: 'Recent' })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('brook.shell.more.recent'))).toBeNull();
 
   await mcpDialog.getByRole('button', { name: 'Reset layout' }).click();
-  await expect(mcpDialog.getByRole('region', { name: 'Recent destinations' })).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('brook.shell.more.recent'))).toBeNull();
+  await expect(mcpDialog).toBeVisible();
+  await expect(mcpDialog.getByRole('link', { name: 'MCP', exact: true })).toBeVisible();
+});
+
+test('the More panel ignores a legacy recent record and renders no Recent section', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      'brook.shell.more.recent',
+      JSON.stringify(['/mcp', '/settings']),
+    );
+  });
+  await page.goto('/conversations');
+  const dialog = await openMore(page);
+  await expect(dialog.getByRole('region', { name: 'Recent destinations' })).toHaveCount(0);
+  await expect(dialog.getByRole('heading', { name: 'Recent' })).toHaveCount(0);
+  await expect(dialog.getByRole('heading', { name: 'Workspace' })).toBeVisible();
 });
 
 test('the right sidebar is only rendered on conversation routes', async ({ page }) => {

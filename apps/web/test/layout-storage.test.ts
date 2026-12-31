@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   LAYOUT_KEYS,
-  parseRecentRoutes,
   parseStoredFlag,
   serializeFlag,
 } from '../src/shell/layoutStorage';
@@ -27,31 +26,17 @@ describe('serializeFlag', () => {
   });
 });
 
-describe('parseRecentRoutes', () => {
-  it('reads at most three distinct routes starting with a slash', () => {
-    expect(parseRecentRoutes(JSON.stringify(['/mcp', '/settings', '/projects', '/inbox']))).toEqual(
-      ['/mcp', '/settings', '/projects'],
-    );
-    expect(parseRecentRoutes(JSON.stringify(['/mcp', '/mcp', '/settings']))).toEqual([
-      '/mcp',
-      '/settings',
-    ]);
-  });
-
-  it('rejects anything that is not a valid JSON array of routes', () => {
-    expect(parseRecentRoutes(null)).toEqual([]);
-    expect(parseRecentRoutes('not-json')).toEqual([]);
-    expect(parseRecentRoutes(JSON.stringify({ routes: ['/mcp'] }))).toEqual([]);
-    expect(parseRecentRoutes(JSON.stringify(['https://example.com', 42, '/mcp']))).toEqual([
-      '/mcp',
-    ]);
-  });
-});
-
 describe('LAYOUT_KEYS', () => {
   it('keeps the historical right sidebar key name', () => {
     expect(LAYOUT_KEYS.rightSidebarCollapsed).toBe('brook.conversations.sidebar.collapsed');
     expect(LAYOUT_KEYS.leftRailCollapsed).toBe('brook.shell.leftRail.collapsed');
-    expect(LAYOUT_KEYS.moreRecent).toBe('brook.shell.more.recent');
+  });
+
+  it('does not include the removed More recent key', () => {
+    expect(Object.keys(LAYOUT_KEYS).sort()).toEqual([
+      'leftRailCollapsed',
+      'rightSidebarCollapsed',
+    ]);
+    expect(Object.values(LAYOUT_KEYS)).not.toContain('brook.shell.more.recent');
   });
 });
