@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
-import { MORE_NAV_GROUPS, type MoreNavItem } from './moreNav';
+import { NavLink } from 'react-router-dom';
+import { MORE_NAV_GROUPS } from './moreNav';
 import { usePanelFocus, useOutsidePointerClose } from './focus';
 
 export interface MoreMenuProps {
@@ -12,9 +12,6 @@ export interface MoreMenuProps {
   onResetLayout: () => void;
   /** Trigger button that opened the panel (focus is restored here on close). */
   triggerRef: RefObject<HTMLButtonElement>;
-  /** FR-12: recently visited destinations, most recent first (max 3). */
-  moreRecent?: readonly MoreNavItem[];
-  onRecordRecent?: (item: MoreNavItem) => void;
 }
 
 export function MoreMenu({
@@ -24,11 +21,8 @@ export function MoreMenu({
   onClose,
   onResetLayout,
   triggerRef,
-  moreRecent = [],
-  onRecordRecent,
 }: MoreMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const navigate = useNavigate();
   const [filter, setFilter] = useState('');
 
   usePanelFocus({ open, modal, panelRef, triggerRef });
@@ -53,7 +47,6 @@ export function MoreMenu({
       })).filter((group) => group.items.length > 0),
     [normalizedFilter],
   );
-  const recent = normalizedFilter ? [] : moreRecent;
   const hasMatches = groups.length > 0;
 
   return (
@@ -90,28 +83,6 @@ export function MoreMenu({
             />
           </div>
         </div>
-        {recent.length > 0 ? (
-          <section className="shell-more-recent" aria-label="Recent destinations">
-            <h3 className="shell-more-group-label">Recent</h3>
-            <ul className="shell-more-group">
-              {recent.map((item) => (
-                <li key={`recent-${item.to}`}>
-                  <button
-                    type="button"
-                    className="shell-more-link shell-more-recent-link"
-                    onClick={() => {
-                      onRecordRecent?.(item);
-                      navigate(item.to);
-                      onClose();
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
         {hasMatches ? (
           groups.map((group) => (
             <section key={group.id} className="shell-more-section" aria-label={group.label}>
@@ -124,10 +95,7 @@ export function MoreMenu({
                       className={({ isActive }) =>
                         `shell-more-link${isActive ? ' active' : ''}`
                       }
-                      onClick={() => {
-                        onRecordRecent?.(item);
-                        onClose();
-                      }}
+                      onClick={onClose}
                     >
                       <span>{item.label}</span>
                       {item.to === '/inbox' && inboxCount > 0 ? (

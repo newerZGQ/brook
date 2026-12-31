@@ -8,8 +8,6 @@ import { MoreMenu } from './MoreMenu';
 import { NarrowToolbar } from './NarrowToolbar';
 import { ShellDrawer } from './ShellDrawer';
 import { ShellRail } from './ShellRail';
-import { findMoreNavItem, type MoreNavItem } from './moreNav';
-import { readRecentRoutes, writeRecentRoutes } from './layoutStorage';
 import type { ShellOutletContext } from './outletContext';
 import { useLayoutPreferences, useShellBreakpoint } from './useLayoutPreferences';
 import { useShellShortcuts } from './useShellShortcuts';
@@ -26,7 +24,6 @@ export function AppShell() {
   const prefs = useLayoutPreferences(breakpoint);
   const [overlay, setOverlay] = useState<ShellOverlay>(null);
   const [pendingFocus, setPendingFocus] = useState<'search' | null>(null);
-  const [recentRoutes, setRecentRoutes] = useState<string[]>(() => readRecentRoutes());
 
   const conversationsQuery = useConversations();
   const inboxQuery = useInbox();
@@ -149,27 +146,9 @@ export function AppShell() {
 
   useShellShortcuts({ focusSearch, toggleLeft, toggleRight });
 
-  const recordRecent = useCallback((item: MoreNavItem) => {
-    setRecentRoutes((current) => {
-      if (current[0] === item.to) return current;
-      const next = [item.to, ...current.filter((route) => route !== item.to)].slice(0, 3);
-      writeRecentRoutes(next);
-      return next;
-    });
-  }, []);
-
   const resetLayout = useCallback(() => {
     prefs.resetLayout();
-    setRecentRoutes([]);
   }, [prefs]);
-
-  const recentItems = useMemo(
-    () =>
-      recentRoutes
-        .map((route) => findMoreNavItem(route))
-        .filter((item): item is MoreNavItem => Boolean(item)),
-    [recentRoutes],
-  );
 
   const conversations = conversationsQuery.data ?? [];
   const shellClass = [
@@ -301,8 +280,6 @@ export function AppShell() {
         onClose={closeOverlay}
         onResetLayout={resetLayout}
         triggerRef={breakpoint === 'narrow' ? moreToolbarButtonRef : moreRailButtonRef}
-        moreRecent={recentItems}
-        onRecordRecent={recordRecent}
       />
     </div>
   );
