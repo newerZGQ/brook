@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { askUserLevelLabels, type AgentQuestion } from '@brook/contracts';
+import { askUserLevelLabels, phaseLabels, type AgentQuestion } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentRuntimeIdLabel } from '../agent-labels';
 import { useAgentDetail, useProject } from '../hooks';
@@ -15,6 +15,7 @@ import {
   AgentStatusBadge,
   PageHeader,
   PassMethodLabel,
+  relativeTime,
 } from '../components';
 import type { IoAvailability, AgentDetail, ProjectResponse } from '../types';
 
@@ -73,35 +74,85 @@ const waitingLabels: Record<string, string> = {
   worker_unavailable: 'Waiting for its execution worker',
 };
 
+interface IoSummary {
+  text: string;
+  tone: 'good' | 'warn';
+}
+
 function ioStatusText(item: IoAvailability): string {
   if (!item.exists) return 'Missing';
   if (item.kind === 'directory') return item.nonEmpty ? 'Directory (non-empty)' : 'Directory (empty)';
   return item.nonEmpty ? 'Present' : 'Empty';
 }
 
-function ioStatusClass(item: IoAvailability): string {
+function ioStatusClass(item: IoAvailability): 'good' | 'warn' | 'bad' | 'muted' {
   if (!item.exists) return item.required ? 'bad' : 'muted';
   if (!item.nonEmpty && item.required) return 'warn';
   return 'good';
 }
 
+function inputsSummary(items: IoAvailability[]): IoSummary | null {
+  const required = items.filter((item) => item.required);
+  if (required.length === 0) return null;
+  const blocked = required.filter((item) => ioStatusClass(item) !== 'good').length;
+  if (blocked === 0) return { text: 'All required inputs ready', tone: 'good' };
+  return {
+    text: `${blocked} required input${blocked === 1 ? '' : 's'} missing or empty`,
+    tone: 'warn',
+  };
+}
+
+function attemptStatusClass(status: string): 'good' | 'bad' | 'warn' | 'muted' {
+  if (status === 'succeeded') return 'good';
+  if (status === 'failed') return 'bad';
+  if (status === 'aborted') return 'warn';
+  return 'muted';
+}
+
+function workerKindLabel(definition: AgentDetail['definition']): string {
+  if (definition.ai) return 'AI automation';
+  if (definition.script) return 'Script automation';
+  if (definition.push) return 'Push transfer';
+  if (definition.pull) return 'Pull transfer';
+  return 'Manual';
+}
+
+function IoSectionHead({
+  title,
+  hint,
+  summary,
+}: {
+  title: string;
+  hint: ReactNode;
+  summary?: IoSummary | null;
+}) {
+  return (
+    <div className="io-section-head">
+      <h3>{title}</h3>
+      <span className="io-section-meta">
+        {summary && <span className={`pill ${summary.tone}`}>{summary.text}</span>}
+        <span className="muted small">{hint}</span>
+      </span>
+    </div>
+  );
+}
+
 function IoTable({
   title,
   hint,
+  summary,
   items,
   projectId,
 }: {
   title: string;
-  hint: string;
+  hint: ReactNode;
+  summary?: IoSummary | null;
   items: IoAvailability[];
   projectId: string;
 }) {
   return (
-    <div className="io-block">
-      <div className="card-head">
-        <h2>{title}</h2>
-        <span className="muted small">{hint}</span>
-      </div>
+    <section className="io-section">
+      <IoSectionHead title={title} hint={hint} summary={summary} />
       {items.length === 0 ? (
         <p className="muted small">None declared for this agent.</p>
       ) : (
@@ -129,7 +180,7 @@ function IoTable({
                   </td>
                   <td data-label="Required">{item.required ? 'Required' : 'Optional'}</td>
                   <td data-label="Status">
-                    <span className={`io-status ${ioStatusClass(item)}`}>{ioStatusText(item)}</span>
+                    <span className={`pill ${ioStatusClass(item)}`}>{ioStatusText(item)}</span>
                   </td>
                   <td className="muted small" data-label="Description">
                     {item.description ?? '—'}
@@ -140,7 +191,7 @@ function IoTable({
           </tbody>
         </table>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -153,13 +204,15 @@ function StringParamsTable({
 }) {
   const href = `/projects/${projectId}/files?path=${encodeURIComponent(params.path)}`;
   return (
-    <div className="io-block">
-      <div className="card-head">
-        <h2>String parameters</h2>
-        <span className="muted small">
-          JSON file · <Link to={href}>{params.path}</Link>
-        </span>
-      </div>
+    <section className="io-section">
+      <IoSectionHead
+        title="String parameters"
+        hint={
+          <>
+            JSON file · <Link to={href}>{params.path}</Link>
+          </>
+        }
+      />
       <table className="io-table responsive-table">
         <thead>
           <tr>
@@ -182,7 +235,7 @@ function StringParamsTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </section>
   );
 }
 
@@ -194,11 +247,11 @@ function DeclaredOutputsTable({
   projectId: string;
 }) {
   return (
-    <div className="io-block">
-      <div className="card-head">
-        <h2>Declared outputs</h2>
-        <span className="muted small">Workspace paths · checked after AI/script automation</span>
-      </div>
+    <section className="io-section">
+      <IoSectionHead
+        title="Declared outputs"
+        hint="Workspace paths · checked after AI/script automation"
+      />
       {items.length === 0 ? (
         <p className="muted small">None declared for this agent.</p>
       ) : (
@@ -230,7 +283,7 @@ function DeclaredOutputsTable({
           </tbody>
         </table>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -402,6 +455,14 @@ export function AgentPage() {
     localError ||
     (action.error ? errorMessage(action.error) : null) ||
     (answerQuestion.error ? errorMessage(answerQuestion.error) : null);
+  const workerLabel = workerKindLabel(definition);
+  const inputSummary = inputsSummary(agent.inputs);
+  const showReviewPanel =
+    definition.pass_method === 'review' && state.phase === 'awaiting_review';
+  const showSubmitPanel =
+    definition.pass_method === 'owner_submit' && state.status === 'running';
+  const hasOwnerActions =
+    can('cancel-waiting') || showReviewPanel || showSubmitPanel || can('retry');
 
   const runAction = (actionName: AgentAction, body: Record<string, unknown>) => {
     setLocalError(null);
@@ -435,9 +496,11 @@ export function AgentPage() {
   };
 
   return (
-    <div>
+    <div className="agent-page">
       <PageHeader
-        breadcrumb={<Link to={`/projects/${projectId}`}>← Project</Link>}
+        breadcrumb={
+          <Link to={`/projects/${projectId}`}>← {project.data?.project.name ?? 'Project'}</Link>
+        }
         title={
           <span className="title-with-badge">
             {definition.title} <AgentStatusBadge agent={state} />
@@ -500,235 +563,136 @@ export function AgentPage() {
         </div>
       )}
 
-      <div className="agent-layout">
-        <div className="agent-main">
-          <div className="card">
-            <div className="card-head">
-              <h2>Owner actions</h2>
-            </div>
-            {can('cancel-waiting') && (
-              <div className="action-panel">
-                <p className="muted small">
-                  This agent has no active attempt yet. Cancelling marks the round failed and
-                  leaves the target worker unchanged.
-                </p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button danger"
-                    disabled={action.isPending}
-                    onClick={() =>
-                      action.mutate({
-                        action: 'cancel-waiting',
-                        body: {},
-                        revision: state.revision,
-                      })
-                    }
-                  >
-                    Cancel waiting
-                  </button>
-                </div>
-              </div>
-            )}
-            {definition.pass_method === 'review' && state.phase === 'awaiting_review' && (
-              <div className="action-panel">
-                <Field
-                  label="Review comment"
-                  hint="Optional for Approve and Reject. The comment is included in the generated record file."
-                >
-                  <textarea
-                    rows={3}
-                    value={comment}
-                    onChange={(event) => setComment(event.target.value)}
-                    placeholder="Explain your decision or what should change…"
-                  />
-                </Field>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button primary"
-                    disabled={!can('approve') || action.isPending}
-                    title={!can('approve') ? 'Required inputs are missing' : undefined}
-                    onClick={approve}
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    className="button danger"
-                    disabled={!can('reject') || action.isPending}
-                    onClick={reject}
-                  >
-                    Reject
-                  </button>
-                </div>
-                {!can('approve') && (
-                  <p className="muted small">
-                    Approve becomes available after the required inputs exist.
-                  </p>
-                )}
-              </div>
-            )}
-            {definition.pass_method === 'owner_submit' && (
-              <div className="action-panel">
-                <p className="muted small">Submit passes the agent when required inputs are ready.</p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button primary"
-                    disabled={!can('submit') || action.isPending}
-                    title={!can('submit') ? 'Not available in the current phase or required files are missing' : undefined}
-                    onClick={submit}
-                  >
-                    Submit
-                  </button>
-                </div>
-              </div>
-            )}
-            {can('retry') && (
-              <div className="action-panel">
-                <p className="muted small">
-                  Retry resets this agent and every reachable downstream agent, including passed
-                  review gates, then re-executes them in dependency order.
-                </p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button primary"
-                    disabled={action.isPending}
-                    onClick={() => setRetryOpen(true)}
-                  >
-                    Retry from this agent…
-                  </button>
-                </div>
-              </div>
-            )}
-            {!['submit', 'approve', 'reject', 'retry', 'trigger-coordinator', 'stop-agent', 'cancel-waiting'].some(can) &&
-              state.status !== 'failed' &&
-              state.status !== 'passed' && (
-                <p className="muted small">
-                  No action is available for this agent right now.
-                </p>
-              )}
-          </div>
+      <div className="agent-stats">
+        <div className="stat-card">
+          <span className="stat-label">Round</span>
+          <span>{state.round}</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Phase</span>
+          <span>{state.phase ? phaseLabels[state.phase] : '—'}</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Updated</span>
+          <span title={formatDateTime(state.updated_at)}>{relativeTime(state.updated_at)}</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Automation</span>
+          <span>{workerLabel}</span>
+        </div>
+      </div>
 
-          {agent.coordinator && (
+      <div className="agent-detail-layout">
+        <div className="agent-detail-main">
+          {hasOwnerActions && (
             <div className="card">
               <div className="card-head">
-                <h2>Coordinator</h2>
-                <span className="muted small">
-                  {agent.coordinator.active
-                    ? 'Evaluating failure…'
-                    : `${agent.coordinator.calls} of ${agent.coordinator.maxCalls} calls used`}
-                </span>
+                <h2>Owner actions</h2>
               </div>
-              <p className="muted small">
-                Runs automatically when this agent fails. It can retry one eligible agent in this
-                workflow segment or take no action; it cannot edit the workflow.
-              </p>
-              <div className="attempt-grid">
-                <div>
-                  <span className="stat-label">Calls</span>
-                  <div>
-                    {agent.coordinator.calls} / {agent.coordinator.maxCalls}
+              {can('cancel-waiting') && (
+                <div className="action-panel">
+                  <p className="muted small">
+                    This agent has no active attempt yet. Cancelling marks the round failed and
+                    leaves the target worker unchanged.
+                  </p>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="button danger"
+                      disabled={action.isPending}
+                      onClick={() =>
+                        action.mutate({
+                          action: 'cancel-waiting',
+                          body: {},
+                          revision: state.revision,
+                        })
+                      }
+                    >
+                      Cancel waiting
+                    </button>
                   </div>
                 </div>
-                <div>
-                  <span className="stat-label">Human decision lock</span>
-                  <div>{agent.coordinator.locked ? 'Locked' : 'None'}</div>
-                </div>
-                {agent.coordinator.maxTokens !== null && (
-                  <div>
-                    <span className="stat-label">Tokens</span>
-                    <div>
-                      {agent.coordinator.tokens} / {agent.coordinator.maxTokens}
-                    </div>
-                  </div>
-                )}
-              </div>
-              {agent.coordinator.locked && (
-                <p className="muted small">
-                  A human Reject, Stop, or Cancel waiting protects this agent. The coordinator cannot
-                  rerun it or an ancestor until you retry it manually.
-                </p>
               )}
-              {agent.coordinator.lastDecision && (
-                <div className="last-decision">
-                  <div className="muted small">Last coordinator decision</div>
-                  <div className="decision-line">
-                    <strong>
-                      {agent.coordinator.lastDecision.action === 'retry'
-                        ? `Retry ${agent.coordinator.lastDecision.target_agent_id ? agentTitle(agent.coordinator.lastDecision.target_agent_id) : ''}`
-                        : 'No action'}
-                    </strong>{' '}
-                    · {formatDateTime(agent.coordinator.lastDecision.at)}
-                  </div>
-                  <p>{agent.coordinator.lastDecision.reason}</p>
-                </div>
-              )}
-              {agent.coordinator.lastError && (
-                <p className="muted small">
-                  Last coordinator error ({formatDateTime(agent.coordinator.lastError.at)}):{' '}
-                  {agent.coordinator.lastError.message}
-                </p>
-              )}
-              {agent.retryNote && (
-                <p className="muted small">
-                  <strong>Retry instruction:</strong> {agent.retryNote}
-                </p>
-              )}
-              {can('trigger-coordinator') && (
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={action.isPending}
-                    onClick={() => runAction('coordinator', {})}
+              {showReviewPanel && (
+                <div className="action-panel">
+                  <Field
+                    label="Review comment"
+                    hint="Optional for Approve and Reject. The comment is included in the generated record file."
                   >
-                    Ask coordinator
-                  </button>
+                    <textarea
+                      rows={3}
+                      value={comment}
+                      onChange={(event) => setComment(event.target.value)}
+                      placeholder="Explain your decision or what should change…"
+                    />
+                  </Field>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={!can('approve') || action.isPending}
+                      title={!can('approve') ? 'Required inputs are missing' : undefined}
+                      onClick={approve}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="button danger"
+                      disabled={!can('reject') || action.isPending}
+                      onClick={reject}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                  {!can('approve') && (
+                    <p className="muted small">
+                      Approve becomes available after the required inputs exist.
+                    </p>
+                  )}
+                </div>
+              )}
+              {showSubmitPanel && (
+                <div className="action-panel">
+                  <p className="muted small">Submit passes the agent when required inputs are ready.</p>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={!can('submit') || action.isPending}
+                      title={!can('submit') ? 'Not available in the current phase or required files are missing' : undefined}
+                      onClick={submit}
+                    >
+                      Submit
+                    </button>
+                  </div>
+                </div>
+              )}
+              {can('retry') && (
+                <div className="action-panel">
+                  <p className="muted small">
+                    Retry resets this agent and every reachable downstream agent, including passed
+                    review gates, then re-executes them in dependency order.
+                  </p>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={action.isPending}
+                      onClick={() => setRetryOpen(true)}
+                    >
+                      Retry from this agent…
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
           )}
 
           <div className="card">
-            <IoTable
-              title="Declared inputs"
-              hint="Workspace paths · read/write by automation"
-              items={agent.inputs}
-              projectId={projectId}
-            />
-            <div className="divider" />
-            <DeclaredOutputsTable
-              items={definition.outputs}
-              projectId={projectId}
-            />
-            {definition.string_params && (
-              <>
-                <div className="divider" />
-                <StringParamsTable
-                  params={definition.string_params}
-                  projectId={projectId}
-                />
-              </>
-            )}
-          </div>
-
-          <div className="card">
             <div className="card-head">
-              <h2>Worker</h2>
-              {definition.ai ? (
-                <span className="muted small">AI automation</span>
-              ) : definition.script ? (
-                <span className="muted small">Script automation</span>
-              ) : definition.push ? (
-                <span className="muted small">Push to coordinator</span>
-              ) : definition.pull ? (
-                <span className="muted small">Pull from coordinator</span>
-              ) : (
-                <span className="muted small">Manual</span>
-              )}
+              <h2>Automation</h2>
+              <span className="muted small">{workerLabel}</span>
             </div>
             {definition.ai ? (
               <div className="attempt-grid">
@@ -792,53 +756,65 @@ export function AgentPage() {
               agent.attempts.length === 0 ? (
                 <p className="muted small">No attempts recorded yet.</p>
               ) : (
-                <table className="io-table attempt-table responsive-table">
-                  <thead>
-                    <tr>
-                      <th>Attempt</th>
-                      <th>Round</th>
-                      <th>Status</th>
-                      <th>Runtime / model</th>
-                      <th>Started</th>
-                      <th>Failure / summary</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {agent.attempts.map((attempt) => (
-                      <tr key={attempt.attemptId}>
-                        <td data-label="Attempt">#{attempt.attempt ?? '—'}</td>
-                        <td data-label="Round">{attempt.round ?? '—'}</td>
-                        <td data-label="Status">
-                          {attempt.status
-                            ? attemptStatusLabels[attempt.status] ?? humanizeToken(attempt.status)
-                            : '—'}
-                        </td>
-                        <td className="small" data-label="Runtime / model">
-                          {attempt.runtimeId === '__brook_script__'
-                            ? 'Script'
-                            : attempt.runtimeId === '__brook_transfer__'
-                              ? 'Transfer'
-                            : attempt.runtimeId
-                              ? agentRuntimeIdLabel(attempt.runtimeId)
-                              : '—'}
-                          {attempt.modelRoute?.model
-                            ? ` / ${String(attempt.modelRoute.model)}`
-                            : ''}
-                        </td>
-                        <td className="small" data-label="Started">
-                          {formatDateTime(attempt.startedAt)}
-                        </td>
-                        <td className="small" data-label="Failure / summary">
-                          {attempt.failureCode
-                            ? `${humanizeToken(attempt.failureCode)}${
-                                attempt.failureMessage ? `: ${attempt.failureMessage}` : ''
-                              }`
-                            : attempt.summary ?? '—'}
-                        </td>
+                <div className="attempts-block">
+                  <div className="agent-subhead">
+                    <h3>Attempts</h3>
+                    <span className="muted small">
+                      {agent.attempts.length} recorded · newest first
+                    </span>
+                  </div>
+                  <table className="io-table attempt-table responsive-table">
+                    <thead>
+                      <tr>
+                        <th>Attempt</th>
+                        <th>Round</th>
+                        <th>Status</th>
+                        <th>Runtime / model</th>
+                        <th>Started</th>
+                        <th>Failure / summary</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {agent.attempts.map((attempt) => (
+                        <tr key={attempt.attemptId}>
+                          <td data-label="Attempt">#{attempt.attempt ?? '—'}</td>
+                          <td data-label="Round">{attempt.round ?? '—'}</td>
+                          <td data-label="Status">
+                            {attempt.status ? (
+                              <span className={`pill ${attemptStatusClass(attempt.status)}`}>
+                                {attemptStatusLabels[attempt.status] ?? humanizeToken(attempt.status)}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="small" data-label="Runtime / model">
+                            {attempt.runtimeId === '__brook_script__'
+                              ? 'Script'
+                              : attempt.runtimeId === '__brook_transfer__'
+                                ? 'Transfer'
+                              : attempt.runtimeId
+                                ? agentRuntimeIdLabel(attempt.runtimeId)
+                                : '—'}
+                            {attempt.modelRoute?.model
+                              ? ` / ${String(attempt.modelRoute.model)}`
+                              : ''}
+                          </td>
+                          <td className="small" data-label="Started">
+                            {formatDateTime(attempt.startedAt)}
+                          </td>
+                          <td className="small" data-label="Failure / summary">
+                            {attempt.failureCode
+                              ? `${humanizeToken(attempt.failureCode)}${
+                                  attempt.failureMessage ? `: ${attempt.failureMessage}` : ''
+                                }`
+                              : attempt.summary ?? '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )
             ) : (
               <p className="muted small">
@@ -847,61 +823,79 @@ export function AgentPage() {
             )}
           </div>
 
-          {(definition.ai || agent.questions.length > 0) && (
           <div className="card">
             <div className="card-head">
-              <h2>Agent questions</h2>
-              <span className="muted small">{askUserLevelLabels[ai.askUserLevel]}</span>
+              <h2>Inputs &amp; outputs</h2>
+              <span className="muted small">Workspace contract for this agent</span>
             </div>
-            {agent.questions.length === 0 ? (
-              <p className="muted small">No agent questions yet.</p>
-            ) : (
-              <ul className="simple-list question-list">
-                {agent.questions.map((question) => (
-                  <li key={question.id}>
-                    <div className="list-row-head">
-                      <span className="muted small">
-                        Round {question.round} · Asked {formatDateTime(question.asked_at)}
-                      </span>
-                      <span
-                        className={`pill ${
-                          question.status === 'open'
-                            ? 'warn'
-                            : question.status === 'answered'
-                              ? 'good'
-                              : 'muted'
-                        }`}
-                      >
-                        {questionStatusLabels[question.status]}
-                      </span>
-                    </div>
-                    <p className="question-text">
-                      <strong>Q:</strong> {question.question}
-                    </p>
-                    {question.answer !== null && (
-                      <p className="question-text">
-                        <strong>A:</strong> {question.answer}
-                      </p>
-                    )}
-                    {question.answer !== null && (
-                      <div className="muted small">
-                        Answered {formatDateTime(question.answered_at)}
-                        {question.answered_by ? ` by ${question.answered_by}` : ''}
-                      </div>
-                    )}
-                    {question.status === 'closed' && (
-                      <div className="muted small">
-                        Closed {formatDateTime(question.closed_at)}
-                        {question.close_reason
-                          ? ` · ${questionCloseLabels[question.close_reason] ?? question.close_reason}`
-                          : ''}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
+            <IoTable
+              title="Declared inputs"
+              hint="Workspace paths · read/write by automation"
+              summary={inputSummary}
+              items={agent.inputs}
+              projectId={projectId}
+            />
+            <DeclaredOutputsTable items={definition.outputs} projectId={projectId} />
+            {definition.string_params && (
+              <StringParamsTable params={definition.string_params} projectId={projectId} />
             )}
           </div>
+
+          {(definition.ai || agent.questions.length > 0) && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Agent questions</h2>
+                <span className="muted small">{askUserLevelLabels[ai.askUserLevel]}</span>
+              </div>
+              {agent.questions.length === 0 ? (
+                <p className="muted small">No agent questions yet.</p>
+              ) : (
+                <ul className="simple-list question-list">
+                  {agent.questions.map((question) => (
+                    <li key={question.id}>
+                      <div className="list-row-head">
+                        <span className="muted small">
+                          Round {question.round} · Asked {formatDateTime(question.asked_at)}
+                        </span>
+                        <span
+                          className={`pill ${
+                            question.status === 'open'
+                              ? 'warn'
+                              : question.status === 'answered'
+                                ? 'good'
+                                : 'muted'
+                          }`}
+                        >
+                          {questionStatusLabels[question.status]}
+                        </span>
+                      </div>
+                      <p className="question-text">
+                        <strong>Q:</strong> {question.question}
+                      </p>
+                      {question.answer !== null && (
+                        <p className="question-text">
+                          <strong>A:</strong> {question.answer}
+                        </p>
+                      )}
+                      {question.answer !== null && (
+                        <div className="muted small">
+                          Answered {formatDateTime(question.answered_at)}
+                          {question.answered_by ? ` by ${question.answered_by}` : ''}
+                        </div>
+                      )}
+                      {question.status === 'closed' && (
+                        <div className="muted small">
+                          Closed {formatDateTime(question.closed_at)}
+                          {question.close_reason
+                            ? ` · ${questionCloseLabels[question.close_reason] ?? question.close_reason}`
+                            : ''}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
 
           <div className="card">
@@ -970,35 +964,106 @@ export function AgentPage() {
           </div>
         </div>
 
-        <aside className="agent-side">
+        <aside className="agent-detail-side">
           <div className="card">
             <div className="card-head">
               <h2>State</h2>
             </div>
             <dl className="kv">
-              <dt>Round</dt>
-              <dd>{state.round}</dd>
+              <dt>Phase</dt>
+              <dd>{state.phase ? phaseLabels[state.phase] : '—'}</dd>
+              <dt>Waiting reason</dt>
+              <dd>
+                {state.waiting_reason
+                  ? waitingLabels[state.waiting_reason] ?? state.waiting_reason
+                  : '—'}
+              </dd>
+              <dt>Failure reason</dt>
+              <dd>
+                {state.failure_reason
+                  ? failureLabels[state.failure_reason] ?? state.failure_reason
+                  : '—'}
+              </dd>
               <dt>Updated</dt>
               <dd>{formatDateTime(state.updated_at)}</dd>
             </dl>
-            <details className="prompt-details">
-              <summary>State details</summary>
-              <dl className="kv">
-                <dt>Phase</dt>
-                <dd>{state.phase ?? '—'}</dd>
-                <dt>Waiting reason</dt>
-                <dd>{state.waiting_reason ? waitingLabels[state.waiting_reason] ?? state.waiting_reason : '—'}</dd>
-                <dt>Failure reason</dt>
-                <dd>{state.failure_reason ? failureLabels[state.failure_reason] ?? state.failure_reason : '—'}</dd>
-                <dt>Coordinator calls</dt>
-                <dd>
-                  {agent.coordinator
-                    ? `${agent.coordinator.calls} of ${agent.coordinator.maxCalls}`
-                    : 'No coordinator'}
-                </dd>
-              </dl>
-            </details>
           </div>
+
+          {agent.coordinator && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Coordinator</h2>
+                <span className="muted small">
+                  {agent.coordinator.active
+                    ? 'Evaluating failure…'
+                    : `${agent.coordinator.calls} of ${agent.coordinator.maxCalls} calls used`}
+                </span>
+              </div>
+              <p className="muted small">
+                Runs automatically when this agent fails. It can retry one eligible agent in this
+                workflow segment or take no action; it cannot edit the workflow.
+              </p>
+              <dl className="kv">
+                <dt>Calls</dt>
+                <dd>
+                  {agent.coordinator.calls} / {agent.coordinator.maxCalls}
+                </dd>
+                <dt>Human decision lock</dt>
+                <dd>{agent.coordinator.locked ? 'Locked' : 'None'}</dd>
+                {agent.coordinator.maxTokens !== null && (
+                  <>
+                    <dt>Tokens</dt>
+                    <dd>
+                      {agent.coordinator.tokens} / {agent.coordinator.maxTokens}
+                    </dd>
+                  </>
+                )}
+              </dl>
+              {agent.coordinator.locked && (
+                <p className="muted small">
+                  A human Reject, Stop, or Cancel waiting protects this agent. The coordinator cannot
+                  rerun it or an ancestor until you retry it manually.
+                </p>
+              )}
+              {agent.coordinator.lastDecision && (
+                <div className="last-decision">
+                  <div className="muted small">Last coordinator decision</div>
+                  <div className="decision-line">
+                    <strong>
+                      {agent.coordinator.lastDecision.action === 'retry'
+                        ? `Retry ${agent.coordinator.lastDecision.target_agent_id ? agentTitle(agent.coordinator.lastDecision.target_agent_id) : ''}`
+                        : 'No action'}
+                    </strong>{' '}
+                    · {formatDateTime(agent.coordinator.lastDecision.at)}
+                  </div>
+                  <p>{agent.coordinator.lastDecision.reason}</p>
+                </div>
+              )}
+              {agent.coordinator.lastError && (
+                <p className="muted small">
+                  Last coordinator error ({formatDateTime(agent.coordinator.lastError.at)}):{' '}
+                  {agent.coordinator.lastError.message}
+                </p>
+              )}
+              {agent.retryNote && (
+                <p className="muted small">
+                  <strong>Retry instruction:</strong> {agent.retryNote}
+                </p>
+              )}
+              {can('trigger-coordinator') && (
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={action.isPending}
+                    onClick={() => runAction('coordinator', {})}
+                  >
+                    Ask coordinator
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="card">
             <div className="card-head">
