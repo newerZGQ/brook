@@ -80,6 +80,11 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
     page.getByRole('heading', { name: 'Review record — Technical Review' }),
   ).toBeVisible();
   await expect(page.getByText('Approved').first()).toBeVisible();
+  const previewTable = page.locator('.markdown-body table');
+  await expect(previewTable).toBeVisible();
+  await expect(previewTable.locator('thead th').first()).toHaveText('Path');
+  await expect(previewTable.locator('tbody tr').first()).toBeVisible();
+  await expect(page.locator('.markdown-body')).not.toContainText('| --- |');
 
   // Manual retry is available from any passed agent; cancel for this test.
   await page.goto(`/projects/${projectId}/agents/prd-draft`);
@@ -92,6 +97,58 @@ test('Requirements Development end-to-end through the UI', async ({ page }) => {
   await page.goto('/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
   await expect(page.getByText('Inbox is empty')).toBeVisible();
+});
+
+test('Markdown preview renders GFM tables with styles and mobile scroll (AC-2 / AC-3)', async ({
+  page,
+  request,
+}) => {
+  const projectResponse = await request.post('/api/projects', {
+    data: { name: 'E2E Table Preview', workflowId: 'requirements-development' },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const { project } = (await projectResponse.json()) as { project: { id: string } };
+  const content = [
+    '# Table preview',
+    '',
+    '| Path | Bytes | SHA-256 |',
+    '|---|---:|---|',
+    '| `a.md` | 1 | `abc` |',
+    '| `b.md` | 2 | `def` |',
+  ].join('\n');
+  const createResponse = await request.post(`/api/projects/${project.id}/files`, {
+    data: { path: 'notes/table.md', content },
+  });
+  expect(createResponse.ok()).toBeTruthy();
+
+  await page.goto(`/projects/${project.id}/files?path=notes/table.md`);
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const body = page.locator('.markdown-body');
+  const table = body.locator('table');
+  await expect(table).toBeVisible();
+  await expect(table.locator('thead th')).toHaveText(['Path', 'Bytes', 'SHA-256']);
+  await expect(table.locator('thead th').nth(1)).toHaveCSS('text-align', 'right');
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(body).not.toContainText('| --- |');
+
+  const headerStyle = await table.locator('thead th').first().evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { borderStyle: style.borderTopStyle, background: style.backgroundColor };
+  });
+  expect(headerStyle.borderStyle).toBe('solid');
+  expect(headerStyle.background).not.toBe('rgba(0, 0, 0, 0)');
+
+  await page.setViewportSize({ width: 760, height: 1000 });
+  const mobile = await page.evaluate(() => {
+    const wrap = document.querySelector('.markdown-table-wrap') as HTMLElement | null;
+    return {
+      wrapOverflowX: wrap ? getComputedStyle(wrap).overflowX : null,
+      pageScrollWidth: document.documentElement.scrollWidth,
+      pageClientWidth: document.documentElement.clientWidth,
+    };
+  });
+  expect(mobile.wrapOverflowX).toBe('auto');
+  expect(mobile.pageScrollWidth).toBeLessThanOrEqual(mobile.pageClientWidth + 1);
 });
 
 test('workflow editor opens the shared agent editor and saves a duplicated workflow', async ({ page }) => {

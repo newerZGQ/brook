@@ -1,6 +1,9 @@
 import type { ConversationDetail } from '@brook/contracts';
+import remarkGfm from 'remark-gfm';
 import { formatDateTime } from '../../components';
 import { renderMessageText } from '../../conversation-messages';
+import { MarkdownContent } from '../../markdown-content';
+import { remarkProjectLinks } from '../../remark-project-links';
 
 export function ConversationMessages({ conversation }: { conversation: ConversationDetail }) {
   return (
@@ -20,7 +23,15 @@ export function ConversationMessages({ conversation }: { conversation: Conversat
             <div className="agent-message-meta">
               {message.role === 'user' ? 'You' : 'Assistant'} · {formatDateTime(message.at)}
             </div>
-            <div className="agent-message-text">{renderMessageText(message.text)}</div>
+            {message.role === 'assistant' ? (
+              <MarkdownContent
+                text={message.text}
+                className="agent-message-text agent-message-markdown"
+                remarkPlugins={[remarkGfm, remarkProjectLinks]}
+              />
+            ) : (
+              <div className="agent-message-text">{renderMessageText(message.text)}</div>
+            )}
           </div>
         ))
       )}

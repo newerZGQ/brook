@@ -6,12 +6,14 @@ export function ConversationSidebar({
   onCollapsedChange,
   overlayOpen = false,
   onCloseOverlay,
+  panelId = 'shell-right-panel',
 }: {
   conversationId?: string;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   overlayOpen?: boolean;
   onCloseOverlay?: () => void;
+  panelId?: string;
 }) {
   if (collapsed) {
     return (
@@ -20,19 +22,21 @@ export function ConversationSidebar({
           type="button"
           className="button small sidebar-expand"
           aria-expanded={false}
+          aria-controls={panelId}
           aria-label="Expand sidebar"
           title="Expand sidebar"
           onClick={() => onCollapsedChange(false)}
         >
           ‹
         </button>
+        <div id={panelId} hidden />
       </aside>
     );
   }
 
   return (
     <aside
-      className={`conversations-sidebar card${overlayOpen ? ' is-overlay' : ''}`}
+      className={`conversations-sidebar${overlayOpen ? ' is-overlay' : ''}`}
       aria-label="Sidebar"
     >
       <div className="conversations-sidebar-head">
@@ -51,6 +55,7 @@ export function ConversationSidebar({
               type="button"
               className="icon-button"
               aria-expanded={true}
+              aria-controls={panelId}
               aria-label="Collapse sidebar"
               title="Collapse sidebar"
               onClick={() => onCollapsedChange(true)}
@@ -61,7 +66,7 @@ export function ConversationSidebar({
         </div>
       </div>
 
-      <div className="sidebar-panel">
+      <div className="sidebar-panel" id={panelId}>
         <ConversationTabPanel conversationId={conversationId} />
       </div>
     </aside>

@@ -136,6 +136,74 @@ test('an open recommendation is restored from disk and can be accepted', async (
   expect(detail.target?.id).toBe(workflow.id);
 });
 
+test('assistant messages render Markdown, tables and project links (AC-1 / AC-4)', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  const project = await createProjectViaApi(request, 'E2E Markdown Link Project');
+  const assistantText = [
+    '## 新建的库资产',
+    '',
+    `**粗体** summary: /projects/${project.id} and \`/projects/${project.id}\``,
+    '',
+    '- item one',
+    '- item two',
+    '',
+    '```js',
+    'const x = 1;',
+    '```',
+    '',
+    '| 类型 | id |',
+    '| --- | --- |',
+    '| workflow | wf-1 |',
+  ].join('\n');
+  const messagesFile = path.join(APP_DATA, 'conversations', conversation.id, 'messages.jsonl');
+  await fs.appendFile(
+    messagesFile,
+    `${[
+      JSON.stringify({ role: 'user', text: 'Please show **raw** input', at: new Date().toISOString() }),
+      JSON.stringify({ role: 'assistant', text: assistantText, at: new Date().toISOString() }),
+    ].join('\n')}\n`,
+    'utf8',
+  );
+
+  await page.goto(`/conversations/${conversation.id}`);
+  const assistant = page.locator('.agent-message-assistant');
+  await expect(assistant.locator('h2')).toHaveText('新建的库资产');
+  await expect(assistant.locator('strong')).toHaveText('粗体');
+  await expect(assistant.locator('ul li')).toHaveCount(2);
+  await expect(assistant.locator('pre code.language-js')).toContainText('const x = 1;');
+  const table = assistant.locator('table');
+  await expect(table).toBeVisible();
+  await expect(table.locator('thead th')).toHaveText(['类型', 'id']);
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(assistant).not.toContainText('| --- |');
+
+  // Table cells have borders and a distinct header background.
+  const tableStyle = await table.locator('th').first().evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { borderStyle: style.borderTopStyle, background: style.backgroundColor };
+  });
+  expect(tableStyle.borderStyle).toBe('solid');
+  expect(tableStyle.background).not.toBe('rgba(0, 0, 0, 0)');
+
+  // /projects/<id> links work in both plain text and inline code.
+  const projectLinks = assistant.locator(`a[href="/projects/${project.id}"]`);
+  await expect(projectLinks).toHaveCount(2);
+  await expect(assistant.locator(`a[href="/projects/${project.id}"] code`)).toHaveText(
+    `/projects/${project.id}`,
+  );
+
+  // User messages stay plain text.
+  const user = page.locator('.agent-message-user');
+  await expect(user).toContainText('Please show **raw** input');
+
+  await projectLinks.first().click();
+  await page.waitForURL(`**/projects/${project.id}`);
+  await expect(page.getByRole('heading', { name: 'E2E Markdown Link Project' })).toBeVisible();
+});
+
 test('sidebar Projects lists every project started from the conversation (AC-10.2 / AC-10.4)', async ({
   page,
   request,
