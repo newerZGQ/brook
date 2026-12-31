@@ -384,6 +384,49 @@ test('More is a modal sheet at 720px and restores focus to its toolbar trigger',
   await expect(moreButton).toBeFocused();
 });
 
+test('at 720px the toolbar is icon-only and centers the open conversation title', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await appendUserMessage(conversation.id, 'Icon toolbar check');
+  await page.setViewportSize({ width: 720, height: 1000 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const toolbar = page.locator('.shell-toolbar');
+  const listButton = page.getByRole('button', { name: 'Conversation list' });
+  const sidebarButton = page.getByRole('button', { name: 'Sidebar', exact: true });
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+
+  // Each trigger keeps its accessible name but shows only an icon.
+  for (const button of [listButton, sidebarButton, moreButton]) {
+    await expect(button).toBeVisible();
+    await expect(button).toHaveText('');
+    await expect(button.locator('svg')).toHaveCount(1);
+  }
+
+  // The open conversation title sits in the middle of the bar.
+  const title = toolbar.locator('.shell-toolbar-title');
+  await expect(title).toHaveText('Icon toolbar check');
+  const toolbarBox = await toolbar.boundingBox();
+  const titleBox = await title.boundingBox();
+  expect(toolbarBox).not.toBeNull();
+  expect(titleBox).not.toBeNull();
+  expect(
+    Math.abs(
+      titleBox!.x + titleBox!.width / 2 - (toolbarBox!.x + toolbarBox!.width / 2),
+    ),
+  ).toBeLessThanOrEqual(2);
+
+  // Neither the panel head nor the page heading repeats the title any more, so
+  // the transcript starts right under the bar.
+  await expect(page.getByRole('heading', { name: 'Icon toolbar check' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(0);
+  const messages = await page.locator('.agent-messages').boundingBox();
+  expect(messages).not.toBeNull();
+  expect(messages!.y - (toolbarBox!.y + toolbarBox!.height)).toBeLessThanOrEqual(32);
+});
+
 test('the search box filters the loaded conversation list without new requests', async ({
   page,
   request,

@@ -1,4 +1,5 @@
 import type { RefObject } from 'react';
+import { ConversationListIcon, MoreDotsIcon, SidebarPanelIcon } from './toolbarIcons';
 
 export interface NarrowToolbarProps {
   leftOpen: boolean;
@@ -12,11 +13,17 @@ export interface NarrowToolbarProps {
   moreTriggerRef: RefObject<HTMLButtonElement>;
   onToggleMore: () => void;
   inboxCount: number;
+  /** Title of the open conversation, centered between the icon triggers. */
+  conversationTitle?: string;
+  /** Extra context for the centered title tooltip (runtime, model, created at). */
+  conversationDetail?: string;
 }
 
 /**
  * Narrow-viewport toolbar. It carries the only visible navigation triggers when
  * the left rail and right sidebar live in drawers, including More (AC-3.8).
+ * The triggers are icon-only so the open conversation title sits in the middle
+ * and the transcript keeps the vertical space the old text buttons ate.
  */
 export function NarrowToolbar({
   leftOpen,
@@ -30,50 +37,73 @@ export function NarrowToolbar({
   moreTriggerRef,
   onToggleMore,
   inboxCount,
+  conversationTitle,
+  conversationDetail,
 }: NarrowToolbarProps) {
+  const title = conversationTitle?.trim();
+  const titleHint = title
+    ? conversationDetail
+      ? `${title}\n${conversationDetail}`
+      : title
+    : undefined;
+
   return (
     <div className="shell-toolbar">
-      <button
-        type="button"
-        className="button small"
-        ref={leftTriggerRef}
-        aria-expanded={leftOpen}
-        aria-controls="shell-left-drawer"
-        onClick={onToggleLeft}
-      >
-        Conversation list
-      </button>
-      {showRight ? (
+      <div className="shell-toolbar-side">
         <button
           type="button"
-          className="button small"
-          ref={rightTriggerRef}
-          aria-expanded={rightOpen}
-          aria-controls="shell-right-drawer"
-          onClick={onToggleRight}
+          className="icon-button shell-toolbar-trigger"
+          ref={leftTriggerRef}
+          aria-label="Conversation list"
+          title="Conversation list"
+          aria-expanded={leftOpen}
+          aria-controls="shell-left-drawer"
+          onClick={onToggleLeft}
         >
-          Sidebar
+          <ConversationListIcon />
         </button>
-      ) : null}
-      <button
-        type="button"
-        className="button small shell-toolbar-more"
-        ref={moreTriggerRef}
-        aria-haspopup="dialog"
-        aria-expanded={moreOpen}
-        aria-controls="shell-more-panel"
-        aria-label="More"
-        aria-describedby={inboxCount > 0 ? 'shell-more-inbox-count-toolbar' : undefined}
-        onClick={onToggleMore}
-      >
-        <span aria-hidden="true">⋯</span>
-        <span>More</span>
-        {inboxCount > 0 ? (
-          <span className="badge shell-more-count" aria-hidden="true">
-            {inboxCount}
-          </span>
+      </div>
+
+      <div className="shell-toolbar-title" title={titleHint}>
+        {title ?? ''}
+      </div>
+
+      <div className="shell-toolbar-side end">
+        {showRight ? (
+          <button
+            type="button"
+            className="icon-button shell-toolbar-trigger"
+            ref={rightTriggerRef}
+            aria-label="Sidebar"
+            title="Sidebar"
+            aria-expanded={rightOpen}
+            aria-controls="shell-right-drawer"
+            onClick={onToggleRight}
+          >
+            <SidebarPanelIcon />
+          </button>
         ) : null}
-      </button>
+        <button
+          type="button"
+          className="icon-button shell-toolbar-trigger"
+          ref={moreTriggerRef}
+          aria-label="More"
+          title="More"
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          aria-controls="shell-more-panel"
+          aria-describedby={inboxCount > 0 ? 'shell-more-inbox-count-toolbar' : undefined}
+          onClick={onToggleMore}
+        >
+          <MoreDotsIcon />
+          {inboxCount > 0 ? (
+            <span className="badge shell-more-count shell-toolbar-count" aria-hidden="true">
+              {inboxCount}
+            </span>
+          ) : null}
+        </button>
+      </div>
+
       {inboxCount > 0 ? (
         <span id="shell-more-inbox-count-toolbar" className="sr-only">
           {inboxCount} pending

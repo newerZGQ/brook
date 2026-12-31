@@ -434,22 +434,73 @@ p:last-child {
   z-index: 62;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: 8px;
   margin: -16px -12px 10px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
 .shell-middle.is-conversation .shell-toolbar {
-  position: static;
+  position: relative;
   margin: 0;
   background: var(--surface);
 }
 
-.shell-toolbar-more {
-  margin-left: auto;
+.shell-toolbar-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.shell-toolbar-side.end {
+  justify-content: flex-end;
+}
+
+.shell-toolbar-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.shell-toolbar-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.shell-toolbar-title {
+  /* Centered over the whole bar; the side insets keep clear of the wider
+     (two-icon) trigger group on the right. */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  /* toolbar padding (12px) + the wider, two-icon trigger group (72px) + gap (4px)
+     on both sides, so the title never runs under a trigger. */
+  max-width: calc(100% - 176px);
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-toolbar-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 9px;
+  line-height: 14px;
 }
 
 .shell-narrow-error {
@@ -3316,5 +3367,11 @@ textarea:focus {
 
   .conversation-panel .agent-messages {
     max-height: none;
+  }
+
+  /* The narrow toolbar centers the open conversation title, so the panel head
+     would only repeat it and eat transcript space. */
+  .conversation-panel .conversation-head {
+    display: none;
   }
 }

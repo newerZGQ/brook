@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage } from '../api';
-import { ErrorBanner } from '../components';
+import { agentRuntimeIdLabel } from '../agent-labels';
+import { ErrorBanner, formatDateTime } from '../components';
 import { useConversations, useCreateConversation, useDeleteConversation, useInbox } from '../hooks';
 import { ConversationSidebar } from '../pages/conversations/ConversationSidebar';
 import { MoreMenu } from './MoreMenu';
@@ -151,6 +152,14 @@ export function AppShell() {
   }, [prefs]);
 
   const conversations = conversationsQuery.data ?? [];
+  // The narrow toolbar centers the open conversation title instead of repeating
+  // it in the panel head, so it is read from the already loaded feed.
+  const activeConversation = conversations.find((item) => item.id === conversationId);
+  const activeConversationDetail = activeConversation
+    ? `${agentRuntimeIdLabel(activeConversation.runtime)}${
+        activeConversation.model ? ` · ${activeConversation.model}` : ''
+      } · ${formatDateTime(activeConversation.created_at)}`
+    : undefined;
   const shellClass = [
     'app-shell',
     inConversations ? 'has-right' : null,
@@ -211,6 +220,8 @@ export function AppShell() {
             moreTriggerRef={moreToolbarButtonRef}
             onToggleMore={toggleMore}
             inboxCount={inboxCount}
+            conversationTitle={activeConversation?.title}
+            conversationDetail={activeConversationDetail}
           />
         ) : null}
         {breakpoint === 'narrow' && createError && overlay !== 'left' ? (
