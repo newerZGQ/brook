@@ -354,3 +354,85 @@ test('the right sidebar only shows project information', async ({ page, request 
   await expect(sidebar.getByRole('heading', { name: 'Pending recommendation' })).toHaveCount(0);
   await expect(sidebar.getByRole('heading', { name: 'Projects' })).toBeVisible();
 });
+
+test('a feed item hints when a related project is running (AC-1 / AC-2 / AC-4)', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  const first = await createProjectViaApi(request, 'E2E Running Project One');
+  const second = await createProjectViaApi(request, 'E2E Running Project Two');
+  await setConversationProjects(conversation.id, [first.id, second.id]);
+
+  // Serve GET /api/projects from the test so project status is deterministic.
+  let projects = [
+    { id: first.id, name: first.name, status: 'passed' },
+    { id: second.id, name: second.name, status: 'passed' },
+  ];
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { projects } }));
+
+  await page.goto('/conversations');
+  const item = page.locator(`.conversations-list-item[href="/conversations/${conversation.id}"]`);
+  const badge = item.locator('.conversations-list-project-running');
+  // Nothing is running yet: no hint.
+  await expect(item).toBeVisible();
+  await expect(badge).toHaveCount(0);
+
+  // Reload with both related projects running: the badge counts and names them.
+  projects = [
+    { id: first.id, name: first.name, status: 'running' },
+    { id: second.id, name: second.name, status: 'running' },
+  ];
+  await page.reload();
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveText('2 running projects');
+  await expect(badge).toHaveAttribute(
+    'aria-label',
+    '2 related projects are running: E2E Running Project One, E2E Running Project Two',
+  );
+  await expect(badge).toHaveAttribute(
+    'title',
+    '2 related projects are running: E2E Running Project One, E2E Running Project Two',
+  );
+  // It is distinguishable from the conversation's own `running` badge, which is absent.
+  await expect(item.locator('.badge.status-running')).toHaveCount(1);
+  await expect(item.locator('.badge.status-running', { hasText: /^running$/ })).toHaveCount(0);
+
+  // Polling: the hint follows project status changes without reloading the page.
+  projects = [
+    { id: first.id, name: first.name, status: 'passed' },
+    { id: second.id, name: second.name, status: 'running' },
+  ];
+  await expect(badge).toHaveText('1 running project');
+  await expect(badge).toHaveAttribute(
+    'aria-label',
+    '1 related project is running: E2E Running Project Two',
+  );
+
+  projects = [
+    { id: first.id, name: first.name, status: 'passed' },
+    { id: second.id, name: second.name, status: 'failed' },
+  ];
+  await expect(badge).toHaveCount(0);
+});
+
+test('the feed still renders when /api/projects fails (AC-5)', async ({ page, request }) => {
+  const conversation = await createConversationViaApi(request);
+  const project = await createProjectViaApi(request, 'E2E Unavailable Projects');
+  await setConversationProjects(conversation.id, [project.id, 'prj_missing']);
+
+  await page.route('**/api/projects', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: { code: 'internal', message: 'projects unavailable' } },
+    }),
+  );
+
+  await page.goto('/conversations');
+  const item = page.locator(`.conversations-list-item[href="/conversations/${conversation.id}"]`);
+  await expect(item).toBeVisible();
+  await expect(item.locator('.conversations-list-project-running')).toHaveCount(0);
+  await expect(item.locator('.conversations-list-title')).not.toBeEmpty();
+  // The failure is silent: no error banner on the conversation center.
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+});

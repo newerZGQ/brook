@@ -1,8 +1,15 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { ConversationSummary } from '@brook/contracts';
 import { ErrorBanner, Loading, relativeTime } from '../../components';
+import { RUNNING_PROJECT_POLL_INTERVAL_MS, useProjects } from '../../hooks';
+import type { ProjectSummary } from '../../types';
 import { targetKindLabel } from './componentMeta';
+import {
+  hasRunningConversationProject,
+  runningConversationProjects,
+  runningProjectBadge,
+} from './conversationProjects';
 import type { ConversationGroup } from './conversationSearch';
 
 export function ConversationList({
@@ -41,11 +48,27 @@ export function ConversationList({
   deleteError?: string | null;
   onDismissDeleteError?: () => void;
 }) {
+  // Same source as the sidebar `Projects` panel: join `conversation.projects`
+  // with `GET /api/projects` by id. Poll only while a related project runs so
+  // the hint clears itself once the project is no longer `running`; a failed
+  // request leaves `data` undefined and the feed silently shows no hint.
+  const pollProjects = useCallback(
+    (projects: readonly ProjectSummary[]) =>
+      hasRunningConversationProject(conversations, projects)
+        ? RUNNING_PROJECT_POLL_INTERVAL_MS
+        : false,
+    [conversations],
+  );
+  const projects = useProjects({ refetchInterval: pollProjects }).data;
+
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const renderItem = (conversation: ConversationSummary) => {
     const active = conversation.id === activeId;
     const confirming = confirmId === conversation.id;
     const deleting = deletingId === conversation.id;
+    const projectBadge = runningProjectBadge(
+      runningConversationProjects(conversation.projects, projects),
+    );
     return (
       <div
         key={conversation.id}
@@ -61,6 +84,15 @@ export function ConversationList({
             <span>{relativeTime(conversation.updated_at)}</span>
             {conversation.running ? (
               <span className="badge status-running">running</span>
+            ) : null}
+            {projectBadge ? (
+              <span
+                className="badge status-running conversations-list-project-running"
+                title={projectBadge.label}
+                aria-label={projectBadge.label}
+              >
+                {projectBadge.text}
+              </span>
             ) : null}
           </span>
           <span className="conversations-list-target muted small">
