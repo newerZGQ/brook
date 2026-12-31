@@ -13,6 +13,7 @@ import {
 } from '../../hooks';
 import { RecommendationCard } from './RecommendationCard';
 import { componentEditorPath, targetKindLabel } from './componentMeta';
+import { conversationProjectRows } from './conversationProjects';
 
 interface TargetOption {
   key: string;
@@ -210,41 +211,43 @@ function ConversationTabContent({ conversationId }: { conversationId: string }) 
 
 function ConversationProjects({ conversation }: { conversation: ConversationDetail }) {
   const projectsQuery = useProjects();
-  const projects = projectsQuery.data ?? [];
-  const ids = conversation.projects ?? [];
-  const recent = [...ids].reverse().slice(0, 3);
+  const rows = useMemo(
+    () => conversationProjectRows(conversation.projects ?? [], projectsQuery.data ?? []),
+    [conversation.projects, projectsQuery.data],
+  );
 
-  const contextProject = conversation.project_id;
-  const hasContextProject = !!contextProject && !ids.includes(contextProject);
+  // Avoid flagging every recorded id as unavailable while GET /api/projects is in flight.
+  if (projectsQuery.isLoading) {
+    return <p className="muted small">Loading projects…</p>;
+  }
+
+  if (rows.length === 0) {
+    return (
+      <p className="muted small">No project has been created or started from this conversation yet.</p>
+    );
+  }
 
   return (
     <>
-      {recent.length === 0 && !hasContextProject ? (
-        <p className="muted small">No project has been created or started from this conversation yet.</p>
-      ) : null}
+      {projectsQuery.isError ? <p className="muted small">Could not load projects.</p> : null}
       <ul className="conversation-projects">
-        {recent.map((projectId) => {
-          const project = projects.find((item) => item.id === projectId);
-          if (!project) {
-            return (
-              <li key={projectId} className="muted small">
-                {projectId} · Unavailable
-              </li>
-            );
-          }
-          return (
-            <li key={projectId}>
-              <Link to={`/projects/${encodeURIComponent(project.id)}`}>{project.name}</Link>{' '}
-              <span className={`badge status-${project.status}`}>{project.status}</span>
+        {rows.map(({ id, project }) =>
+          project ? (
+            <li key={id} className="conversation-project-item">
+              <Link
+                className="conversation-project-link"
+                to={`/projects/${encodeURIComponent(id)}`}
+              >
+                {project.name}{' '}
+                <span className={`badge status-${project.status}`}>{project.status}</span>
+              </Link>
             </li>
-          );
-        })}
-        {hasContextProject ? (
-          <li>
-            <span className="muted small">Conversation context project: </span>
-            <Link to={`/projects/${encodeURIComponent(contextProject)}`}>{contextProject}</Link>
-          </li>
-        ) : null}
+          ) : (
+            <li key={id} className="conversation-project-item is-unavailable">
+              <span className="muted small">{id} · Unavailable</span>
+            </li>
+          ),
+        )}
       </ul>
     </>
   );

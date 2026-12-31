@@ -1341,6 +1341,25 @@ describe('Conversation project references (FR-10)', () => {
     ).json() as ConversationDetail;
     expect(reloaded.projects).toEqual(['prj_one', 'prj_two']);
   });
+
+  it('returns every recorded project in record order without truncation (AC-10.2 / AC-10.4)', async () => {
+    const { app, conversations } = await setup();
+    const conversation = await createConversation(app);
+    const ids = ['prj_one', 'prj_two', 'prj_three', 'prj_fourth'];
+    for (const id of ids) {
+      await conversations.addProjectRef(conversation.id, id);
+    }
+    // Re-adding an existing project is ignored; all four entries stay in order.
+    await conversations.addProjectRef(conversation.id, 'prj_two');
+    const detail = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(detail.projects).toEqual(ids);
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/conversations' })
+    ).json() as { conversations: ConversationSummary[] };
+    expect(list.conversations.find((item) => item.id === conversation.id)?.projects).toEqual(ids);
+  });
 });
 
 function metadataListFor(response: { json: () => unknown }): ConversationSummary[] {

@@ -2794,6 +2794,35 @@ textarea:focus {
   font-size: 12px;
 }
 
+.conversation-project-item {
+  margin: 0;
+}
+
+.conversation-project-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.conversation-project-link:hover,
+.conversation-project-link:focus-visible {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+
+.conversation-project-link .badge {
+  flex-shrink: 0;
+}
+
+.conversation-project-item.is-unavailable {
+  padding: 4px 6px;
+  opacity: 0.85;
+}
+
 .recommendation-card {
   display: flex;
   flex-direction: column;

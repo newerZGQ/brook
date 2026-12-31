@@ -313,10 +313,9 @@ describe('GET /api/components', () => {
     const raw = (
       (await harness.app.inject({ method: 'GET', url: `/api/agents/${agent.id}` })).json()
     ) as Record<string, unknown>;
-    // AgentSummary omits the on-disk `schema` literal; every other definition
-    // field is carried over with the same value.
+    // The agent component detail carries every `/api/agents/:id` field with
+    // the same value (including the `schema` literal), plus summary extras.
     for (const [key, value] of Object.entries(raw)) {
-      if (key === 'schema') continue;
       expect(detail[key]).toEqual(value);
     }
     expect(detail.usedByWorkflows).toBe(agent.usedByWorkflows);

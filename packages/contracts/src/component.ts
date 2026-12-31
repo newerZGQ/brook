@@ -48,6 +48,11 @@ export type WorkflowComponent = z.infer<typeof workflowComponentSchema>;
 
 export const agentComponentSchema = agentSummarySchema.extend({
   type: z.literal('agent'),
+  /**
+   * AgentSummary omits the on-disk `schema` literal; the component detail
+   * carries it so its fields match `GET /api/agents/:id` (AC-1.6).
+   */
+  schema: z.literal('agent/v1'),
   valid: z.boolean(),
 });
 export type AgentComponent = z.infer<typeof agentComponentSchema>;

@@ -89,6 +89,7 @@ async function buildEntries(
       return agents.map((agent) => {
         const summary: AgentComponent = {
           type: 'agent',
+          schema: 'agent/v1',
           ...agent,
           valid: agent.validation.valid,
         };
