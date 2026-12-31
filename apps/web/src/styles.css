@@ -2944,6 +2944,52 @@ textarea:focus {
   overflow-y: auto;
 }
 
+/* Mobile conversation view: the page title is redundant, the conversation title
+   is clamped to two lines, and the transcript shrinks so reminder banners or a
+   recommendation card can never push the composer out of the viewport. */
+@media (max-width: 760px) {
+  .conversations-page .page-header {
+    display: none;
+  }
+
+  .conversation-head h2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .conversation-panel {
+    gap: 8px;
+  }
+
+  .conversation-panel > .agent-chat-head,
+  .conversation-panel > .agent-composer {
+    flex-shrink: 0;
+  }
+
+  .conversation-panel .agent-messages {
+    flex: 1 1 120px;
+    min-height: 0;
+  }
+
+  .conversation-panel > .recommendation-card,
+  .conversation-panel > .banner {
+    flex: 0 1 auto;
+    min-height: 0;
+    margin: 0;
+    overflow-y: auto;
+  }
+
+  .conversation-panel > .recommendation-card {
+    max-height: 40vh;
+  }
+
+  .conversation-panel > .banner {
+    max-height: 20vh;
+  }
+}
+
 .conversations-sidebar {
   height: 100%;
   overflow-y: auto;

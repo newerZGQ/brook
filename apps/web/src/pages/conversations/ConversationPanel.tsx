@@ -123,7 +123,7 @@ export function ConversationPanel({
   return (
     <section className="conversation-panel card" aria-label="Conversation">
       <div className="agent-chat-head conversation-head">
-        <h2>{conversation.title}</h2>
+        <h2 title={conversation.title}>{conversation.title}</h2>
         <div className="muted small">
           {agentRuntimeIdLabel(conversation.runtime)}
           {conversation.model ? ` · ${conversation.model}` : ''}
