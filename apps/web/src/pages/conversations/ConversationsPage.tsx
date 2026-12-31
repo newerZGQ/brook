@@ -1,21 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import type { ComponentType } from '@brook/contracts';
 import { errorMessage } from '../../api';
 import { ErrorBanner, PageHeader } from '../../components';
 import { useConversations, useCreateConversation, useMediaQuery } from '../../hooks';
 import { ConversationList } from './ConversationList';
 import { ConversationPanel } from './ConversationPanel';
-import {
-  ConversationSidebar,
-  type PrimarySidebarTab,
-} from './ConversationSidebar';
-import { COMPONENT_TAB_ORDER } from './componentMeta';
+import { ConversationSidebar } from './ConversationSidebar';
 
 export const SIDEBAR_KEYS = {
   collapsed: 'brook.conversations.sidebar.collapsed',
-  primaryTab: 'brook.conversations.sidebar.tab',
-  componentTab: 'brook.conversations.sidebar.component',
 } as const;
 
 function readStored<T extends string>(key: string, fallback: T, allowed: readonly T[]): T {
@@ -49,15 +42,6 @@ export function ConversationsPage() {
   const [collapsed, setCollapsed] = useState(
     () => readStored<'1' | '0'>(SIDEBAR_KEYS.collapsed, '0', ['0', '1']) === '1',
   );
-  const [primaryTab, setPrimaryTab] = useState<PrimarySidebarTab>(() =>
-    readStored<PrimarySidebarTab>(SIDEBAR_KEYS.primaryTab, 'conversation', [
-      'conversation',
-      'component',
-    ]),
-  );
-  const [componentTab, setComponentTab] = useState<ComponentType>(() =>
-    readStored<ComponentType>(SIDEBAR_KEYS.componentTab, 'workflow', COMPONENT_TAB_ORDER),
-  );
   const [overlayOpen, setOverlayOpen] = useState(false);
 
   const notice = (location.state as { notice?: string } | null)?.notice;
@@ -74,16 +58,6 @@ export function ConversationsPage() {
   const updateCollapsed = (next: boolean) => {
     setCollapsed(next);
     writeStored(SIDEBAR_KEYS.collapsed, next ? '1' : '0');
-  };
-
-  const updatePrimaryTab = (next: PrimarySidebarTab) => {
-    setPrimaryTab(next);
-    writeStored(SIDEBAR_KEYS.primaryTab, next);
-  };
-
-  const updateComponentTab = (next: ComponentType) => {
-    setComponentTab(next);
-    writeStored(SIDEBAR_KEYS.componentTab, next);
   };
 
   const startNewConversation = () => {
@@ -168,10 +142,6 @@ export function ConversationsPage() {
                 conversationId={conversationId}
                 collapsed={false}
                 onCollapsedChange={updateCollapsed}
-                primaryTab={primaryTab}
-                onPrimaryTab={updatePrimaryTab}
-                componentTab={componentTab}
-                onComponentTab={updateComponentTab}
                 overlayOpen
                 onCloseOverlay={() => setOverlayOpen(false)}
               />
@@ -182,10 +152,6 @@ export function ConversationsPage() {
             conversationId={conversationId}
             collapsed={collapsed}
             onCollapsedChange={updateCollapsed}
-            primaryTab={primaryTab}
-            onPrimaryTab={updatePrimaryTab}
-            componentTab={componentTab}
-            onComponentTab={updateComponentTab}
           />
         )}
       </div>

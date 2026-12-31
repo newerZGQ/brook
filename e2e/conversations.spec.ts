@@ -55,10 +55,7 @@ test('root redirects to the conversation center with a conversation list', async
   await expect(page).toHaveURL(/\/conversations$/);
   await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'Conversation', exact: true })).toHaveAttribute(
-    'aria-selected',
-    'true',
-  );
+  await expect(page.getByRole('tab', { name: 'Component', exact: true })).toHaveCount(0);
 });
 
 test('New conversation creates a conversation and selects it', async ({ page }) => {
@@ -81,59 +78,8 @@ test('legacy /agent routes redirect to the conversation center', async ({ page }
   await expect(page).toHaveURL(/\/conversations\/conv-abc12345$/);
 });
 
-test('Component tab lists the 7 component types and read-only details', async ({
-  page,
-  request,
-}) => {
-  await request.post('/api/worker-presets', { data: { name: 'alpha' } });
+test('sidebar collapse persists in localStorage', async ({ page }) => {
   await page.goto('/conversations');
-  await page.getByRole('tab', { name: 'Component', exact: true }).click();
-
-  const typeTabs = page.getByRole('tablist', { name: 'Component types' }).getByRole('tab');
-  await expect(typeTabs).toHaveText([
-    'Blueprint',
-    'Workflow',
-    'Agent',
-    'Skill',
-    'MCP',
-    'Context',
-    'Worker',
-  ]);
-
-  // Agent tab: list rows and detail.
-  await page.getByRole('tab', { name: 'Agent', exact: true }).click();
-  const agentRow = page.locator('.component-row').filter({ hasText: 'Requirement Intake' });
-  await expect(agentRow).toBeVisible();
-  await agentRow.click();
-  const detail = page.locator('.component-detail');
-  await expect(detail).toContainText('Pass method');
-  await expect(detail).toContainText('Used by workflows');
-  await expect(detail.getByRole('link', { name: 'Open in editor' })).toHaveAttribute(
-    'href',
-    /\/agents\/requirement-intake$/,
-  );
-
-  // Context tab: exactly one singleton entry.
-  await page.getByRole('tab', { name: 'Context', exact: true }).click();
-  await expect(page.locator('.component-row')).toHaveCount(1);
-  await page.locator('.component-row').click();
-  await expect(page.locator('.component-detail')).toContainText('App data dir');
-
-  // Worker tab: preset with online state.
-  await page.getByRole('tab', { name: 'Worker', exact: true }).click();
-  const workerRow = page.locator('.component-row').filter({ hasText: 'alpha' });
-  await expect(workerRow).toBeVisible();
-  await expect(workerRow).toContainText('Offline');
-
-  // Filtering with no match shows an empty state.
-  await page.getByLabel('Filter components').fill('zzz-no-such-component');
-  await expect(page.locator('.component-row')).toHaveCount(0);
-  await expect(page.getByText('No component matches the current filter.')).toBeVisible();
-});
-
-test('sidebar collapse and tab selection persist in localStorage', async ({ page }) => {
-  await page.goto('/conversations');
-  await page.getByRole('tab', { name: 'Component', exact: true }).click();
   await page.getByRole('button', { name: 'Collapse sidebar' }).click();
   await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
   await expect(page.getByRole('tablist', { name: 'Sidebar sections' })).toHaveCount(0);
@@ -141,10 +87,8 @@ test('sidebar collapse and tab selection persist in localStorage', async ({ page
   await page.reload();
   await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
   await page.getByRole('button', { name: 'Expand sidebar' }).click();
-  await expect(page.getByRole('tab', { name: 'Component', exact: true })).toHaveAttribute(
-    'aria-selected',
-    'true',
-  );
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Component', exact: true })).toHaveCount(0);
 });
 
 test('an open recommendation is restored from disk and can be accepted', async ({
@@ -187,8 +131,9 @@ test('an open recommendation is restored from disk and can be accepted', async (
   await expect(card).toContainText('Matches the requested review.');
   await card.getByRole('button', { name: 'Use', exact: true }).click();
   await expect(card).toHaveCount(0);
-  await expect(page.locator('.target-card')).toContainText(workflow.name);
-  await expect(page.locator('.target-card')).toContainText('Valid');
+  const detailResponse = await request.get(`/api/conversations/${conversation.id}`);
+  const detail = (await detailResponse.json()) as { target?: { id: string } };
+  expect(detail.target?.id).toBe(workflow.id);
 });
 
 test('sidebar Projects lists every project started from the conversation (AC-10.2 / AC-10.4)', async ({
@@ -331,71 +276,13 @@ test('the sidebar Projects section shows its empty state when no project was sta
   await expect(page.locator('.banner.error')).toHaveCount(0);
 });
 
-test('Conversation tab shows the conversation status badge (AC-4.6)', async ({
-  page,
-  request,
-}) => {
+test('the right sidebar only shows project information', async ({ page, request }) => {
   const conversation = await createConversationViaApi(request);
   await page.goto(`/conversations/${conversation.id}`);
-  const status = page.locator('section[aria-label="Conversation status"]');
-  await expect(status).toBeVisible();
-  await expect(status.locator('.badge').first()).toHaveText(/^(Idle|Running)$/);
-});
-
-test('invalid workflows are marked Invalid and excluded from the target dropdown (AC-5.3 / AC-4.7)', async ({
-  page,
-  request,
-}) => {
-  const brokenId = 'e2e-broken-flow';
-  await fs.mkdir(path.join(APP_DATA, 'workflows'), { recursive: true });
-  await fs.writeFile(
-    path.join(APP_DATA, 'workflows', `${brokenId}.yaml`),
-    [
-      'schema: workflow-definition/v2',
-      `id: ${brokenId}`,
-      'name: Broken E2E Flow',
-      'revision: 1',
-      'agents:',
-      '  - missing-agent',
-      'edges: []',
-      'coordinator:',
-      '  agent: fake',
-      '  prompt: Diagnose failures.',
-      '  timeout_seconds: 30',
-      '  budget:',
-      '    max_calls: 3',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  const conversation = await createConversationViaApi(request);
-  await page.goto(`/conversations/${conversation.id}`);
-
-  // AC-4.7: the dropdown only offers valid targets, and binding a valid one works.
-  const select = page.locator('#conversation-target-select');
-  await expect(select.locator('option', { hasText: 'Broken E2E Flow' })).toHaveCount(0);
-  await expect(select.locator('option', { hasText: 'Requirements Development' })).toHaveCount(1);
-  await select.selectOption('workflow:requirements-development');
-  await page.getByRole('button', { name: 'Bind', exact: true }).click();
-  await expect(page.locator('.target-card')).toContainText('Requirements Development');
-  await expect(page.locator('.target-card')).toContainText('Valid');
-
-  // AC-5.3: the invalid workflow is still listed with an Invalid marker and its detail opens.
-  await page.getByRole('tab', { name: 'Component', exact: true }).click();
-  const brokenRow = page.locator('.component-row').filter({ hasText: 'Broken E2E Flow' });
-  await expect(brokenRow).toBeVisible();
-  await expect(brokenRow.locator('.badge.status-failed')).toHaveText('Invalid');
-  await brokenRow.click();
-  const detail = page.locator('.component-detail');
-  await expect(detail).toContainText('Broken E2E Flow');
-  await expect(detail).toContainText('Invalid');
-});
-
-test('an empty component library shows its empty state (AC-5.7)', async ({ page }) => {
-  await page.goto('/conversations');
-  await page.getByRole('tab', { name: 'Component', exact: true }).click();
-  await page.getByRole('tab', { name: 'Blueprint', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'No Blueprint components' })).toBeVisible();
-  await expect(page.getByText('Nothing is defined in this library yet.')).toBeVisible();
-  await expect(page.locator('.banner.error')).toHaveCount(0);
+  const sidebar = page.getByRole('complementary', { name: 'Sidebar' });
+  await expect(sidebar.getByRole('tab', { name: 'Component', exact: true })).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Execution target' })).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Status' })).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Pending recommendation' })).toHaveCount(0);
+  await expect(sidebar.getByRole('heading', { name: 'Projects' })).toBeVisible();
 });

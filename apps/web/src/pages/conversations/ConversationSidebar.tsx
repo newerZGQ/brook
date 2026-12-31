@@ -1,27 +1,15 @@
-import type { ComponentType } from '@brook/contracts';
-import { ComponentTabPanel } from './ComponentTabPanel';
 import { ConversationTabPanel } from './ConversationTabPanel';
-
-export type PrimarySidebarTab = 'conversation' | 'component';
 
 export function ConversationSidebar({
   conversationId,
   collapsed,
   onCollapsedChange,
-  primaryTab,
-  onPrimaryTab,
-  componentTab,
-  onComponentTab,
   overlayOpen = false,
   onCloseOverlay,
 }: {
   conversationId?: string;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
-  primaryTab: PrimarySidebarTab;
-  onPrimaryTab: (tab: PrimarySidebarTab) => void;
-  componentTab: ComponentType;
-  onComponentTab: (type: ComponentType) => void;
   overlayOpen?: boolean;
   onCloseOverlay?: () => void;
 }) {
@@ -48,30 +36,6 @@ export function ConversationSidebar({
       aria-label="Sidebar"
     >
       <div className="conversations-sidebar-head">
-        <div className="sidebar-tabs" role="tablist" aria-label="Sidebar sections">
-          <button
-            type="button"
-            role="tab"
-            id="sidebar-tab-conversation"
-            aria-selected={primaryTab === 'conversation'}
-            aria-controls="sidebar-panel-conversation"
-            className={`sidebar-tab${primaryTab === 'conversation' ? ' active' : ''}`}
-            onClick={() => onPrimaryTab('conversation')}
-          >
-            Conversation
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="sidebar-tab-component"
-            aria-selected={primaryTab === 'component'}
-            aria-controls="sidebar-panel-component"
-            className={`sidebar-tab${primaryTab === 'component' ? ' active' : ''}`}
-            onClick={() => onPrimaryTab('component')}
-          >
-            Component
-          </button>
-        </div>
         <div className="sidebar-head-actions">
           {overlayOpen && onCloseOverlay ? (
             <button
@@ -97,25 +61,9 @@ export function ConversationSidebar({
         </div>
       </div>
 
-      {primaryTab === 'conversation' ? (
-        <div
-          role="tabpanel"
-          id="sidebar-panel-conversation"
-          aria-labelledby="sidebar-tab-conversation"
-          className="sidebar-panel"
-        >
-          <ConversationTabPanel conversationId={conversationId} />
-        </div>
-      ) : (
-        <div
-          role="tabpanel"
-          id="sidebar-panel-component"
-          aria-labelledby="sidebar-tab-component"
-          className="sidebar-panel"
-        >
-          <ComponentTabPanel componentTab={componentTab} onComponentTab={onComponentTab} />
-        </div>
-      )}
+      <div className="sidebar-panel">
+        <ConversationTabPanel conversationId={conversationId} />
+      </div>
     </aside>
   );
 }

@@ -2587,13 +2587,9 @@ textarea:focus {
 .conversations-list-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   margin-bottom: 10px;
-}
-
-.conversations-list-head h2 {
-  font-size: 14px;
 }
 
 .conversations-list-items {
@@ -2704,32 +2700,9 @@ textarea:focus {
 .conversations-sidebar-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   margin-bottom: 10px;
-}
-
-.sidebar-tabs {
-  display: flex;
-  gap: 4px;
-}
-
-.sidebar-tab {
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.sidebar-tab.active {
-  background: var(--primary-soft);
-  border-color: #bfdbfe;
-  color: #1e40af;
 }
 
 .sidebar-panel {
@@ -2746,36 +2719,6 @@ textarea:focus {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.02em;
-}
-
-.target-card {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-2);
-  margin-bottom: 6px;
-}
-
-.sidebar-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0;
-}
-
-.target-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.target-selector select {
-  width: 100%;
 }
 
 .badge-kind {

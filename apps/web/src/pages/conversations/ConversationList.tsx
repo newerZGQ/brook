@@ -27,7 +27,6 @@ export function ConversationList({
   return (
     <aside className="conversations-list card" aria-label="Conversations">
       <div className="conversations-list-head">
-        <h2>Conversations</h2>
         <button
           type="button"
           className="button small primary"
