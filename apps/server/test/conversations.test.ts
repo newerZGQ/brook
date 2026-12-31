@@ -19,7 +19,7 @@ import { loadAppConfig } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
 import type { ConversationManager } from '../src/conversations.js';
-import type { ProductService } from '@brook/core';
+import type { ProductService, ProjectSnapshot } from '@brook/core';
 import { SseHub } from '../src/sse.js';
 
 interface Harness {
@@ -381,6 +381,8 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('For each candidate Agent');
     expect(systemPrompt).toContain('For each candidate Skill');
     expect(systemPrompt).toContain('## Operating rules');
+    expect(systemPrompt).toContain('Operating a project from this conversation');
+    expect(systemPrompt).toContain('You may NOT delete a project');
     expect(seen.at(-1)?.systemPrompt).toContain(
       `Brook's application data directory is ${appDataDir}.`,
     );
@@ -1359,6 +1361,305 @@ describe('Conversation project references (FR-10)', () => {
       await app.inject({ method: 'GET', url: '/api/conversations' })
     ).json() as { conversations: ConversationSummary[] };
     expect(list.conversations.find((item) => item.id === conversation.id)?.projects).toEqual(ids);
+  });
+});
+
+async function waitForProject(
+  service: ProductService,
+  projectId: string,
+  predicate: (snapshot: ProjectSnapshot) => boolean,
+  timeoutMs = 10000,
+): Promise<ProjectSnapshot> {
+  const deadline = Date.now() + timeoutMs;
+  let snapshot = service.getProjectSnapshot(projectId);
+  while (Date.now() < deadline) {
+    snapshot = service.getProjectSnapshot(projectId);
+    if (predicate(snapshot)) return snapshot;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(
+    `timed out waiting for project ${projectId}: ${JSON.stringify({
+      status: snapshot.status,
+      agents: Object.fromEntries(
+        Object.entries(snapshot.agents).map(([id, agent]) => [
+          id,
+          { status: agent.status, phase: agent.phase, attempt: agent.ai.attempt },
+        ]),
+      ),
+    })}`,
+  );
+}
+
+async function createPausableWorkflow(
+  conversations: ConversationManager,
+  workflowId: string,
+): Promise<{ agentId: string; workflowId: string }> {
+  const agent = (await conversations.executeTool('brook_create', {
+    kind: 'agents',
+    value: {
+      schema: 'agent/v1',
+      name: 'Pause Writer',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/out.md', description: 'Agent output' }],
+      ai: { agent: 'fake', prompt: 'Write the output to artifacts/out.md.', skills: [] },
+    },
+  })) as { id: string };
+  await conversations.executeTool('brook_create', {
+    kind: 'workflows',
+    value: {
+      schema: 'workflow-definition/v2',
+      id: workflowId,
+      name: 'Tool Pause Flow',
+      revision: 1,
+      agents: [agent.id],
+      edges: [],
+      coordinator: {
+        agent: 'fake',
+        prompt: 'Diagnose failures and decide whether to retry one agent.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+      },
+    },
+  });
+  return { agentId: agent.id, workflowId };
+}
+
+describe('Conversation project operations (pause / resume, never delete)', () => {
+  it('pauses and resumes a project from a conversation and refuses to delete it', async () => {
+    const { app, conversations, service } = await setup(undefined, (config) => {
+      const fake = config.agentRuntimes.fake;
+      if (fake) fake.options = { ...fake.options, delayMs: 1200 };
+    });
+    const { agentId, workflowId } = await createPausableWorkflow(conversations, 'tool-pause-flow');
+    const conversation = await createConversation(app);
+    const scope = { conversationId: conversation.id };
+    const created = await service.createProject({
+      name: 'Tool Pause Project',
+      workflowId,
+    });
+    const projectId = created.project.id;
+    await conversations.addProjectRef(conversation.id, projectId);
+    await service.startProject(projectId, created.project.revision);
+    const running = await waitForProject(
+      service,
+      projectId,
+      (s) =>
+        s.agents[agentId]?.phase === 'ai_drafting' &&
+        Boolean(s.agents[agentId].ai.active_attempt_id),
+    );
+
+    // The conversation pauses the project: the running agent is interrupted.
+    const paused = (await conversations.executeTool(
+      'brook_project_action',
+      { projectId, action: 'pause', revision: running.project.revision },
+      scope,
+    )) as {
+      status: string;
+      paused: boolean;
+      paused_at: string | null;
+      project_revision: number;
+      agents: Record<string, { status: string; failure_reason: string | null }>;
+    };
+    expect(paused.status).toBe('paused');
+    expect(paused.paused).toBe(true);
+    expect(paused.paused_at).not.toBeNull();
+    expect(paused.agents[agentId].status).toBe('paused');
+    expect(paused.agents[agentId].failure_reason).toBeNull();
+
+    // Pausing again is idempotent and returns the same state.
+    const pausedAgain = (await conversations.executeTool(
+      'brook_project_action',
+      { projectId, action: 'pause', revision: paused.project_revision },
+      scope,
+    )) as { status: string; paused: boolean; paused_at: string | null };
+    expect(pausedAgain.status).toBe('paused');
+    expect(pausedAgain.paused_at).toBe(paused.paused_at);
+
+    // Nothing advances while the project is paused.
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    const stillPaused = service.getProjectSnapshot(projectId);
+    expect(stillPaused.status).toBe('paused');
+    expect(stillPaused.agents[agentId].round).toBe(1);
+
+    // Resuming continues the same round and finishes the project.
+    const resumed = (await conversations.executeTool(
+      'brook_project_action',
+      { projectId, action: 'resume', revision: pausedAgain.project_revision },
+      scope,
+    )) as { status: string; paused: boolean };
+    expect(resumed.paused).toBe(false);
+    expect(resumed.status).toBe('running');
+    const finished = await waitForProject(
+      service,
+      projectId,
+      (s) => s.agents[agentId]?.status === 'passed',
+    );
+    expect(finished.status).toBe('passed');
+    expect(finished.agents[agentId].round).toBe(1);
+    expect(finished.agents[agentId].ai.attempt).toBe(2);
+
+    // Resuming a running project is idempotent.
+    const resumedAgain = (await conversations.executeTool(
+      'brook_project_action',
+      { projectId, action: 'resume', revision: finished.project.revision },
+      scope,
+    )) as { status: string; paused: boolean };
+    expect(resumedAgain.status).toBe('passed');
+    expect(resumedAgain.paused).toBe(false);
+
+    // No delete permission: the delete tool refuses projects ...
+    await expect(
+      conversations.executeTool(
+        'brook_delete',
+        { kind: 'projects', id: projectId, revision: finished.project.revision },
+        scope,
+      ),
+    ).rejects.toMatchObject({
+      code: 'business_precondition',
+      details: { reason: 'project_delete_forbidden' },
+    });
+    // ... and no project action deletes a project either.
+    await expect(
+      conversations.executeTool(
+        'brook_project_action',
+        { projectId, action: 'delete', revision: finished.project.revision },
+        scope,
+      ),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    expect((await service.listProjects()).some((project) => project.id === projectId)).toBe(true);
+    expect(service.getProjectSnapshot(projectId).status).toBe('passed');
+
+    // Unknown projects fail loudly instead of silently doing nothing.
+    await expect(
+      conversations.executeTool(
+        'brook_project_action',
+        { projectId: 'prj_missing', action: 'pause', revision: 0 },
+        scope,
+      ),
+    ).rejects.toMatchObject({ code: 'not_found', details: { reason: 'project_not_found' } });
+
+    // The tool catalog exposes pause/resume and never a delete-project tool.
+    const definitions = conversations.toolDefinitions();
+    const actionTool = definitions.find((tool) => tool.name === 'brook_project_action')!;
+    expect((actionTool.inputSchema.properties.action as { enum: string[] }).enum).toEqual(
+      expect.arrayContaining(['pause', 'resume']),
+    );
+    expect(actionTool.description).toContain('Deleting a project is NOT permitted');
+    expect(
+      definitions.find((tool) => tool.name === 'brook_delete')!.description,
+    ).toContain('Projects cannot be deleted');
+    expect(definitions.some((tool) => /delete.*project|project.*delete/i.test(tool.name))).toBe(
+      false,
+    );
+  });
+});
+
+describe('Conversation deletion', () => {
+  it('deletes only the conversation and keeps its projects available and operable', async () => {
+    const { app, conversations, service, appDataDir } = await setup(undefined, (config) => {
+      const fake = config.agentRuntimes.fake;
+      if (fake) fake.options = { ...fake.options, delayMs: 800 };
+    });
+    const { agentId, workflowId } = await createPausableWorkflow(conversations, 'delete-conv-flow');
+    const conversation = await createConversation(app);
+    const created = await service.createProject({
+      name: 'Kept Project',
+      workflowId,
+    });
+    const projectId = created.project.id;
+    await conversations.addProjectRef(conversation.id, projectId);
+    const before = (
+      await app.inject({ method: 'GET', url: `/api/conversations/${conversation.id}` })
+    ).json() as ConversationDetail;
+    expect(before.projects).toEqual([projectId]);
+    const conversationDir = path.join(appDataDir, 'conversations', conversation.id);
+    expect((await fs.readdir(conversationDir)).length).toBeGreaterThan(0);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}`,
+      payload: {},
+    });
+    expect(deleted.statusCode, deleted.body).toBe(200);
+    expect(deleted.json()).toEqual({
+      deleted: true,
+      conversationId: conversation.id,
+      projects: [projectId],
+    });
+
+    // The conversation and its own files are gone.
+    await expect(fs.stat(conversationDir)).rejects.toThrow();
+    const missing = await app.inject({
+      method: 'GET',
+      url: `/api/conversations/${conversation.id}`,
+    });
+    expect(missing.statusCode).toBe(404);
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/conversations' })
+    ).json() as { conversations: ConversationSummary[] };
+    expect(list.conversations.some((item) => item.id === conversation.id)).toBe(false);
+    // Deleting an already deleted conversation reports not-found, never a 500.
+    const again = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}`,
+      payload: {},
+    });
+    expect(again.statusCode).toBe(404);
+
+    // The project is still there: it can be read, started, paused and resumed.
+    const projectRes = await app.inject({ method: 'GET', url: `/api/projects/${projectId}` });
+    expect(projectRes.statusCode).toBe(200);
+    expect((projectRes.json() as ProjectSnapshot).project.name).toBe('Kept Project');
+    await service.startProject(projectId, created.project.revision);
+    const running = await waitForProject(
+      service,
+      projectId,
+      (s) =>
+        s.agents[agentId]?.status === 'running' &&
+        Boolean(s.agents[agentId].ai.active_attempt_id),
+    );
+    const paused = await service.pauseProject(projectId, running.project.revision);
+    expect(paused.status).toBe('paused');
+    const resumed = await service.resumeProject(projectId, paused.project.revision);
+    expect(resumed.project.paused_at).toBeNull();
+    const finished = await waitForProject(
+      service,
+      projectId,
+      (s) => s.agents[agentId]?.status === 'passed',
+    );
+    expect(finished.status).toBe('passed');
+  });
+
+  it('deletes a conversation while its reply is being generated and recreates nothing', async () => {
+    const { app, appDataDir } = await setup(undefined, (config) => {
+      const fake = config.agentRuntimes.fake;
+      if (fake) fake.options = { ...fake.options, delayMs: 600 };
+    });
+    const conversation = await createConversation(app);
+    const sent = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/messages`,
+      payload: { text: 'Slow reply' },
+    });
+    expect(sent.statusCode).toBe(202);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}`,
+      payload: {},
+    });
+    expect(deleted.statusCode).toBe(200);
+
+    // The aborted turn must not recreate the deleted conversation directory.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await expect(
+      fs.stat(path.join(appDataDir, 'conversations', conversation.id)),
+    ).rejects.toThrow();
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/conversations' })
+    ).json() as { conversations: ConversationSummary[] };
+    expect(list.conversations.some((item) => item.id === conversation.id)).toBe(false);
   });
 });
 

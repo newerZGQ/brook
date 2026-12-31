@@ -31,6 +31,8 @@ export interface AttemptEnqueuer {
   pauseTimeout?(attemptId: string): void;
   resumeTimeout?(attemptId: string): void;
   abortAttempt?(attemptId: string): void;
+  /** Interrupt one attempt because its project was paused (resumable, not a failure). */
+  pauseAttempt?(attemptId: string): void;
 }
 
 export interface SchedulerOptions {
@@ -51,6 +53,35 @@ interface QueueItem {
   round: number;
 }
 
+/** Attempt result message used when a project pause interrupts an attempt. */
+export const PAUSED_ABORT_MESSAGE = 'paused_by_project';
+/** Attempt result message used when a project deletion interrupts an attempt. */
+export const PROJECT_DELETED_MESSAGE = 'project_deleted';
+
+function pausedByProject(result: AttemptResult): boolean {
+  return result.status === 'aborted' && result.message === PAUSED_ABORT_MESSAGE;
+}
+
+/**
+ * Give the runtime a short chance to report the session it had open when the
+ * pause interrupted it, so the resumed attempt can continue that session.
+ */
+async function settlePausedAbort(
+  runtimePromise: Promise<AttemptResult>,
+  graceMs: number,
+): Promise<AttemptResult> {
+  const settled = await Promise.race([
+    runtimePromise.catch(() => undefined),
+    sleep(graceMs).then(() => undefined),
+  ]);
+  const sessionRef = settled?.sessionRef;
+  return {
+    status: 'aborted',
+    message: PAUSED_ABORT_MESSAGE,
+    ...(sessionRef ? { sessionRef } : {}),
+  };
+}
+
 export class AttemptScheduler implements AttemptEnqueuer {
   private readonly queue: QueueItem[] = [];
   private readonly queued = new Set<string>();
@@ -61,6 +92,12 @@ export class AttemptScheduler implements AttemptEnqueuer {
     { pause: () => void; resume: () => void }
   >();
   private readonly inFlight = new Set<Promise<void>>();
+  /** In-flight jobs per project, so one project can be stopped on its own. */
+  private readonly projectJobs = new Map<string, Set<Promise<void>>>();
+  /** Attempt id -> project id for every attempt that currently has a controller. */
+  private readonly attemptProjects = new Map<string, string>();
+  /** Projects whose data is being removed; never enqueue work for them again. */
+  private readonly stoppedProjects = new Set<string>();
   private readonly unhealthyRuntimes = new Set<string>();
   private running = 0;
   private stopping = false;
@@ -85,6 +122,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
   enqueue(projectId: string, agentId: string, round: number): void {
     if (this.stopping) return;
+    if (this.stoppedProjects.has(projectId)) return;
     const key = `${projectId}:${agentId}:${round}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
@@ -94,6 +132,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
   enqueueCoordinator(projectId: string, agentId: string): void {
     if (this.stopping) return;
+    if (this.stoppedProjects.has(projectId)) return;
     const key = `${projectId}:coordinator:${agentId}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
@@ -118,6 +157,42 @@ export class AttemptScheduler implements AttemptEnqueuer {
     });
   }
 
+  pauseAttempt(attemptId: string): void {
+    this.controllers.get(attemptId)?.abort();
+    this.stopResolvers.get(attemptId)?.({
+      status: 'aborted',
+      message: PAUSED_ABORT_MESSAGE,
+    });
+  }
+
+  /**
+   * Drop every queued and interrupt every in-flight attempt of one project.
+   * Used before a project is deleted so no agent keeps running afterwards.
+   */
+  async stopProject(projectId: string): Promise<void> {
+    this.stoppedProjects.add(projectId);
+    for (let index = this.queue.length - 1; index >= 0; index -= 1) {
+      const item = this.queue[index]!;
+      if (item.projectId !== projectId) continue;
+      this.queued.delete(item.key);
+      this.queue.splice(index, 1);
+    }
+    for (const [attemptId, owner] of [...this.attemptProjects]) {
+      if (owner !== projectId) continue;
+      this.controllers.get(attemptId)?.abort();
+      this.stopResolvers.get(attemptId)?.({
+        status: 'aborted',
+        message: PROJECT_DELETED_MESSAGE,
+      });
+    }
+    const jobs = [...(this.projectJobs.get(projectId) ?? [])];
+    if (jobs.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(jobs),
+      sleep(this.options.graceMs ?? 5000),
+    ]);
+  }
+
   private pump(): void {
     if (this.paused) return;
     while (!this.stopping && this.running < this.options.concurrency) {
@@ -138,9 +213,15 @@ export class AttemptScheduler implements AttemptEnqueuer {
           this.running -= 1;
           this.busyProjects.delete(item.projectId);
           this.inFlight.delete(promise);
+          const projectSet = this.projectJobs.get(item.projectId);
+          projectSet?.delete(promise);
+          if (projectSet && projectSet.size === 0) this.projectJobs.delete(item.projectId);
           this.pump();
         });
       this.inFlight.add(promise);
+      const projectSet = this.projectJobs.get(item.projectId) ?? new Set<Promise<void>>();
+      projectSet.add(promise);
+      this.projectJobs.set(item.projectId, projectSet);
     }
   }
 
@@ -221,6 +302,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
     const controller = new AbortController();
     this.controllers.set(job.attemptId, controller);
+    this.attemptProjects.set(job.attemptId, job.projectId);
     const host: AttemptHost = {
       signal: controller.signal,
       tools: job.tools,
@@ -300,6 +382,11 @@ export class AttemptScheduler implements AttemptEnqueuer {
     this.timeoutControls.delete(job.attemptId);
     this.stopResolvers.delete(job.attemptId);
     this.controllers.delete(job.attemptId);
+    this.attemptProjects.delete(job.attemptId);
+
+    if (!timedOut && pausedByProject(result)) {
+      result = await settlePausedAbort(runtimePromise, this.options.graceMs ?? 5000);
+    }
 
     if (timedOut || result.status === 'failed' && result.code === 'service_stopping') {
       // The attempt has already lost its token; wait briefly for the adapter to
@@ -375,6 +462,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
     const controller = new AbortController();
     this.controllers.set(job.attemptId, controller);
+    this.attemptProjects.set(job.attemptId, job.projectId);
     let timeoutHandle: NodeJS.Timeout | undefined;
     let timedOut = false;
     let timeoutRemainingMs = job.request.timeoutMs;
@@ -441,12 +529,17 @@ export class AttemptScheduler implements AttemptEnqueuer {
         }),
       );
 
-    const result = await Promise.race([runtimePromise, timeoutPromise, stopPromise]);
+    const raced = await Promise.race([runtimePromise, timeoutPromise, stopPromise]);
     timeoutSettled = true;
     if (timeoutHandle) clearTimeout(timeoutHandle);
     this.timeoutControls.delete(job.attemptId);
     this.stopResolvers.delete(job.attemptId);
     this.controllers.delete(job.attemptId);
+    this.attemptProjects.delete(job.attemptId);
+    const result =
+      !timedOut && pausedByProject(raced)
+        ? await settlePausedAbort(runtimePromise, this.options.graceMs ?? 5000)
+        : raced;
     // The remote attempt may still be running on the worker. finishAttempt
     // revokes its token and the worker will observe the cancellation through
     // its status poll. The worker manager owns any late completion payload.

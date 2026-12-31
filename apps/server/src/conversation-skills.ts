@@ -327,6 +327,12 @@ Load this before any project action or project file edit.
   failure reason and loop-level coordinator usage. \`project.revision\` is a different number.
 - \`start\` uses the project revision. Every agent action uses that Agent's current revision
   (from agents). Do not mix these values. Never bypass the owner gates or edit progress/.
+- \`pause\` and \`resume\` are project actions (project revision). Pausing interrupts the
+  running agents immediately; the project then reports status \`paused\`. Resuming continues
+  those agents in the same round. Both are idempotent and return the latest project status.
+- You may NOT delete a project from a conversation. There is no delete-project tool: when
+  asked, say you have no permission to delete projects and point the owner to the project
+  page, where the owner can delete it with a confirmation step.
 - Available agent actions are submit, approve, reject, retry (optional note),
   trigger-coordinator, stop-agent, cancel-waiting and answer-question. \`stop-loop\` takes
   \`segment\` and the project revision and immediately stops that workflow loop. Use

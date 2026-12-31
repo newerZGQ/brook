@@ -2,10 +2,17 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from '@playwright/test';
 
+const localHeadlessShell = path.resolve(
+  'tmp/pw-browsers/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell',
+);
 const localChromium = path.resolve('tmp/pw-browsers/chromium-1259/chrome-linux64/chrome');
 const executablePath =
   process.env.BROOK_E2E_CHROMIUM ??
-  (existsSync(localChromium) ? localChromium : undefined);
+  (existsSync(localHeadlessShell)
+    ? localHeadlessShell
+    : existsSync(localChromium)
+      ? localChromium
+      : undefined);
 
 export default defineConfig({
   testDir: './e2e',

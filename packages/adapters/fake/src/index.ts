@@ -240,6 +240,13 @@ export class FakeAgentRuntime implements AgentRuntime {
     const behavior = options.behavior ?? 'success';
     if (options.delayMs) await this.wait(options.delayMs, host);
 
+    if (host.signal.aborted) {
+      return {
+        status: 'aborted',
+        message: 'aborted by signal',
+        sessionRef: request.sessionRef ?? `fake-session:${request.attemptId}`,
+      };
+    }
     if (behavior === 'throw') {
       throw new Error('fake agent crashed');
     }
@@ -297,6 +304,13 @@ export class FakeAgentRuntime implements AgentRuntime {
         status: 'failed',
         code: 'fake_failure_after_questions',
         message: 'fake agent failed after asking questions',
+      };
+    }
+    if (host.signal.aborted) {
+      return {
+        status: 'aborted',
+        message: 'aborted by signal',
+        sessionRef: request.sessionRef ?? `fake-session:${request.attemptId}`,
       };
     }
     const content = renderOutput(request, askedQuestions);

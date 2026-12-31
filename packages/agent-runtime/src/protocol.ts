@@ -155,6 +155,11 @@ export interface AttemptRequest {
   task: TaskPackage;
   materials: AttemptMaterials;
   /**
+   * Existing runtime session to resume. Set when an attempt continues the same
+   * round after a project pause instead of starting a fresh session.
+   */
+  sessionRef?: string;
+  /**
    * Absolute directories outside the project workspace that this attempt may
    * also write to. The executing machine supplies its own list; coordinator
    * attempts only read.

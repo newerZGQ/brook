@@ -1,0 +1,594 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+const APP_DATA = path.resolve('tmp/e2e-app-data');
+
+async function createConversationViaApi(
+  request: APIRequestContext,
+  extra: Record<string, unknown> = {},
+): Promise<{ id: string }> {
+  const response = await request.post('/api/conversations', {
+    data: { runtime: 'fake', model: 'fake-chat', ...extra },
+  });
+  expect(response.ok()).toBeTruthy();
+  return (await response.json()) as { id: string };
+}
+
+async function appendUserMessage(conversationId: string, text: string): Promise<void> {
+  const file = path.join(APP_DATA, 'conversations', conversationId, 'messages.jsonl');
+  const message = { role: 'user', text, at: new Date().toISOString() };
+  await fs.appendFile(file, `${JSON.stringify(message)}\n`, 'utf8');
+}
+
+async function appendMessages(conversationId: string, count: number): Promise<void> {
+  const file = path.join(APP_DATA, 'conversations', conversationId, 'messages.jsonl');
+  const lines: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    lines.push(
+      JSON.stringify({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        text: `Message ${index}`,
+        at: new Date().toISOString(),
+      }),
+    );
+  }
+  await fs.appendFile(file, `${lines.join('\n')}\n`, 'utf8');
+}
+
+async function openMore(page: Page) {
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'More' });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test('the shell renders a persistent left rail without the old top bar or footer', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.goto(`/conversations/${conversation.id}`);
+
+  await expect(page.locator('#main-nav')).toHaveCount(0);
+  await expect(page.locator('.topbar')).toHaveCount(0);
+  await expect(page.locator('.app-footer')).toHaveCount(0);
+  await expect(page.locator('.nav-toggle')).toHaveCount(0);
+  await expect(page.locator('.nav-scrim')).toHaveCount(0);
+
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(1);
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Conversation list' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Sidebar' })).toBeVisible();
+  await expect(page.locator('section[aria-label="Related projects"]')).toBeVisible();
+
+  const brand = page.locator('.shell-brand').first();
+  await expect(brand).toHaveAttribute('href', '/conversations');
+
+  const railBox = await page.getByRole('complementary', { name: 'Conversations' }).boundingBox();
+  const mainBox = await page.locator('main').boundingBox();
+  const sideBox = await page.getByRole('complementary', { name: 'Sidebar' }).boundingBox();
+  expect(railBox).not.toBeNull();
+  expect(mainBox).not.toBeNull();
+  expect(sideBox).not.toBeNull();
+  expect(railBox!.x + railBox!.width).toBeLessThanOrEqual(mainBox!.x + 1);
+  expect(mainBox!.x + mainBox!.width).toBeLessThanOrEqual(sideBox!.x + 1);
+});
+
+test('the left rail stays available on every route and links back to a conversation', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await appendUserMessage(conversation.id, 'Layout rail check');
+  await page.goto('/projects');
+
+  await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
+  const rail = page.getByRole('complementary', { name: 'Conversations' });
+  await expect(rail).toBeVisible();
+  const item = rail.locator(`.conversations-list-item[href="/conversations/${conversation.id}"]`);
+  await expect(item).toBeVisible();
+  await item.click();
+  await expect(page).toHaveURL(new RegExp(`/conversations/${conversation.id}$`));
+  await expect(item).toHaveAttribute('aria-current', 'page');
+});
+
+test('the More panel lists the ten destinations in three groups and highlights the current route', async ({
+  page,
+}) => {
+  await page.goto('/mcp');
+  await expect(page.getByRole('heading', { name: 'MCP servers', level: 1 })).toBeVisible();
+  const dialog = await openMore(page);
+
+  const hrefs = await dialog.locator('a[href]').evaluateAll((links) =>
+    links.map((link) => link.getAttribute('href')),
+  );
+  expect(hrefs).toEqual([
+    '/projects',
+    '/inbox',
+    '/workers',
+    '/blueprints',
+    '/workflows',
+    '/agents',
+    '/skills',
+    '/mcp',
+    '/context',
+    '/settings',
+  ]);
+  await expect(dialog.getByRole('heading', { name: 'Workspace' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Library' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'System' })).toBeVisible();
+
+  await expect(dialog.getByRole('link', { name: 'MCP', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  for (const name of ['Projects', 'Inbox', 'Workers', 'Blueprints', 'Workflows', 'Agents', 'Skills', 'Context', 'Settings']) {
+    await expect(dialog.getByRole('link', { name, exact: true })).not.toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  }
+});
+
+test('clicking a More destination navigates, closes the panel and resets aria-expanded', async ({
+  page,
+}) => {
+  await page.goto('/conversations');
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+  await expect(moreButton).toHaveAttribute('aria-expanded', 'false');
+  const dialog = await openMore(page);
+  await expect(moreButton).toHaveAttribute('aria-expanded', 'true');
+  await dialog.getByRole('link', { name: 'Projects', exact: true }).click();
+  await expect(page).toHaveURL(/\/projects$/);
+  await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'More' })).toHaveCount(0);
+  await expect(moreButton).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('the More panel stays mounted, closes on Escape and returns focus to the More button', async ({
+  page,
+}) => {
+  await page.goto('/conversations');
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+  const panel = page.locator('#shell-more-panel');
+  await expect(panel).toHaveCount(1);
+  await expect(panel).toBeHidden();
+  await expect(moreButton).toHaveAttribute('aria-controls', 'shell-more-panel');
+
+  await moreButton.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'More' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toHaveAttribute('aria-modal', 'true');
+  expect(
+    await page.evaluate(() => {
+      const panelEl = document.getElementById('shell-more-panel');
+      return panelEl?.contains(document.activeElement) ?? false;
+    }),
+  ).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(moreButton).toBeFocused();
+  expect(await page.locator('[inert]').count()).toBe(0);
+});
+
+test('the right sidebar defaults to expanded at 1440 and persists collapse', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.goto(`/conversations/${conversation.id}`);
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
+  ).toBe('1');
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute(
+    'aria-controls',
+    'shell-right-panel',
+  );
+  await page.getByRole('button', { name: 'Expand sidebar' }).click();
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
+  ).toBe('0');
+});
+
+test('the More panel closes on an outside click and restores focus', async ({ page }) => {
+  await page.goto('/conversations');
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+  const dialog = await openMore(page);
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  await expect(dialog).toHaveCount(0);
+  await expect(moreButton).toBeFocused();
+});
+
+test('the left rail collapses into an icon rail and persists', async ({ page, request }) => {
+  const conversation = await createConversationViaApi(request);
+  await page.goto(`/conversations/${conversation.id}`);
+  await page.getByRole('button', { name: 'Collapse conversations' }).click();
+
+  const rail = page.locator('.shell-rail');
+  const box = await rail.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.width).toBeLessThanOrEqual(64);
+  await expect(page.getByRole('button', { name: 'New conversation' })).toHaveAttribute(
+    'title',
+    'New conversation',
+  );
+  await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand conversations' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('brook.shell.leftRail.collapsed'))).toBe(
+    '1',
+  );
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Expand conversations' })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand conversations' }).click();
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+
+  // The More panel keeps working from the collapsed rail.
+  await page.getByRole('button', { name: 'Collapse conversations' }).click();
+  const dialog = await openMore(page);
+  await expect(dialog.getByRole('link', { name: 'MCP', exact: true })).toBeVisible();
+});
+
+test('the conversation list groups entries by recency and only renders non-empty groups', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.goto(`/conversations/${conversation.id}`);
+  const nav = page.getByRole('navigation', { name: 'Conversation list' });
+  await expect(nav.getByRole('heading', { name: 'Today' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Older' })).toHaveCount(0);
+});
+
+test('the More panel filters destinations and remembers recent visits', async ({ page }) => {
+  await page.goto('/conversations');
+  const dialog = await openMore(page);
+  const filter = dialog.getByLabel('Filter navigation');
+  await filter.fill('mcp');
+  await expect(dialog.getByRole('link', { name: 'MCP', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'Projects', exact: true })).toHaveCount(0);
+  await filter.fill('zzzz');
+  await expect(dialog.getByText('No destinations match.')).toBeVisible();
+  await filter.fill('');
+
+  await dialog.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  const settingsDialog = await openMore(page);
+  await settingsDialog.getByRole('link', { name: 'MCP', exact: true }).click();
+  await expect(page).toHaveURL(/\/mcp$/);
+
+  const mcpDialog = await openMore(page);
+  const recent = mcpDialog.getByRole('region', { name: 'Recent destinations' });
+  await expect(recent).toBeVisible();
+  await expect(recent.getByRole('button', { name: 'MCP' })).toBeVisible();
+  await expect(recent.getByRole('button', { name: 'Settings' })).toBeVisible();
+
+  await mcpDialog.getByRole('button', { name: 'Reset layout' }).click();
+  await expect(mcpDialog.getByRole('region', { name: 'Recent destinations' })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('brook.shell.more.recent'))).toBeNull();
+});
+
+test('the right sidebar is only rendered on conversation routes', async ({ page }) => {
+  await page.goto('/projects');
+  await expect(page.getByRole('complementary', { name: 'Sidebar' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveCount(0);
+
+  await page.goto('/conversations');
+  await expect(
+    page.getByText('Select a conversation to see its related projects.'),
+  ).toBeVisible();
+});
+
+test('at 900px the right sidebar defaults to collapsed and expands without horizontal scrolling', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await page.goto(`/conversations/${conversation.id}`);
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand sidebar' }).click();
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
+});
+
+test('at 720px both sidebars become mutually exclusive drawers', async ({ page, request }) => {
+  const conversation = await createConversationViaApi(request);
+  await page.setViewportSize({ width: 720, height: 1000 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const mainBox = await page.locator('main').boundingBox();
+  expect(mainBox).not.toBeNull();
+  expect(Math.abs(mainBox!.width - 720)).toBeLessThanOrEqual(2);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
+
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: 'Sidebar' })).toHaveCount(0);
+
+  const listButton = page.getByRole('button', { name: 'Conversation list' });
+  const sidebarButton = page.getByRole('button', { name: 'Sidebar', exact: true });
+  await expect(listButton).toBeVisible();
+  await expect(sidebarButton).toBeVisible();
+  await expect(listButton).toHaveAttribute('aria-expanded', 'false');
+
+  await listButton.click();
+  await expect(listButton).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('dialog', { name: 'Conversations' })).toBeVisible();
+  await expect(page.locator('.shell-drawer-scrim')).toHaveCount(1);
+
+  await sidebarButton.click();
+  await expect(listButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(sidebarButton).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Conversations' })).toHaveCount(0);
+  await expect(page.locator('.shell-drawer-scrim')).toHaveCount(1);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Sidebar' })).toHaveCount(0);
+  await expect(sidebarButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(sidebarButton).toBeFocused();
+
+  await listButton.click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Conversations' })).toHaveCount(0);
+  await expect(listButton).toBeFocused();
+
+  await listButton.click();
+  await expect(page.getByRole('dialog', { name: 'Conversations' })).toBeVisible();
+  await page.locator('.shell-drawer-scrim').click({ position: { x: 700, y: 500 } });
+  await expect(page.getByRole('dialog', { name: 'Conversations' })).toHaveCount(0);
+  await expect(listButton).toBeFocused();
+});
+
+test('More is a modal sheet at 720px and restores focus to its toolbar trigger', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 1000 });
+  await page.goto('/conversations');
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+  await moreButton.click();
+  const dialog = page.getByRole('dialog', { name: 'More' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(moreButton).toBeFocused();
+});
+
+test('the search box filters the loaded conversation list without new requests', async ({
+  page,
+  request,
+}) => {
+  const target = await createConversationViaApi(request);
+  await appendUserMessage(target.id, 'Zeta layout search');
+  const other = await createConversationViaApi(request);
+  await appendUserMessage(other.id, 'Omega other item');
+
+  await page.goto(`/conversations/${target.id}`);
+  const search = page.getByRole('searchbox', { name: 'Search conversations' });
+  await expect(search).toBeVisible();
+
+  let conversationRequests = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'GET' && new URL(req.url()).pathname === '/api/conversations') {
+      conversationRequests += 1;
+    }
+  });
+
+  await search.fill('zeta');
+  const rail = page.getByRole('complementary', { name: 'Conversations' });
+  await expect(rail.getByText('Zeta layout search')).toBeVisible();
+  await expect(rail.getByText('Omega other item')).toHaveCount(0);
+  await page.waitForTimeout(200);
+  expect(conversationRequests).toBe(0);
+
+  // Filtering out the active conversation must not change the URL or the panel.
+  await search.fill('omega');
+  await expect(page).toHaveURL(new RegExp(`/conversations/${target.id}$`));
+  await expect(page.getByRole('heading', { name: 'Zeta layout search' })).toBeVisible();
+
+  await search.fill('no-such-conversation-zzz');
+  await expect(rail.getByText('No conversations match')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+
+  await search.fill('');
+  await expect(rail.getByText('Zeta layout search')).toBeVisible();
+  await expect(rail.getByText('Omega other item')).toBeVisible();
+  await expect(
+    rail.locator(`.conversations-list-item[href="/conversations/${target.id}"]`),
+  ).toHaveAttribute('aria-current', 'page');
+});
+
+test('the Inbox pending count appears on More and on the Inbox row', async ({ page }) => {
+  const items = [1, 2, 3].map((index) => ({
+    id: `item-${index}`,
+    projectId: 'prj_x',
+    projectName: 'Demo',
+    agentId: 'agent_x',
+    agentTitle: `Agent ${index}`,
+    kind: index === 1 ? 'review_due' : index === 2 ? 'agent_question' : 'draft_ready',
+    round: 1,
+    createdAt: new Date().toISOString(),
+  }));
+  await page.route('**/api/inbox', (route) => {
+    route.fulfill({
+      json: { schema: 'inbox/v1', generated_at: new Date().toISOString(), items },
+    });
+  });
+  await page.goto('/conversations');
+  const moreButton = page.getByRole('button', { name: 'More', exact: true });
+  await expect(moreButton).toContainText('3');
+  await expect(moreButton).toHaveAttribute('aria-describedby', 'shell-more-inbox-count');
+  await expect(page.locator('#shell-more-inbox-count')).toHaveText('3 pending');
+  const dialog = await openMore(page);
+  await expect(dialog.getByRole('link', { name: /Inbox/ })).toContainText('3');
+});
+
+test('no Inbox badge is shown for zero items or a failing /api/inbox', async ({ page }) => {
+  await page.route('**/api/inbox', (route) => {
+    route.fulfill({ json: { schema: 'inbox/v1', generated_at: new Date().toISOString(), items: [] } });
+  });
+  await page.goto('/conversations');
+  await expect(page.getByRole('button', { name: 'More', exact: true })).not.toContainText('3');
+  await expect(page.locator('.shell-more-count')).toHaveCount(0);
+
+  await page.unroute('**/api/inbox');
+  await page.route('**/api/inbox', (route) => route.fulfill({ status: 500, json: { error: 'boom' } }));
+  await page.reload();
+  await expect(page.locator('.shell-more-count')).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+});
+
+test('keyboard shortcuts focus search and toggle the rails, but not while typing', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`/conversations/${conversation.id}`);
+  await expect(page.getByRole('searchbox', { name: 'Search conversations' })).toBeVisible();
+  // Let the shell's mount effects (global listeners) settle before pressing shortcuts.
+  await page.waitForTimeout(100);
+
+  await page.keyboard.press('Control+K');
+  await expect(page.getByRole('searchbox', { name: 'Search conversations' })).toBeFocused();
+
+  // After focussing the search box the focus is in an editable element, so blur first.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press('Control+B');
+  await expect(page.getByRole('button', { name: 'Expand conversations' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('brook.shell.leftRail.collapsed'))).toBe('1');
+  await page.keyboard.press('Control+B');
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+
+  await page.keyboard.press('Control+\\');
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+  await page.keyboard.press('Control+\\');
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+
+  // Non-conversation routes ignore Ctrl+\.
+  await page.goto('/projects');
+  await page.keyboard.press('Control+\\');
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveCount(0);
+
+  // Inside the composer, Ctrl+B / Ctrl+\ must not toggle the layout.
+  await page.goto(`/conversations/${conversation.id}`);
+  const composer = page.getByLabel('Message');
+  await composer.click();
+  await page.keyboard.press('Control+B');
+  await page.keyboard.press('Control+\\');
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  await expect(composer).toBeFocused();
+});
+
+test('Reset layout clears the stored layout keys and returns to breakpoint defaults', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.goto(`/conversations/${conversation.id}`);
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
+  ).toBe('1');
+
+  const dialog = await openMore(page);
+  await dialog.getByRole('button', { name: 'Reset layout' }).click();
+  expect(
+    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
+  ).toBeNull();
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+});
+
+test('unavailable or invalid storage falls back to the breakpoint defaults', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('localStorage is unavailable');
+      },
+    });
+  });
+  await page.goto(`/conversations/${conversation.id}`);
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
+});
+
+test('an invalid stored flag is treated as no record', async ({ page, request }) => {
+  const conversation = await createConversationViaApi(request);
+  await page.addInitScript(() => {
+    window.localStorage.setItem('brook.conversations.sidebar.collapsed', 'yes');
+  });
+  await page.goto(`/conversations/${conversation.id}`);
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+});
+
+test('a long conversation scrolls its messages while the composer stays in view', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await appendMessages(conversation.id, 60);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const composer = page.getByLabel('Message');
+  await expect(composer).toBeInViewport();
+  const messages = page.locator('.agent-messages').first();
+  await expect(messages).toBeVisible();
+  expect(
+    await messages.evaluate((element) => element.scrollHeight > element.clientHeight),
+  ).toBe(true);
+  await messages.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(composer).toBeInViewport();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollHeight <= window.innerHeight + 1,
+    ),
+  ).toBe(true);
+});
+
+test('a failed New conversation shows a dismissible error in the left rail without navigating', async ({
+  page,
+}) => {
+  await page.goto('/conversations');
+  await page.route('**/api/conversations', (route) => {
+    if (route.request().method() === 'POST') {
+      route.fulfill({ status: 500, json: { error: 'cannot create conversation' } });
+    } else {
+      route.continue();
+    }
+  });
+  const rail = page.getByRole('complementary', { name: 'Conversations' });
+  await rail.getByRole('button', { name: 'New conversation' }).click();
+  await expect(rail.getByRole('alert')).toBeVisible();
+  await expect(rail.getByRole('alert')).toContainText('Request failed');
+  await expect(page).toHaveURL(/\/conversations$/);
+  await rail.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(rail.getByRole('alert')).toHaveCount(0);
+});

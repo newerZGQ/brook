@@ -107,5 +107,8 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     log,
   });
   await conversations.initialize();
+  service.addProjectDeletionHook(async (projectId) => {
+    await conversations.removeProjectReferences(projectId);
+  });
   return { service, hub, config, runtimes, conversations };
 }

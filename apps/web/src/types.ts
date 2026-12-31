@@ -58,6 +58,7 @@ export interface ProjectSummary {
   source: ProjectMeta['source'];
   createdAt: string;
   startedAt: string | null;
+  pausedAt: string | null;
   revision: number;
   corrupt: boolean;
   agents: ProjectAgentSummary[];

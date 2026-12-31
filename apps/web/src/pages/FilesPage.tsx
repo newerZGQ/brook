@@ -3,10 +3,9 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import CodeMirror from '@uiw/react-codemirror';
 import { markdown } from '@codemirror/lang-markdown';
-import ReactMarkdown from 'react-markdown';
-import rehypeSanitize from 'rehype-sanitize';
 import { api, errorMessage } from '../api';
 import { useDirectory, useFileContent } from '../hooks';
+import { MarkdownContent } from '../markdown-content';
 import {
   EmptyState,
   ErrorBanner,
@@ -349,11 +348,7 @@ export function FilesPage() {
                 </div>
               )}
               {mode === 'preview' && selectedPath.endsWith('.md') ? (
-                <div className="markdown-body">
-                  <ReactMarkdown rehypePlugins={[rehypeSanitize]} skipHtml>
-                    {draft}
-                  </ReactMarkdown>
-                </div>
+                <MarkdownContent text={draft} className="markdown-body" />
               ) : (
                 <CodeMirror
                   value={draft}

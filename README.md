@@ -10,9 +10,12 @@ transfers, and owner decisions. The Agent drawer lets the owner author those ass
 operate projects directly through Brook tools, with the same validation and state machine
 as the UI.
 
-The core goal is the ability to manage Context, Skills, MCP servers, Agents, Workflows, and Blueprints:
-the user states an intent, and the AI assembles those assets into an executable workflow or
-blueprint and runs it. This is recorded as principle 03 in
+The core goal is **long-horizon projects**: work that runs for days, weeks, or about a month across
+many agent sessions, multi-day waits for owner decisions, retries, restarts, and handoffs, while
+staying recoverable, auditable, and deliverable. The capability that makes this practical is
+managing Context, Skills, MCP servers, Agents, Workflows, and Blueprints: the user states an intent,
+and the AI assembles those assets into an executable workflow or blueprint and runs it. This is
+recorded as principle 03, serving the long-horizon goal in principle 04 in
 [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 
 The result is not a chat assistant that answers one prompt at a time. It is an execution
@@ -45,9 +48,10 @@ grants. The documents are:
 - `docs/TECH-DESIGN-MCP-Management-v0.11.md` (application-level MCP server library, Agent
   tool grants, project snapshots, DSH/Codex injection, and Agent authoring support)
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
-  is visible to the user, captured experience is executed through workflows and agents, and
-  the AI assembles managed context, skills, MCP servers, agents, and workflows into an executable workflow
-  or blueprint from the user's goal)
+  is visible to the user, captured experience is executed through workflows and agents,
+  the AI assembles managed context, skills, MCP servers, agents, and workflows into an
+  executable workflow or blueprint from the user's goal, and long-horizon projects must stay
+  recoverable, waitable, auditable, and handoff-ready across days and weeks)
 
 The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps are now
 **Agents**, workflow templates are now **Workflows**, and blueprints and projects keep their
@@ -91,6 +95,39 @@ through Brook tools. A single project still has one active automation attempt at
 owner gates remain the authority for approval and final decisions. See
 [`docs/PRODUCT-VISION.md`](docs/PRODUCT-VISION.md) for the full positioning and the current
 boundaries.
+
+## Long-horizon goal
+
+Brook's target is a project that stays alive for days, weeks, or about a month across many agent
+sessions and multi-day human waits. "Long-horizon" means calendar time and project lifetime, not
+one unattended agent run: every agent attempt and node remains bounded by inputs, outputs, model,
+context, and budget.
+
+The goal requires the project to be:
+
+- **Recoverable.** A restart, crash, worker change, or failed attempt leaves clear state in
+  project files; the project resumes from that state or fails with an explicit reason.
+- **Waitable.** A human gate may wait for days. The system persists what is pending, for whom,
+  since when, and how it will be noticed; an open browser is not the source of truth.
+- **Auditable.** `progress/`, `workspace/records/`, events, and decisions explain why the
+  project is stopped, who decided, and what happens next.
+- **Handoff-ready.** A fresh session, worker, or operator can continue from project files
+  without the previous conversation or model context.
+- **Bounded.** Time, rounds, model cost, and waiting are budgeted, with explicit stop and
+  escalation rules.
+
+Current v0.11 implements the single-owner, file-based core with event journal replay, restart
+recovery, human gates, coordinator retries, loops, and remote workers. It does not yet implement
+the complete long-horizon runtime: there are no external notifications, reminders, or escalation,
+no owner delegation, no multi-user roles, and no cost ledger; unfinished Agent conversation turns
+and tool traces are not guaranteed to survive a restart. Principle 04 in
+[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) records the goal and its current boundary; the IM
+notification direction is researched in
+[`docs/RESEARCH-IM-Owner-Notifications.md`](docs/RESEARCH-IM-Owner-Notifications.md).
+
+Long-horizon projects are still owner-accountable and retain human gates. Brook does not promise
+an agent that runs unattended for days or a month; each agent session and node is bounded, and the
+project state, not the model context, carries the work forward.
 
 ## Quick start (fake agent, no credentials)
 
@@ -620,9 +657,13 @@ is forwarded through environment variables, not written into project files.
 
 ## Agent conversations (v0.8)
 
-The **Agent drawer** is a local owner-facing conversation workspace opened from the AI icon
-at the top-right of every page. It floats on the right, stays open while navigating, and
-keeps the in-memory conversation selection until the page is reloaded. A new conversation
+The **conversation center** is a local owner-facing workspace embedded in the app shell's
+three-column layout: a persistent left conversation rail (brand, New conversation, search,
+conversation list, and the bottom-left More navigation panel), the current route content in
+the middle (the conversation panel on `/conversations[/:conversationId]`), and a collapsible
+right Sidebar on conversation routes (Related projects). The old top-bar tabs and **Settings**
+live in **More**, grouped as Workspace / Library / System; legacy `/agent` bookmarks redirect
+to `/conversations`. A new conversation
 uses the **Assistant conversation defaults** configured in **Settings** instead of asking
 again in a dialog: the runtime (any registered runtime whose descriptor declares
 `capabilities.conversation: true`; the built-in DSH, Codex, and fake runtimes do) and an
@@ -1167,3 +1208,5 @@ or nested blueprints: projects keep their own resolved snapshot, and duplicating
 blueprint is the way to preserve an old composition. Multi-user collaboration remains future
 work and is prioritized only where it strengthens the experience-to-execution loop;
 project/agent ids and the Agent Runtime SPI are kept ready for it.
+The long-horizon goal and the missing primitives are recorded in principle 04; this Scope
+describes what v0.11 actually implements today.
