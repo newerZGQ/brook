@@ -243,6 +243,16 @@ export class ConversationManager {
     await atomicWrite(this.metaPath(meta.id), toYaml(meta));
   }
 
+  /** False once the conversation has been deleted; guards against recreating its files. */
+  private async conversationExists(id: string): Promise<boolean> {
+    try {
+      await fs.access(this.metaPath(id));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Serialize every state mutation for one conversation (metadata, target,
    * recommendations, project references) so an asynchronous session_ref write
@@ -847,6 +857,84 @@ export class ConversationManager {
     return { cancelled: true };
   }
 
+  /**
+   * Delete one conversation and only its own data (metadata, message mirror,
+   * recommendations, target history and the conversation directory). Projects
+   * that this conversation created, started or points at are NOT deleted.
+   */
+  async deleteConversation(
+    id: string,
+  ): Promise<{ deleted: true; conversationId: string; projects: string[] }> {
+    const meta = await this.readMeta(id);
+    const active = this.activeTurns.get(id);
+    if (active) active.controller.abort();
+    this.activeTurns.delete(id);
+    this.lastErrors.delete(id);
+    await this.enqueueState(id, async () => {
+      await fs.rm(this.conversationDir(id), { recursive: true, force: true });
+    });
+    this.stateQueues.delete(id);
+    this.notify(id);
+    return { deleted: true, conversationId: id, projects: meta.projects ?? [] };
+  }
+
+  /**
+   * Forget a deleted project in every conversation file: its id is removed from
+   * `projects` and `project_id` is cleared when it pointed at the project.
+   * Conversations themselves stay. Returns the number of updated conversations.
+   */
+  async removeProjectReferences(projectId: string): Promise<number> {
+    let entries;
+    try {
+      entries = await fs.readdir(this.conversationsDir, { withFileTypes: true });
+    } catch (error) {
+      if (isEnoent(error)) return 0;
+      throw error;
+    }
+    let changedCount = 0;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!conversationIdSchema.safeParse(entry.name).success) continue;
+      let changed = false;
+      try {
+        changed = await this.enqueueState(entry.name, async () => {
+          let meta: AgentConversation;
+          try {
+            meta = await this.readMeta(entry.name);
+          } catch {
+            return false;
+          }
+          let dirty = false;
+          if (meta.project_id === projectId) {
+            delete meta.project_id;
+            dirty = true;
+          }
+          const projects = meta.projects ?? [];
+          if (projects.includes(projectId)) {
+            meta.projects = projects.filter((id) => id !== projectId);
+            dirty = true;
+          }
+          if (!dirty) return false;
+          meta.updated_at = new Date().toISOString();
+          await this.writeMeta(meta);
+          return true;
+        });
+      } catch (error) {
+        this.options.log?.('failed to remove project reference from conversation', {
+          conversationId: entry.name,
+          projectId,
+          error: String((error as Error).message ?? error),
+        });
+        continue;
+      }
+      if (changed) {
+        changedCount += 1;
+        this.notify(entry.name);
+      }
+    }
+    return changedCount;
+  }
+
   private async buildSystemPrompt(meta: AgentConversation): Promise<string> {
     const dir = agentSkillsDir(this.options.appDataDir);
     const context = this.options.service.getConfig().context;
@@ -918,6 +1006,11 @@ export class ConversationManager {
       '- Use brook_overview to inspect runtime details and profiles, shared environment variable names, workers, and worker presets before choosing a runtime, model, worker, or environment variable.',
       '- Assemble dependencies in order: MCP servers and Skills, then Agents, then Workflows and Blueprints. Validate each complete object and respect revisions.',
       '- Explain which assets you reused, changed, or created and why, then report the resulting workflow or blueprint.',
+      '',
+      '## Operating a project from this conversation',
+      '',
+      '- You may pause a project with brook_project_action (action: `pause`, projectId, revision = project.revision) and start it again with action: `resume`. Pausing interrupts the running agents immediately; resuming continues them in the same round. Both return the latest project status so you can report it.',
+      '- You may NOT delete a project. No delete-project tool exists for conversations: if the owner asks you to delete a project, reply that you have no permission to delete projects and ask the owner to delete it on the project page.',
       '',
       '## Operating rules',
       '',
@@ -1042,7 +1135,8 @@ export class ConversationManager {
             code: 'empty_response',
             message: 'The agent completed without an assistant message.',
           });
-        } else {
+        } else if (await this.conversationExists(id)) {
+          // The conversation may have been deleted while the turn was finishing.
           await appendLinesFsync(this.messagesPath(id), [
             JSON.stringify({ role: 'assistant', text, at: new Date().toISOString() }),
           ]);
@@ -1064,9 +1158,11 @@ export class ConversationManager {
       // to the top of the list when an assistant message completes (or an
       // error is recorded), even when the runtime returned no session ref.
       const sessionRef = result.sessionRef;
-      await this.enqueueMeta(id, (current) => {
-        if (sessionRef) current.session_ref = sessionRef;
-      });
+      if (await this.conversationExists(id)) {
+        await this.enqueueMeta(id, (current) => {
+          if (sessionRef) current.session_ref = sessionRef;
+        });
+      }
     } catch (error) {
       if (active.controller.signal.aborted) {
         this.lastErrors.set(id, { code: 'cancelled', message: 'The reply was stopped.' });

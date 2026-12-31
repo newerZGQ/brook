@@ -37,6 +37,7 @@ export type AgentQuestionStatus = z.infer<typeof agentQuestionStatusSchema>;
 
 export const agentQuestionCloseReasonSchema = z.enum([
   'stopped_by_owner',
+  'paused_by_owner',
   'attempt_failed',
   'attempt_timeout',
   'attempt_aborted',

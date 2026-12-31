@@ -1,4 +1,4 @@
-import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,10 +22,12 @@ import {
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
 import { SseHub } from '../src/sse.js';
+import type { ConversationManager } from '../src/conversations.js';
 
 interface Harness {
   app: FastifyInstance;
   service: ProductService;
+  conversations: ConversationManager;
   appDataDir: string;
   hub: SseHub;
   close: () => Promise<void>;
@@ -58,6 +60,7 @@ async function setup(
   const harness: Harness = {
     app,
     service,
+    conversations,
     appDataDir,
     hub,
     close: async () => {
@@ -4172,6 +4175,690 @@ describe('workflow-level loops', () => {
         event.type === 'coordinator.started' && event.agentId === 'draft',
     );
     expect(coordinatorStarts).toHaveLength(1);
+  });
+});
+
+describe('project pause, resume and deletion', () => {
+  function slowFake(delayMs: number) {
+    return (config: Awaited<ReturnType<typeof loadAppConfig>>) => {
+      const fake = config.agentRuntimes.fake;
+      if (fake) fake.options = { ...fake.options, delayMs };
+    };
+  }
+
+  async function createPauseWorkflow(
+    app: FastifyInstance,
+    id: string,
+    agents: Array<Record<string, unknown>> = [
+      {
+        id: 'slow',
+        title: 'Slow',
+        pass_method: 'ai_ready',
+        inputs: [],
+        ai: { agent: 'fake', prompt: 'Write the draft to artifacts/slow.md.' },
+      },
+    ],
+    edges: Array<{ from: string; to: string }> = [],
+  ) {
+    const res = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id,
+      name: `Pause Smoke ${id}`,
+      revision: 1,
+      agents,
+      edges,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  }
+
+  async function createAndStart(
+    app: FastifyInstance,
+    workflowId: string,
+    name: string,
+  ): Promise<{ projectId: string; snapshot: ProjectSnapshot }> {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name, workflowId },
+    });
+    expect(created.statusCode).toBe(200);
+    const project = created.json() as ProjectSnapshot;
+    const started = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${project.project.id}/start`,
+      headers: header(project.project.revision),
+      payload: {},
+    });
+    expect(started.statusCode).toBe(200);
+    return { projectId: project.project.id, snapshot: project };
+  }
+
+  it('interrupts running agents on pause and resumes the same round from the interrupted session', async () => {
+    const { app, service, appDataDir } = await setup(slowFake(1200));
+    await createPauseWorkflow(app, 'pause-smoke');
+    const { projectId } = await createAndStart(app, 'pause-smoke', 'Pause Project');
+
+    const drafting = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.slow?.phase === 'ai_drafting' && Boolean(s.agents.slow.ai.active_attempt_id),
+    );
+    const attemptId = drafting.agents.slow.ai.active_attempt_id as string;
+
+    const pausedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(drafting.project.revision),
+      payload: {},
+    });
+    expect(pausedRes.statusCode).toBe(200);
+    const paused = pausedRes.json() as ProjectSnapshot;
+    expect(paused.project.paused_at).not.toBeNull();
+    expect(paused.status).toBe('paused');
+    expect(paused.agents.slow.status).toBe('paused');
+    expect(paused.agents.slow.round).toBe(1);
+    expect(paused.agents.slow.failure_reason).toBeNull();
+    expect(paused.agents.slow.phase).toBeNull();
+    expect(paused.agents.slow.paused?.interrupted_attempt).toBe(true);
+    expect(paused.agents.slow.paused?.phase).toBe('ai_drafting');
+
+    // The project list reports the paused state for the Pause/Start toggle.
+    const listRes = await app.inject({ method: 'GET', url: '/api/projects' });
+    const listed = (
+      listRes.json() as {
+        projects: Array<{ id: string; status: string; pausedAt: string | null }>;
+      }
+    ).projects.find((project) => project.id === projectId);
+    expect(listed?.status).toBe('paused');
+    expect(listed?.pausedAt).toBe(paused.project.paused_at);
+
+    // The interrupted attempt finishes as aborted/paused, not as a failure.
+    const interrupted = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.agents.slow.ai.active_attempt_id === null &&
+        Boolean(s.agents.slow.paused?.session_ref),
+    );
+    const sessionRef = interrupted.agents.slow.paused?.session_ref as string;
+    expect(sessionRef).toBe(`fake-session:${attemptId}`);
+    expect(interrupted.agents.slow.resume_session_ref).toBe(sessionRef);
+    expect(interrupted.agents.slow.status).toBe('paused');
+    expect(interrupted.agents.slow.failure_reason).toBeNull();
+    expect(interrupted.agents.slow.round).toBe(1);
+    expect(interrupted.agents.slow.ai.attempt).toBe(1);
+
+    // Pausing an already paused project is idempotent, even with a stale revision.
+    const againRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(interrupted.project.revision),
+      payload: {},
+    });
+    expect(againRes.statusCode).toBe(200);
+    const again = againRes.json() as ProjectSnapshot;
+    expect(again.project.paused_at).toBe(interrupted.project.paused_at);
+    expect(again.agents.slow.status).toBe('paused');
+
+    // Nothing advances while the project is paused.
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    const stillPaused = service.getProjectSnapshot(projectId);
+    expect(stillPaused.status).toBe('paused');
+    expect(stillPaused.agents.slow.status).toBe('paused');
+    expect(stillPaused.agents.slow.ai.attempt).toBe(1);
+    expect(stillPaused.agents.slow.round).toBe(1);
+
+    // Owner actions that would advance a paused project are rejected.
+    const blocked = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/agents/slow/retry`,
+      headers: header(stillPaused.agents.slow.revision),
+      payload: {},
+    });
+    expect(blocked.statusCode).toBe(409);
+
+    const resumedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(stillPaused.project.revision),
+      payload: {},
+    });
+    expect(resumedRes.statusCode).toBe(200);
+    const resumed = resumedRes.json() as ProjectSnapshot;
+    expect(resumed.project.paused_at).toBeNull();
+    expect(resumed.agents.slow.status).toBe('running');
+    expect(resumed.agents.slow.round).toBe(1);
+    expect(resumed.agents.slow.phase).toBe('ai_drafting');
+
+    // Resuming a running project is idempotent.
+    const resumedAgain = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(resumed.project.revision),
+      payload: {},
+    });
+    expect(resumedAgain.statusCode).toBe(200);
+
+    const finished = await waitFor(service, projectId, (s) => s.agents.slow?.status === 'passed');
+    expect(finished.status).toBe('passed');
+    // Same round continues in the next attempt with the interrupted session.
+    expect(finished.agents.slow.round).toBe(1);
+    expect(finished.agents.slow.ai.attempt).toBe(2);
+    expect(finished.agents.slow.paused).toBeNull();
+    expect(finished.agents.slow.resume_session_ref).toBeNull();
+
+    const workspaceDir = path.join(appDataDir, 'projects', projectId, 'workspace');
+    const artifact = await readFile(path.join(workspaceDir, 'artifacts', 'slow.md'), 'utf8');
+    expect(artifact).toContain('Resumed after a project pause');
+
+    // The resumed attempt manifest records which session it continued.
+    const attemptsDir = path.join(
+      appDataDir,
+      'projects',
+      projectId,
+      'progress',
+      'runtime',
+      'attempts',
+    );
+    let resumedManifest: Record<string, unknown> | undefined;
+    for (const dir of await readdir(attemptsDir)) {
+      const manifest = JSON.parse(
+        await readFile(path.join(attemptsDir, dir, 'manifest.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      if (manifest.attempt_id !== attemptId) resumedManifest = manifest;
+    }
+    expect(resumedManifest?.resume_session_ref).toBe(sessionRef);
+
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const events = eventsRes.json().events as Array<{
+      type: string;
+      data?: Record<string, unknown>;
+    }>;
+    const types = events.map((event) => event.type);
+    expect(types).toContain('project.paused');
+    expect(types).toContain('agent.paused');
+    expect(types).toContain('project.resumed');
+    expect(types).toContain('agent.resumed');
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.ai.attempt_finished' &&
+          event.data?.code === 'paused_by_project' &&
+          event.data?.status === 'aborted',
+      ),
+    ).toBe(true);
+    expect(types).not.toContain('agent.failed');
+  });
+
+  it('pauses a project that waits for an owner answer and resumes the same round', async () => {
+    const { app, service } = await setup((config) => {
+      const profile = config.agentProfiles['product-writer'];
+      if (profile) profile.options.fake = { askQuestions: ['Which regions?'] };
+    });
+    const workflowRes = await createWorkflowFromLegacy(app, {
+      schema: 'workflow-definition/v1',
+      id: 'pause-question',
+      name: 'Pause Question',
+      revision: 1,
+      agents: [
+        {
+          id: 'draft',
+          title: 'Draft',
+          pass_method: 'ai_ready',
+          inputs: [],
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Draft the output and write artifacts/draft.md.',
+            timeout_seconds: 60,
+            ask_user_level: 'medium',
+          },
+        },
+      ],
+      edges: [],
+    });
+    expect(workflowRes.statusCode).toBe(200);
+    const { projectId } = await createAndStart(app, 'pause-question', 'Paused Question');
+    const asking = await waitFor(service, projectId, (s) => s.agents.draft?.phase === 'awaiting_answer');
+    const openQuestion = (asking.questions.draft ?? []).find((question) => question.status === 'open');
+    expect(openQuestion).toBeTruthy();
+
+    const pausedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(asking.project.revision),
+      payload: {},
+    });
+    expect(pausedRes.statusCode).toBe(200);
+    const paused = pausedRes.json() as ProjectSnapshot;
+    expect(paused.agents.draft.status).toBe('paused');
+    expect(paused.agents.draft.paused?.phase).toBe('awaiting_answer');
+    expect(paused.questions.draft?.[0]?.status).toBe('closed');
+    expect(paused.questions.draft?.[0]?.close_reason).toBe('paused_by_owner');
+    expect(paused.inbox.items).toHaveLength(0);
+
+    const interrupted = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.draft.ai.active_attempt_id === null,
+    );
+    expect(interrupted.agents.draft.status).toBe('paused');
+    expect(interrupted.agents.draft.failure_reason).toBeNull();
+
+    const resumedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(interrupted.project.revision),
+      payload: {},
+    });
+    expect(resumedRes.statusCode).toBe(200);
+    const resumed = resumedRes.json() as ProjectSnapshot;
+    expect(resumed.agents.draft.status).toBe('running');
+    expect(resumed.agents.draft.round).toBe(1);
+    expect(resumed.agents.draft.phase).toBe('ai_drafting');
+
+    // The resumed attempt asks again and the answer completes the same round.
+    const askingAgain = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.agents.draft?.phase === 'awaiting_answer' &&
+        (s.questions.draft ?? []).some((question) => question.status === 'open'),
+    );
+    const question = (askingAgain.questions.draft ?? []).find(
+      (candidate) => candidate.status === 'open',
+    )!;
+    expect(askingAgain.agents.draft.ai.attempt).toBe(2);
+    const detail = await getAgent(app, projectId, 'draft');
+    const answered = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/agents/draft/questions/${question.id}/answer`,
+      headers: header(detail.state.revision),
+      payload: { answer: 'EU only.' },
+    });
+    expect(answered.statusCode).toBe(200);
+    const passed = await waitFor(service, projectId, (s) => s.agents.draft?.status === 'passed');
+    expect(passed.agents.draft.round).toBe(1);
+  });
+
+  it('pauses an agent waiting for a worker and dispatches it on resume', async () => {
+    const { app, service } = await setup();
+    await createPauseWorkflow(app, 'pause-worker', [
+      {
+        id: 'remote',
+        title: 'Remote',
+        pass_method: 'ai_ready',
+        worker: 'pause-worker',
+        inputs: [],
+        ai: {
+          agent: 'fake',
+          prompt: 'Write the remote result to artifacts/remote.md.',
+          ask_user_level: 'off',
+        },
+      },
+    ]);
+    const { projectId } = await createAndStart(app, 'pause-worker', 'Paused Worker');
+    const waiting = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.remote?.phase === 'waiting_for_worker',
+    );
+    expect(waiting.agents.remote.status).toBe('running');
+
+    const pausedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(waiting.project.revision),
+      payload: {},
+    });
+    expect(pausedRes.statusCode).toBe(200);
+    const paused = pausedRes.json() as ProjectSnapshot;
+    expect(paused.agents.remote.status).toBe('paused');
+    expect(paused.agents.remote.paused?.phase).toBe('waiting_for_worker');
+    expect(paused.agents.remote.paused?.interrupted_attempt).toBe(false);
+
+    // The worker comes online while the project is paused: nothing starts yet.
+    const register = await app.inject({
+      method: 'POST',
+      url: '/internal/workers/register',
+      payload: {
+        name: 'pause-worker',
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        version: 'test',
+        runtimes: ['fake'],
+        concurrency: 1,
+      },
+    });
+    expect(register.statusCode).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const stillPaused = service.getProjectSnapshot(projectId);
+    expect(stillPaused.agents.remote.status).toBe('paused');
+    expect(stillPaused.agents.remote.ai.active_attempt_id).toBeNull();
+
+    // Resuming dispatches the waiting agent to the now-available worker.
+    const resumedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(stillPaused.project.revision),
+      payload: {},
+    });
+    expect(resumedRes.statusCode).toBe(200);
+    const resumed = resumedRes.json() as ProjectSnapshot;
+    expect(resumed.agents.remote.status).toBe('running');
+    expect(resumed.agents.remote.phase).toBe('ai_drafting');
+
+    let job: { attemptId: string; token: string } | null = null;
+    for (let i = 0; i < 40 && !job; i += 1) {
+      const poll = await app.inject({
+        method: 'GET',
+        url: '/internal/workers/pause-worker/jobs?wait=200',
+      });
+      expect(poll.statusCode).toBe(200);
+      job = poll.json().job;
+    }
+    expect(job).toBeTruthy();
+    const complete = await app.inject({
+      method: 'POST',
+      url: `/internal/workers/pause-worker/jobs/${job!.attemptId}/complete`,
+      payload: {
+        schema: 'worker-completion/v1',
+        attemptId: job!.attemptId,
+        token: job!.token,
+        result: { status: 'succeeded', summary: 'resumed remote draft' },
+      },
+    });
+    expect(complete.statusCode).toBe(200);
+    const passed = await waitFor(service, projectId, (s) => s.agents.remote?.status === 'passed');
+    expect(passed.agents.remote.round).toBe(1);
+  });
+
+  it('leaves passed and failed agents untouched by a pause', async () => {
+    const { app, service } = await setup(slowFake(800));
+    await createPauseWorkflow(
+      app,
+      'pause-pair',
+      [
+        {
+          id: 'fast',
+          title: 'Fast',
+          pass_method: 'ai_ready',
+          inputs: [],
+          ai: { agent: 'fake', prompt: 'Write the result to artifacts/fast.md.' },
+        },
+        {
+          id: 'slow',
+          title: 'Slow',
+          pass_method: 'ai_ready',
+          inputs: [],
+          ai: { agent: 'fake', prompt: 'Write the result to artifacts/slow.md.' },
+        },
+      ],
+      [{ from: 'fast', to: 'slow' }],
+    );
+    const { projectId } = await createAndStart(app, 'pause-pair', 'Pause Pair');
+    const slowRunning = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.slow?.phase === 'ai_drafting' && Boolean(s.agents.slow.ai.active_attempt_id),
+    );
+    expect(slowRunning.agents.fast.status).toBe('passed');
+    expect(slowRunning.agents.slow.status).toBe('running');
+
+    const pausedRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(slowRunning.project.revision),
+      payload: {},
+    });
+    expect(pausedRes.statusCode).toBe(200);
+    const paused = pausedRes.json() as ProjectSnapshot;
+    // The finished agent and its outputs are kept; only the running one is paused.
+    expect(paused.agents.fast.status).toBe('passed');
+    expect(paused.agents.fast.failure_reason).toBeNull();
+    expect(paused.agents.fast.paused).toBeNull();
+    expect(paused.agents.slow.status).toBe('paused');
+    const fastArtifact = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/fast.md`,
+    });
+    expect(fastArtifact.statusCode).toBe(200);
+
+    await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.slow.ai.active_attempt_id === null,
+    );
+    const resumed = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(service.getProjectSnapshot(projectId).project.revision),
+      payload: {},
+    });
+    expect(resumed.statusCode).toBe(200);
+    const finished = await waitFor(service, projectId, (s) => s.status === 'passed');
+    expect(finished.agents.fast.status).toBe('passed');
+    expect(finished.agents.slow.status).toBe('passed');
+
+    // A failed agent is not resurrected or re-failed by pause/resume either.
+    await createPauseWorkflow(app, 'pause-missing-input', [
+      {
+        id: 'needs-input',
+        title: 'Needs input',
+        pass_method: 'ai_ready',
+        inputs: [{ path: 'inputs/notes.md', required: true }],
+        ai: { agent: 'fake', prompt: 'Write artifacts/notes.md.' },
+      },
+    ]);
+    const failedRun = await createAndStart(app, 'pause-missing-input', 'Pause Failed');
+    const failed = await waitFor(
+      service,
+      failedRun.projectId,
+      (s) =>
+        s.agents['needs-input']?.status === 'failed' &&
+        s.agents['needs-input'].coordinator.calls === 1 &&
+        s.agents['needs-input'].coordinator.active_attempt_id === null,
+    );
+    expect(failed.agents['needs-input'].failure_reason).toBe('missing_inputs');
+    const pausedFailed = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${failedRun.projectId}/pause`,
+      headers: header(failed.project.revision),
+      payload: {},
+    });
+    expect(pausedFailed.statusCode, pausedFailed.body).toBe(200);
+    const failedPaused = pausedFailed.json() as ProjectSnapshot;
+    expect(failedPaused.status).toBe('failed');
+    expect(failedPaused.agents['needs-input'].status).toBe('failed');
+    expect(failedPaused.agents['needs-input'].failure_reason).toBe('missing_inputs');
+    const resumedFailed = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${failedRun.projectId}/resume`,
+      headers: header(failedPaused.project.revision),
+      payload: {},
+    });
+    expect(resumedFailed.statusCode).toBe(200);
+    expect((resumedFailed.json() as ProjectSnapshot).status).toBe('failed');
+  });
+
+  it('keeps the pause across a service restart and does not resume on its own', async () => {
+    const appDataDir = await mkdtemp(path.join(os.tmpdir(), 'brook-pause-restart-'));
+    let first: ProductService | undefined;
+    let second: ProductService | undefined;
+    try {
+      const config = await loadAppConfig(appDataDir);
+      first = (
+        await createService({
+          appDataDir,
+          config,
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+          deferScheduling: true,
+        })
+      ).service;
+      await first.createAgent({
+        schema: 'agent/v1',
+        id: 'slow',
+        name: 'Slow',
+        revision: 1,
+        pass_method: 'ai_ready',
+        inputs: [],
+        ai: { agent: 'fake', prompt: 'Write artifacts/slow.md.' },
+      });
+      await first.createWorkflow({
+        schema: 'workflow-definition/v2',
+        id: 'pause-restart',
+        name: 'Pause Restart',
+        revision: 1,
+        agents: ['slow'],
+        coordinator: TEST_COORDINATOR,
+        edges: [],
+      });
+      const created = await first.createProject({ name: 'Paused Restart', workflowId: 'pause-restart' });
+      const projectId = created.project.id;
+      await first.startProject(projectId, created.project.revision);
+      const running = first.getProjectSnapshot(projectId);
+      await first.pauseProject(projectId, running.project.revision);
+      const paused = first.getProjectSnapshot(projectId);
+      expect(paused.project.paused_at).not.toBeNull();
+      expect(paused.agents.slow.status).toBe('paused');
+      expect(paused.agents.slow.paused?.interrupted_attempt).toBe(false);
+      const projectPath = (await first.listProjects()).find((p) => p.id === projectId)!.path;
+      const storedMeta = await readFile(path.join(projectPath, 'progress', 'project.yaml'), 'utf8');
+      expect(storedMeta).toContain('paused_at');
+      await first.shutdown();
+      first = undefined;
+
+      second = (
+        await createService({
+          appDataDir,
+          config: await loadAppConfig(appDataDir),
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+        })
+      ).service;
+      const recovered = second.getProjectSnapshot(projectId);
+      expect(recovered.status).toBe('paused');
+      expect(recovered.project.paused_at).not.toBeNull();
+      expect(recovered.agents.slow.status).toBe('paused');
+      expect(recovered.agents.slow.resume_session_ref).toBeNull();
+      // The scheduler must not start the paused agent on its own after restart.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const stable = second.getProjectSnapshot(projectId);
+      expect(stable.agents.slow.status).toBe('paused');
+      expect(stable.agents.slow.ai.active_attempt_id).toBeNull();
+      expect(stable.agents.slow.ai.attempt).toBe(0);
+
+      await second.resumeProject(projectId, stable.project.revision);
+      const resumed = second.getProjectSnapshot(projectId);
+      expect(resumed.project.paused_at).toBeNull();
+      expect(resumed.agents.slow.status).toBe('running');
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (second.getProjectSnapshot(projectId).agents.slow.status === 'passed') break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(second.getProjectSnapshot(projectId).agents.slow.status).toBe('passed');
+    } finally {
+      await second?.shutdown().catch(() => undefined);
+      await first?.shutdown().catch(() => undefined);
+      await rm(appDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('deletes a project only with explicit confirmation, stopping agents and cascading data', async () => {
+    const { app, service, appDataDir, conversations } = await setup(slowFake(1500));
+    await createPauseWorkflow(app, 'delete-smoke');
+    const { projectId } = await createAndStart(app, 'delete-smoke', 'Delete Project');
+    const drafting = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.slow?.phase === 'ai_drafting' && Boolean(s.agents.slow.ai.active_attempt_id),
+    );
+    const attemptId = drafting.agents.slow.ai.active_attempt_id as string;
+
+    // A conversation that references the project.
+    const convRes = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      payload: { runtime: 'fake', model: 'fake-chat', project_id: projectId },
+    });
+    expect(convRes.statusCode).toBe(200);
+    const conversationId = (convRes.json() as { id: string }).id;
+    await conversations.addProjectRef(conversationId, projectId);
+    const linked = (await app.inject({ method: 'GET', url: `/api/conversations/${conversationId}` })).json() as {
+      project_id?: string;
+      projects: string[];
+    };
+    expect(linked.project_id).toBe(projectId);
+    expect(linked.projects).toContain(projectId);
+
+    const projectDir = await getProjectPath(service, projectId);
+
+    // No confirmation parameter: nothing is deleted.
+    const noConfirm = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${projectId}`,
+      payload: {},
+    });
+    expect(noConfirm.statusCode).toBe(400);
+    expect(
+      (noConfirm.json() as { error: { details?: { reason?: string } } }).error.details?.reason,
+    ).toBe('confirm_required');
+    const wrongConfirm = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${projectId}`,
+      payload: { confirm: 'prj_someone_else' },
+    });
+    expect(wrongConfirm.statusCode).toBe(400);
+    const falseConfirm = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${projectId}`,
+      payload: { confirm: false },
+    });
+    expect(falseConfirm.statusCode).toBe(400);
+    expect(await stat(path.join(projectDir, 'progress', 'project.yaml'))).toBeTruthy();
+    expect(service.getProjectSnapshot(projectId).project.paused_at).toBeNull();
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${projectId}`,
+      payload: { confirm: true },
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toEqual({ deleted: true, projectId });
+
+    // Project data, memory state and registry entry are gone.
+    await expect(stat(projectDir)).rejects.toThrow();
+    expect((await service.listProjects()).some((project) => project.id === projectId)).toBe(false);
+    const missing = await app.inject({ method: 'GET', url: `/api/projects/${projectId}` });
+    expect(missing.statusCode).toBe(404);
+    const registry = JSON.parse(await readFile(path.join(appDataDir, 'projects.json'), 'utf8')) as {
+      projects: Array<{ id: string }>;
+    };
+    expect(registry.projects.some((project) => project.id === projectId)).toBe(false);
+
+    // The running attempt was stopped and its token is no longer active.
+    expect(service.getAttemptRegistry().get(attemptId)).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    expect(() => service.getProjectSnapshot(projectId)).toThrow();
+
+    // The conversation survives but no longer references the project.
+    const convAfter = await app.inject({ method: 'GET', url: `/api/conversations/${conversationId}` });
+    expect(convAfter.statusCode).toBe(200);
+    const detail = convAfter.json() as { project_id?: string; projects: string[] };
+    expect(detail.project_id).toBeUndefined();
+    expect(detail.projects).toEqual([]);
+
+    // Deleting an already deleted project is a clear not-found result, not a 500.
+    const again = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${projectId}`,
+      payload: { confirm: true },
+    });
+    expect(again.statusCode).toBe(404);
+    expect((again.json() as { error: { code: string } }).error.code).toBe('not_found');
   });
 });
 

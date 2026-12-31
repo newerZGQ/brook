@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentQuestion, AgentState } from '@brook/contracts';
-import { deriveOwnerPending } from '../src/projections.js';
+import { deriveOwnerPending, deriveProjectStatus } from '../src/projections.js';
 import type { ProjectSnapshot } from '../src/project-actor.js';
 
 function agentState(overrides: Partial<AgentState>): AgentState {
@@ -22,6 +22,8 @@ function agentState(overrides: Partial<AgentState>): AgentState {
       last_error: null,
     },
     retry_note: null,
+    paused: null,
+    resume_session_ref: null,
     last_decision: null,
     updated_at: '2026-01-01T00:00:00.000Z',
     ...overrides,
@@ -115,5 +117,19 @@ describe('deriveOwnerPending', () => {
       questions: {},
     } as unknown as ProjectSnapshot;
     expect(deriveOwnerPending(snapshot)).toEqual([]);
+  });
+});
+
+describe('deriveProjectStatus', () => {
+  it('reports paused for a paused project unless it already passed or failed', () => {
+    const agent = (status: AgentState['status']) => agentState({ status });
+    expect(deriveProjectStatus([agent('running'), agent('not_run')], { paused: true })).toBe('paused');
+    // A project paused before its first agent ran is paused, not not_run.
+    expect(deriveProjectStatus([agent('not_run')], { paused: true })).toBe('paused');
+    expect(deriveProjectStatus([agent('not_run')])).toBe('not_run');
+    expect(deriveProjectStatus([agent('passed'), agent('paused')], { paused: true })).toBe('paused');
+    expect(deriveProjectStatus([agent('passed')], { paused: true })).toBe('passed');
+    expect(deriveProjectStatus([agent('failed'), agent('paused')], { paused: true })).toBe('failed');
+    expect(deriveProjectStatus([agent('running')])).toBe('running');
   });
 });

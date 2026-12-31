@@ -23,6 +23,12 @@ Rules:
 `;
 
 describe('seedAgentSkills', () => {
+  it('documents pause/resume and the no-delete policy in the operate-project guide', () => {
+    const guide = AGENT_SKILLS.find((skill) => skill.id === 'brook-operate-project');
+    expect(guide?.content).toContain('`pause` and `resume` are project actions');
+    expect(guide?.content).toContain('You may NOT delete a project from a conversation');
+  });
+
   it('migrates the old default core intro while preserving custom rules', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'brook-agent-skills-'));
     dirs.push(dir);

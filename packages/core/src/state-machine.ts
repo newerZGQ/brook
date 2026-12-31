@@ -146,6 +146,8 @@ export function beginNewRound(
   agent.waiting_reason = null;
   agent.failure_reason = null;
   agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+  agent.paused = null;
+  agent.resume_session_ref = null;
   agent.updated_at = ctx.now();
   ctx.emit(
     'agent.started',
@@ -291,6 +293,8 @@ export function applyRetry(
     agent.failure_reason = null;
     agent.retry_note = null;
     agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+    agent.paused = null;
+    agent.resume_session_ref = null;
     agent.coordinator.active_attempt_id = null;
     if (options.resetCoordinatorBudget) {
       agent.coordinator.calls = 0;
@@ -346,6 +350,8 @@ function resetAgentForLoopIteration(ctx: EngineContext, agent: AgentState): void
   agent.failure_reason = null;
   agent.retry_note = null;
   agent.ai = { attempt: 0, completed_round: 0, active_attempt_id: null };
+  agent.paused = null;
+  agent.resume_session_ref = null;
   agent.coordinator.calls = 0;
   agent.coordinator.tokens = 0;
   agent.coordinator.active_attempt_id = null;

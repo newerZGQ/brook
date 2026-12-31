@@ -45,4 +45,14 @@ export class AttemptRegistry {
     this.byId.delete(attemptId);
     this.byToken.delete(record.token);
   }
+
+  /** Deactivate and forget every attempt of one project (project deletion). */
+  removeProject(projectId: string): void {
+    for (const [attemptId, record] of [...this.byId]) {
+      if (record.projectId !== projectId) continue;
+      record.active = false;
+      this.byId.delete(attemptId);
+      this.byToken.delete(record.token);
+    }
+  }
 }

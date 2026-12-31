@@ -102,6 +102,7 @@ import { ScriptRuntime, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 import { ContextManager, buildContextView } from './context.js';
 import { EnvironmentManager } from './environment.js';
+import { removeGitWorktree } from './git-worktree.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -156,6 +157,8 @@ export interface ProjectSummary {
   source: ProjectMeta['source'];
   createdAt: string;
   startedAt: string | null;
+  /** Set while the project is paused (persisted in project.yaml). */
+  pausedAt: string | null;
   revision: number;
   corrupt: boolean;
   agents: ProjectAgentSummary[];
@@ -305,6 +308,8 @@ function initialState(agentId: string, now: string): AgentState {
       last_error: null,
     },
     retry_note: null,
+    paused: null,
+    resume_session_ref: null,
     last_decision: null,
     updated_at: now,
   };
@@ -328,6 +333,7 @@ export class ProductService {
   readonly scheduler: AttemptScheduler;
   private readonly actors = new Map<string, ProjectActor>();
   private readonly projectErrors = new Map<string, string>();
+  private readonly projectDeletionHooks: Array<(projectId: string) => Promise<void>> = [];
   private registry: ProjectRegistryFile = { schema: 'projects-registry/v1', projects: [] };
   private readonly appDataDir: string;
   private readonly projectRoot: string;
@@ -1450,6 +1456,7 @@ export class ProductService {
       copied_at: now,
       workflow_sha256: sha256(workflowRaw),
       revision: 0,
+      paused_at: null,
       skill_snapshots: skillSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
       mcp_snapshots: mcpSnapshots.map(({ raw: _raw, ...snapshot }) => snapshot),
     };
@@ -1551,6 +1558,7 @@ export class ProductService {
         source: snapshot.project.source,
         createdAt: snapshot.project.created_at,
         startedAt: snapshot.project.started_at,
+        pausedAt: snapshot.project.paused_at,
         revision: snapshot.project.revision,
         corrupt: snapshot.corrupt,
         agents,
@@ -1721,6 +1729,92 @@ export class ProductService {
     const actor = this.getActorOrThrow(projectId);
     await actor.startProject(expectedRevision);
     return actor.getSnapshot();
+  }
+
+  /** Pause the project and interrupt every running agent (Esc-like). */
+  async pauseProject(projectId: string, expectedRevision: number): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.pauseProject(expectedRevision);
+    return actor.getSnapshot();
+  }
+
+  /** Resume a paused project and continue the interrupted agents. */
+  async resumeProject(projectId: string, expectedRevision: number): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.resumeProject(expectedRevision);
+    // Agents waiting for a worker were paused as well. A worker may have come
+    // online while the project was paused, so wake them now that it is resumed.
+    await actor.wakeWaitingForWorkers().catch((err) => {
+      this.options.log?.('failed to wake worker-waiting agents after resume', {
+        projectId,
+        error: String((err as Error).message ?? err),
+      });
+    });
+    return actor.getSnapshot();
+  }
+
+  /**
+   * Permanently delete a project and all of its data.
+   *
+   * The caller must pass explicit confirmation (`true` or the project id); the
+   * check lives here so no API caller can delete a project by accident. Running
+   * agents are interrupted first, conversation references are purged, the Git
+   * worktree (if any) is removed and the project directory is deleted.
+   */
+  async deleteProject(
+    projectId: string,
+    confirm: boolean | string,
+  ): Promise<{ deleted: true; projectId: string }> {
+    if (confirm !== true && confirm !== projectId) {
+      throw badRequest(
+        'deleting a project requires explicit confirmation: pass confirm: true or the project id',
+        { reason: 'confirm_required' },
+      );
+    }
+    const entry = this.registry.projects.find((project) => project.id === projectId);
+    const actor = this.actors.get(projectId);
+    if (!entry && !actor) {
+      throw new AppError('not_found', `project not found: ${projectId}`, undefined, 404);
+    }
+    const projectDir = entry?.path ?? actor!.getProjectDir();
+    // Stop every running agent and in-flight attempt of this project first.
+    await this.scheduler.stopProject(projectId);
+    this.attempts.removeProject(projectId);
+    // Drop app-level references (conversations) while the project still exists.
+    for (const hook of this.projectDeletionHooks) {
+      await hook(projectId).catch((err) => {
+        this.options.log?.('project deletion hook failed', {
+          projectId,
+          error: String((err as Error).message ?? err),
+        });
+      });
+    }
+    this.registry.projects = this.registry.projects.filter(
+      (project) => project.id !== projectId,
+    );
+    await this.saveRegistry();
+    this.actors.delete(projectId);
+    this.projectErrors.delete(projectId);
+    // A project directory may be a Git worktree: unregister it first (the
+    // branch and committed content stay in the repository), then delete the
+    // directory with progress/, records/, artifacts/ and inputs/.
+    await removeGitWorktree(projectDir, this.options.log);
+    await fs.rm(projectDir, { recursive: true, force: true });
+    this.options.emitSse({
+      type: 'project.changed',
+      projectId,
+      at: new Date().toISOString(),
+    });
+    return { deleted: true, projectId };
+  }
+
+  /**
+   * Register a hook that drops app-level references to a deleted project.
+   * The conversation manager uses it to forget the project id in every
+   * conversation file.
+   */
+  addProjectDeletionHook(hook: (projectId: string) => Promise<void>): void {
+    this.projectDeletionHooks.push(hook);
   }
 
   async submitAgent(

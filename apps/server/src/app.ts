@@ -24,6 +24,7 @@ import {
   createFileBodySchema,
   createProjectSchema,
   coordinatorDecisionSchema,
+  deleteProjectBodySchema,
   sendConversationMessageBodySchema,
   setConversationTargetBodySchema,
   rejectBodySchema,
@@ -567,6 +568,11 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return conversations.cancel(id);
   });
 
+  app.delete('/api/conversations/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return conversations.deleteConversation(id);
+  });
+
   app.post('/api/conversations/:id/target', async (req) => {
     const { id } = req.params as { id: string };
     const body = setConversationTargetBodySchema.parse(req.body ?? {});
@@ -611,6 +617,34 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
     return projectResponse(await service.startProject(id, revision));
+  });
+
+  app.post('/api/projects/:id/pause', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.pauseProject(id, revision));
+  });
+
+  app.post('/api/projects/:id/resume', async (req) => {
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.resumeProject(id, revision));
+  });
+
+  app.delete('/api/projects/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const parsed = deleteProjectBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new AppError(
+        'bad_request',
+        'deleting a project requires explicit confirmation: send {"confirm": true} or {"confirm": "<projectId>"}',
+        { reason: 'confirm_required', issues: parsed.error.issues },
+        400,
+      );
+    }
+    return service.deleteProject(id, parsed.data.confirm);
   });
 
   app.post('/api/projects/:id/loops/:segment/stop', async (req) => {

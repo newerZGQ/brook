@@ -24,6 +24,7 @@ import {
   type AgentQuestion,
   type AgentQuestionCloseReason,
   type AiSpec,
+  type AgentPhase,
   type Comment,
   type ContentDigest,
   type CoordinatorDecision,
@@ -108,7 +109,11 @@ import {
   writeManifest,
 } from './attempt-materials.js';
 import { createAttemptTools } from './attempt-tools.js';
-import type { AttemptEnqueuer, AttemptJob } from './scheduler.js';
+import {
+  PAUSED_ABORT_MESSAGE,
+  type AttemptEnqueuer,
+  type AttemptJob,
+} from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
 import { QuestionBroker } from './question-broker.js';
 import { resolveMcpEnvironment } from './mcp.js';
@@ -220,9 +225,17 @@ function defaultAgentState(agentId: string, now: string): AgentState {
       last_error: null,
     },
     retry_note: null,
+    paused: null,
+    resume_session_ref: null,
     last_decision: null,
     updated_at: now,
   };
+}
+
+interface PauseOutcome {
+  agentAttemptIds: string[];
+  coordinatorAttemptIds: string[];
+  closedQuestions: Array<{ id: string; reason: string | null }>;
 }
 
 export class ProjectActor {
@@ -423,13 +436,14 @@ export class ProjectActor {
               if (!agent) continue;
               const attemptId = agent.ai.active_attempt_id;
               if (attemptId) {
+                const paused = agent.status === 'paused';
                 this.closeOpenQuestions(
                   c,
                   agent.agent_id,
-                  'service_restart',
+                  paused ? 'paused_by_owner' : 'service_restart',
                   (question) => question.attempt_id === attemptId,
                 );
-                if (agent.phase === 'awaiting_answer') {
+                if (!paused && agent.phase === 'awaiting_answer') {
                   setAgentPhase(c.engine, agent, 'ai_drafting', null);
                 }
                 agent.ai.active_attempt_id = null;
@@ -438,13 +452,15 @@ export class ProjectActor {
                   agent.agent_id,
                   {
                     attempt: agent.ai.attempt,
-                    status: 'failed',
-                    code: 'agent_lost_on_restart',
+                    status: paused ? 'aborted' : 'failed',
+                    code: paused ? 'paused_by_project' : 'agent_lost_on_restart',
                     attempt_id: attemptId,
                   },
                   agent.round,
                 );
-                failAgent(c.engine, agent, 'agent_failed');
+                // A paused agent stays paused across a restart; the interrupted
+                // attempt is gone, so resume continues the same round afresh.
+                if (!paused) failAgent(c.engine, agent, 'agent_failed');
               }
               const coordinatorAttemptId = agent.coordinator.active_attempt_id;
               if (coordinatorAttemptId) {
@@ -580,6 +596,7 @@ export class ProjectActor {
   async cancelWaitingForWorker(agentId: string, expectedRevision: number): Promise<void> {
     await this.runCommand(
       (c) => {
+        this.assertProjectNotPaused(c, 'cancelling a waiting agent');
         const agent = this.requireAgent(c, agentId);
         this.assertAgentRevision(agent, expectedRevision);
         if (agent.status !== 'running' || agent.phase !== 'waiting_for_worker') {
@@ -607,6 +624,7 @@ export class ProjectActor {
           actual: c.draft.meta.revision,
         });
       }
+      this.assertProjectNotPaused(c, 'stopping a workflow loop');
       const loop = c.draft.loops.get(segment);
       if (!loop) throw notFound(`workflow segment not found: ${segment}`);
       if (loop.count <= 1) {
@@ -688,6 +706,161 @@ export class ProjectActor {
       return { agentAttemptIds, coordinatorAttemptIds, closedQuestions };
     });
     this.completeRetryAbort(outcome);
+  }
+
+  /**
+   * Pause the project. Every running agent is interrupted immediately (the
+   * Codex Esc equivalent) and enters the paused state without failing: its
+   * round, round history and workspace outputs are kept. Pausing an already
+   * paused project is a no-op.
+   */
+  async pauseProject(expectedRevision: number): Promise<void> {
+    const outcome = await this.runCommand((c) => {
+      const result: PauseOutcome = {
+        agentAttemptIds: [],
+        coordinatorAttemptIds: [],
+        closedQuestions: [],
+      };
+      // Idempotent: an already paused project stays paused and reports success.
+      if (c.draft.meta.paused_at) return result;
+      if (c.draft.meta.revision !== expectedRevision) {
+        throw revisionConflict('project revision mismatch', {
+          expected: expectedRevision,
+          actual: c.draft.meta.revision,
+        });
+      }
+      if (!c.draft.meta.started_at) {
+        throw stateConflict('project has not been started', {});
+      }
+      const at = c.now;
+      c.draft.meta.paused_at = at;
+      c.emit('project.paused', undefined, { paused_at: at });
+
+      for (const agent of c.draft.agents.values()) {
+        const attemptId = agent.ai.active_attempt_id;
+        const coordinatorAttemptId = agent.coordinator.active_attempt_id;
+        // Passed, failed and not-run agents are unaffected by a pause.
+        if (agent.status !== 'running' && !attemptId && !coordinatorAttemptId) continue;
+        const phase = agent.phase ?? null;
+        const interrupted = Boolean(attemptId);
+        if (attemptId) result.agentAttemptIds.push(attemptId);
+        if (coordinatorAttemptId) {
+          agent.coordinator.active_attempt_id = null;
+          result.coordinatorAttemptIds.push(coordinatorAttemptId);
+          c.emit(
+            'coordinator.failed',
+            agent.agent_id,
+            {
+              attempt_id: coordinatorAttemptId,
+              call: agent.coordinator.calls,
+              code: 'paused_by_project',
+              message: 'coordinator attempt was interrupted by a project pause',
+            },
+            agent.round,
+          );
+        }
+        if (agent.status !== 'running') continue;
+        const closed = this.closeOpenQuestions(c, agent.agent_id, 'paused_by_owner');
+        for (const question of closed) {
+          result.closedQuestions.push({ id: question.id, reason: question.close_reason });
+        }
+        agent.status = 'paused';
+        agent.phase = null;
+        agent.waiting_reason = null;
+        agent.paused = {
+          at,
+          phase,
+          interrupted_attempt: interrupted,
+          session_ref: null,
+        };
+        c.emit(
+          'agent.paused',
+          agent.agent_id,
+          { round: agent.round, phase, interrupted_attempt: interrupted },
+          agent.round,
+        );
+      }
+      return result;
+    });
+    this.completePauseAbort(outcome);
+  }
+
+  /**
+   * Resume a paused project. Paused agents return to running in the same round:
+   * interrupted agents continue from their saved runtime session, waiting
+   * agents return to the phase they were waiting in. Resuming a running project
+   * is a no-op.
+   */
+  async resumeProject(expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      // Idempotent: a project that is not paused is already running.
+      if (!c.draft.meta.paused_at) return;
+      if (c.draft.meta.revision !== expectedRevision) {
+        throw revisionConflict('project revision mismatch', {
+          expected: expectedRevision,
+          actual: c.draft.meta.revision,
+        });
+      }
+      const resumedAt = c.now;
+      c.draft.meta.paused_at = null;
+      c.emit('project.resumed', undefined, { resumed_at: resumedAt });
+
+      for (const agent of c.draft.agents.values()) {
+        if (agent.status !== 'paused') continue;
+        const paused = agent.paused;
+        const interrupted = Boolean(
+          paused?.interrupted_attempt || agent.ai.active_attempt_id,
+        );
+        agent.status = 'running';
+        agent.paused = null;
+        // An interrupted attempt is gone: continue the same round by starting
+        // the next attempt with the saved session instead of restarting it.
+        const phase: AgentPhase = interrupted ? 'ai_drafting' : paused?.phase ?? 'ai_drafting';
+        setAgentPhase(
+          c.engine,
+          agent,
+          phase,
+          phase === 'waiting_for_worker' ? 'worker_unavailable' : null,
+        );
+        c.emit(
+          'agent.resumed',
+          agent.agent_id,
+          {
+            round: agent.round,
+            phase,
+            resume_session: Boolean(agent.resume_session_ref),
+          },
+          agent.round,
+        );
+      }
+    });
+  }
+
+  /** Interrupt the detached attempts of a paused project after the commit. */
+  private completePauseAbort(outcome: PauseOutcome): void {
+    for (const attemptId of outcome.agentAttemptIds) {
+      this.options.scheduler.pauseAttempt?.(attemptId);
+    }
+    for (const attemptId of outcome.coordinatorAttemptIds) {
+      this.options.attempts.revoke(attemptId);
+      this.options.scheduler.pauseAttempt?.(attemptId);
+      this.coordinatorDecisions.delete(attemptId);
+    }
+    for (const question of outcome.closedQuestions) {
+      this.questionBroker.resolve(question.id, {
+        status: 'closed',
+        reason: question.reason,
+      });
+    }
+  }
+
+  /** Reject owner actions that would advance a paused project. */
+  private assertProjectNotPaused(c: CommandContext, action: string): void {
+    if (c.draft.meta.paused_at) {
+      throw stateConflict(`project is paused; resume the project before ${action}`, {
+        paused_at: c.draft.meta.paused_at,
+      });
+    }
   }
 
   private async readLastSeq(): Promise<number> {
@@ -1285,6 +1458,8 @@ export class ProjectActor {
   private enqueuePendingAi(): void {
     const state = this.state;
     if (!state || state.corrupt) return;
+    // A paused project does not advance: resumed agents are enqueued on resume.
+    if (state.meta.paused_at) return;
     for (const agent of state.agents.values()) {
       if (
         agent.status === 'running' &&
@@ -1306,6 +1481,7 @@ export class ProjectActor {
   private enqueueCoordinatorIfEligible(agentId: string): void {
     const state = this.state;
     if (!state || state.corrupt) return;
+    if (state.meta.paused_at) return;
     const agent = state.agents.get(agentId);
     const def = state.workflow.agents.find((candidate) => candidate.id === agentId);
     if (!agent || !def || agent.status !== 'failed') return;
@@ -1357,7 +1533,9 @@ export class ProjectActor {
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
       ),
       inbox: structuredClone(state.inbox),
-      status: deriveProjectStatus(state.agents.values()),
+      status: deriveProjectStatus(state.agents.values(), {
+        paused: Boolean(state.meta.paused_at),
+      }),
       corrupt: state.corrupt,
     };
   }
@@ -1441,6 +1619,7 @@ export class ProjectActor {
     await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'submitting');
       const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'owner_submit') {
         throw preconditionFailed('Submit is only valid for owner_submit agents', {
@@ -1472,6 +1651,7 @@ export class ProjectActor {
     await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'approving');
       const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'review') {
         throw preconditionFailed('Approve is only valid for review agents', {
@@ -1499,6 +1679,7 @@ export class ProjectActor {
     await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'rejecting');
       const def = agentDef(c.engine, agentId);
       if (def.pass_method !== 'review') {
         throw preconditionFailed('Reject is only valid for review agents', {
@@ -1521,6 +1702,7 @@ export class ProjectActor {
     const outcome = await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'retrying an agent');
       if (agent.status === 'not_run') {
         throw stateConflict('Retry requires an agent that has already run', {
           status: agent.status,
@@ -1640,6 +1822,11 @@ export class ProjectActor {
         throw revisionConflict('agent revision mismatch', {
           expected: expectedRevision,
           actual: agent.revision,
+        });
+      }
+      if (state.meta.paused_at) {
+        throw stateConflict('project is paused; resume the project before asking the coordinator', {
+          paused_at: state.meta.paused_at,
         });
       }
       if (agent.status !== 'failed') {
@@ -2011,6 +2198,7 @@ export class ProjectActor {
     const answered = await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'answering a question');
       if (agent.status !== 'running' || agent.phase !== 'awaiting_answer') {
         throw stateConflict('answer requires an agent awaiting an answer', {
           status: agent.status,
@@ -2064,6 +2252,7 @@ export class ProjectActor {
     const result = await this.runCommand((c) => {
       const agent = this.requireAgent(c, agentId);
       this.assertAgentRevision(agent, expectedRevision);
+      this.assertProjectNotPaused(c, 'stopping an agent');
       if (agent.status !== 'running' || agent.phase !== 'awaiting_answer') {
         throw stateConflict('Stop agent requires an agent waiting for an answer', {
           status: agent.status,
@@ -2235,8 +2424,19 @@ export class ProjectActor {
           renderEnvironmentValues(ai.prompt, this.environment()),
           parameterValues,
         );
+        const parts = [base];
         const note = agent.retry_note?.trim();
-        return note ? `${base}\n\n## Recovery instruction\n${note}` : base;
+        if (note) parts.push(`## Recovery instruction\n${note}`);
+        if (agent.resume_session_ref) {
+          parts.push(
+            [
+              '## Resumed after a project pause',
+              'This agent was interrupted by a project pause and the project has now resumed. This is the same round and the same agent attempt series: continue from where you were interrupted.',
+              `Continue the runtime session "${agent.resume_session_ref}" instead of restarting; do not redo work that already finished in the workspace.`,
+            ].join('\n'),
+          );
+        }
+        return parts.join('\n\n');
       })(),
       inputs: def.inputs.map((io) => ({
         path: io.path,
@@ -2371,6 +2571,9 @@ export class ProjectActor {
           profile,
           task,
           materials,
+          // After a pause the same round continues in a fresh attempt that
+          // resumes the interrupted runtime session.
+          ...(agent.resume_session_ref ? { sessionRef: agent.resume_session_ref } : {}),
           ...(localContextPaths.length > 0 ? { contextPaths: localContextPaths } : {}),
           ...(localContextPrompt.trim().length > 0
             ? { contextPrompt: localContextPrompt }
@@ -2425,6 +2628,9 @@ export class ProjectActor {
           status: 'running',
           started_at: c.now,
           ...(retryNote ? { retry_note: retryNote } : {}),
+          ...(agent.resume_session_ref
+            ? { resume_session_ref: agent.resume_session_ref }
+            : {}),
         };
         await writeManifest(attemptDir, manifest);
 
@@ -3180,6 +3386,42 @@ export class ProjectActor {
           const def = agentDef(c.engine, agent.agent_id);
           const attemptNumber = agent.ai.attempt;
           agent.ai.active_attempt_id = null;
+          const sessionRef = result.sessionRef ?? null;
+          if (result.status === 'aborted' && result.message === PAUSED_ABORT_MESSAGE) {
+            // Interrupted by a project pause: keep the agent resumable instead
+            // of failing it. The runtime session (when reported) lets the
+            // resumed attempt continue where this one was interrupted.
+            if (sessionRef) agent.resume_session_ref = sessionRef;
+            if (agent.status === 'paused' && agent.paused) {
+              agent.paused = {
+                ...agent.paused,
+                interrupted_attempt: true,
+                session_ref: sessionRef ?? agent.paused.session_ref,
+              };
+            }
+            const closed = this.closeOpenQuestions(
+              c,
+              agent.agent_id,
+              'paused_by_owner',
+              (question) => question.attempt_id === attemptId,
+            );
+            c.emit(
+              'agent.ai.attempt_finished',
+              agent.agent_id,
+              {
+                attempt: attemptNumber,
+                status: 'aborted',
+                code: 'paused_by_project',
+                attempt_id: attemptId,
+                ...(sessionRef ? { session_ref: sessionRef } : {}),
+              },
+              agent.round,
+            );
+            return closed.map((question) => ({
+              id: question.id,
+              reason: question.close_reason,
+            }));
+          }
           if (
             agent.status !== 'running' ||
             (agent.phase !== 'ai_drafting' && agent.phase !== 'awaiting_answer')
@@ -3219,6 +3461,7 @@ export class ProjectActor {
           let failure: { code: string; detail?: string } | null = null;
           if (result.status === 'succeeded') {
             agent.ai.completed_round = agent.round;
+            agent.resume_session_ref = null;
             c.emit(
               'agent.ai.attempt_finished',
               agent.agent_id,
@@ -3266,6 +3509,10 @@ export class ProjectActor {
               failAgent(c.engine, agent, 'missing_inputs');
             } else if (failure.code === 'missing_outputs') {
               failAgent(c.engine, agent, 'missing_outputs');
+            } else if (failure.code === 'session_missing' && agent.resume_session_ref) {
+              // The interrupted runtime session no longer exists: continue the
+              // same round from a fresh session rather than failing the agent.
+              agent.resume_session_ref = null;
             } else {
               failAgent(c.engine, agent, 'agent_failed');
             }
@@ -3305,9 +3552,9 @@ export class ProjectActor {
     if (!manifest) return;
     manifest.status = result.status === 'succeeded' ? 'succeeded' : 'failed';
     manifest.finished_at = this.now();
+    if (result.sessionRef) manifest.session_ref = result.sessionRef;
     if (result.status === 'succeeded') {
       if (result.summary) manifest.summary = result.summary;
-      if (result.sessionRef) manifest.session_ref = result.sessionRef;
     } else if (result.status === 'failed') {
       manifest.failure_code = result.code;
       manifest.failure_message = result.message;

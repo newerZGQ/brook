@@ -409,7 +409,8 @@ export class DshAgentRuntime implements AgentRuntime {
     };
 
     const harness = new DeepSeekHarness(sdkOptions);
-    const sessionId = request.attemptId;
+    // A resumed attempt continues the interrupted session of the same round.
+    let sessionId = request.sessionRef ?? request.attemptId;
     let aborted = false;
     let usageSubscription: NotificationSubscription | null = null;
     const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0, seen: false };
@@ -454,6 +455,15 @@ export class DshAgentRuntime implements AgentRuntime {
     try {
       await harness.start();
       if (host.signal.aborted || aborted) throw new Error('aborted');
+      if (request.sessionRef) {
+        try {
+          await harness.client.resumeSession(request.sessionRef);
+        } catch {
+          if (host.signal.aborted || aborted) throw new Error('aborted');
+          // The interrupted session is gone: continue in a fresh session.
+          sessionId = request.attemptId;
+        }
+      }
       usageSubscription = harness.client.subscribe(
         (notification) =>
           notification.method === 'session.event' &&

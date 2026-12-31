@@ -181,7 +181,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_delete',
     description:
-      'Delete a library resource. Referenced agents/workflows/skills/MCP servers may be protected by the service. The revision must be the one you read. Ask the owner before deleting.',
+      'Delete a library resource. Referenced agents/workflows/skills/MCP servers may be protected by the service. The revision must be the one you read. Ask the owner before deleting. Projects cannot be deleted from a conversation: no permission; ask the owner to delete the project on the project page.',
     inputSchema: schema(
       { kind: KIND_SCHEMA, id: STRING, revision: REVISION },
       ['kind', 'id', 'revision'],
@@ -228,7 +228,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_project_action',
     description:
-      'Run one project owner action. For start and stop-loop, revision is project.revision from the project snapshot. For every agent action, revision is that agent’s revision from the agents map. Agent actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). The stop-loop action requires segment and immediately stops that workflow loop. Retry restarts the named agent and all affected downstream agents. Returns the updated project revision, loop state map and agent state map.',
+      'Run one project owner action. For start, stop-loop, pause and resume, revision is project.revision from the project snapshot. For every agent action, revision is that agent’s revision from the agents map. Project actions: start, pause (interrupt every running agent immediately; the project enters the paused state), resume (continue paused agents in the same round; no-op when the project is not paused), stop-loop (requires segment). Agent actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). Retry restarts the named agent and all affected downstream agents. Pause and resume are idempotent and return the latest project status. Deleting a project is NOT permitted from a conversation: no permission, the owner deletes projects on the project page.',
     inputSchema: schema(
       {
         projectId: STRING,
@@ -236,6 +236,8 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
           type: 'string',
           enum: [
             'start',
+            'pause',
+            'resume',
             'submit',
             'approve',
             'reject',
@@ -530,6 +532,8 @@ function projectActionView(snapshot: ProjectSnapshot) {
     project_id: snapshot.project.id,
     project_revision: snapshot.project.revision,
     status: snapshot.status,
+    paused: snapshot.project.paused_at !== null,
+    paused_at: snapshot.project.paused_at,
     agents: snapshot.agents,
     loops: snapshot.loops,
   };
@@ -810,6 +814,14 @@ export class ConversationToolbox {
         );
       }
       case 'brook_delete': {
+        if (args.kind === 'projects') {
+          throw new AppError(
+            'business_precondition',
+            'no permission to delete projects from a conversation; ask the owner to delete the project on the project page',
+            { reason: 'project_delete_forbidden' },
+            422,
+          );
+        }
         const kind = libraryKind(args);
         return this.delete(kind, requiredString(args, 'id'), requiredInteger(args, 'revision'));
       }
@@ -856,7 +868,7 @@ export class ConversationToolbox {
         return projectView(this.service, snapshot);
       }
       case 'brook_project_action':
-        return this.projectAction(args);
+        return this.projectAction(args, context);
       case 'brook_comment':
         return this.comment(args);
       case 'brook_file_list': {
@@ -1158,7 +1170,50 @@ export class ConversationToolbox {
     return { target, changed };
   }
 
-  private async projectAction(args: JsonRecord): Promise<unknown> {
+  /**
+   * A conversation may operate a project only when the project exists and is
+   * readable and the conversation itself still exists. Brook is a single-owner
+   * local instance and `project_id` is context, not a permission scope, so any
+   * loaded project is accessible; a missing or corrupt project fails loudly.
+   */
+  private async assertProjectAccess(
+    projectId: string,
+    context: ToolExecutionContext,
+  ): Promise<void> {
+    if (context.conversationId && this.hooks) {
+      const resolved = await this.hooks.resolveTarget(context.conversationId);
+      if (!resolved.exists) {
+        // Same convention as the target check: a conversation whose metadata
+        // does not exist keeps the previous behavior; corrupt metadata throws
+        // from resolveTarget and fails closed.
+        this.logger?.('conversation metadata missing for project access check', {
+          conversationId: context.conversationId,
+          projectId,
+        });
+      }
+    }
+    const projects = await this.service.listProjects();
+    const project = projects.find((candidate) => candidate.id === projectId);
+    if (!project) {
+      throw new AppError('not_found', `project not found: ${projectId}`, {
+        reason: 'project_not_found',
+        projectId,
+      }, 404);
+    }
+    if (project.corrupt) {
+      throw new AppError(
+        'state_conflict',
+        `project ${projectId} is read-only: its workflow copy is corrupt`,
+        { reason: 'project_corrupt', projectId },
+        409,
+      );
+    }
+  }
+
+  private async projectAction(
+    args: JsonRecord,
+    context: ToolExecutionContext = {},
+  ): Promise<unknown> {
     const projectId = requiredString(args, 'projectId');
     const action = requiredString(args, 'action');
     const revision = requiredInteger(args, 'revision');
@@ -1175,7 +1230,16 @@ export class ConversationToolbox {
     let snapshot: ProjectSnapshot;
     switch (action) {
       case 'start':
+        await this.assertProjectAccess(projectId, context);
         snapshot = await this.service.startProject(projectId, revision);
+        break;
+      case 'pause':
+        await this.assertProjectAccess(projectId, context);
+        snapshot = await this.service.pauseProject(projectId, revision);
+        break;
+      case 'resume':
+        await this.assertProjectAccess(projectId, context);
+        snapshot = await this.service.resumeProject(projectId, revision);
         break;
       case 'submit':
         snapshot = await this.service.submitAgent(projectId, requireAgent(), revision);

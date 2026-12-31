@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useMatch, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage } from '../api';
 import { ErrorBanner } from '../components';
-import { useConversations, useCreateConversation, useInbox } from '../hooks';
+import { useConversations, useCreateConversation, useDeleteConversation, useInbox } from '../hooks';
 import { ConversationSidebar } from '../pages/conversations/ConversationSidebar';
 import { MoreMenu } from './MoreMenu';
 import { NarrowToolbar } from './NarrowToolbar';
@@ -32,8 +32,11 @@ export function AppShell() {
   const inboxQuery = useInbox();
   const inboxCount = inboxQuery.isError ? 0 : (inboxQuery.data?.items.length ?? 0);
   const createConversation = useCreateConversation();
+  const deleteConversation = useDeleteConversation();
   const creatingNew = createConversation.isPending;
   const [createError, setCreateError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingConversationId, setDeletingConversationId] = useState<string | null>(null);
 
   const moreRailButtonRef = useRef<HTMLButtonElement>(null);
   const moreToolbarButtonRef = useRef<HTMLButtonElement>(null);
@@ -51,6 +54,25 @@ export function AppShell() {
       onError: (err) => setCreateError(errorMessage(err)),
     });
   }, [createConversation, navigate]);
+
+  // Delete the conversation only; its projects stay available and keep running.
+  const removeConversation = useCallback(
+    (id: string) => {
+      setDeleteError(null);
+      setDeletingConversationId(id);
+      deleteConversation.mutate(id, {
+        onSuccess: () => {
+          setDeletingConversationId(null);
+          if (conversationId === id) navigate('/conversations');
+        },
+        onError: (err) => {
+          setDeletingConversationId(null);
+          setDeleteError(errorMessage(err));
+        },
+      });
+    },
+    [conversationId, deleteConversation, navigate],
+  );
 
   const outletContext = useMemo<ShellOutletContext>(
     () => ({ startNewConversation, creatingNew }),
@@ -169,6 +191,10 @@ export function AppShell() {
     creating: creatingNew,
     createError,
     onDismissCreateError: () => setCreateError(null),
+    onDeleteConversation: removeConversation,
+    deletingConversationId,
+    deleteConversationError: deleteError,
+    onDismissDeleteConversationError: () => setDeleteError(null),
     moreOpen: overlay === 'more',
     onToggleMore: toggleMore,
     inboxCount,

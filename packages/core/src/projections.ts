@@ -18,12 +18,17 @@ export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_failed: 3,
 };
 
-export function deriveProjectStatus(agents: Iterable<AgentState>): ProjectStatus {
+export function deriveProjectStatus(
+  agents: Iterable<AgentState>,
+  options: { paused?: boolean } = {},
+): ProjectStatus {
   const list = [...agents];
   if (list.length === 0) return 'not_run';
-  if (list.every((n) => n.status === 'not_run')) return 'not_run';
   if (list.some((n) => n.status === 'failed')) return 'failed';
   if (list.every((n) => n.status === 'passed')) return 'passed';
+  // A paused project reports paused even before its first agent has run.
+  if (options.paused) return 'paused';
+  if (list.every((n) => n.status === 'not_run')) return 'not_run';
   return 'running';
 }
 
