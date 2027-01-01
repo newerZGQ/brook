@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { useGlobalStream } from './hooks';
+import { BoardPage } from './pages/board/BoardPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { TriggersPage } from './pages/TriggersPage';
 import { TriggerDetailPage } from './pages/TriggerDetailPage';
@@ -39,6 +40,7 @@ export default function App() {
         <Route path="/conversations/:conversationId" element={<ConversationsPage />} />
         <Route path="/agent" element={<Navigate to="/conversations" replace />} />
         <Route path="/agent/:conversationId" element={<LegacyAgentRedirect />} />
+        <Route path="/board" element={<BoardPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:projectId" element={<ProjectPage />} />
         <Route path="/projects/:projectId/agents/:agentId" element={<AgentPage />} />

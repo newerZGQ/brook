@@ -2,18 +2,11 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api';
+import { kindLabels } from '../agent-labels';
 import { useInbox } from '../hooks';
 import { EmptyState, ErrorBanner, Field, Loading, PageHeader } from '../components';
 import type { InboxItem } from '@brook/contracts';
 import type { AgentDetail, ProjectResponse } from '../types';
-
-const kindLabels: Record<InboxItem['kind'], string> = {
-  review_due: 'Review due',
-  agent_question: 'Agent question',
-  draft_ready: 'AI draft ready',
-  agent_failed: 'Agent failed',
-  gate_blocked: 'Gate waiting for owner',
-};
 
 function InboxQuestionItem({
   item,

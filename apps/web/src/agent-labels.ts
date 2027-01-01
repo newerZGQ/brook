@@ -1,3 +1,14 @@
+import type { InboxItem } from '@brook/contracts';
+
+/** Human-facing labels for the five inbox item kinds (shared by Inbox and Board). */
+export const kindLabels: Record<InboxItem['kind'], string> = {
+  review_due: 'Review due',
+  agent_question: 'Agent question',
+  draft_ready: 'AI draft ready',
+  agent_failed: 'Agent failed',
+  gate_blocked: 'Gate waiting for owner',
+};
+
 /** Human-facing names for built-in agent adapters. */
 export function agentAdapterLabel(adapter: string): string {
   switch (adapter) {

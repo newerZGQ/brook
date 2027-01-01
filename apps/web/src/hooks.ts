@@ -31,6 +31,12 @@ import type {
 } from '@brook/contracts';
 import { api, ApiClientError } from './api';
 import { workspaceEpochStore } from './workspace';
+import {
+  bindStreamOpener,
+  EVENT_SOURCE_CLOSED,
+  hasStreamBeenLive,
+  reportStreamSignal,
+} from './streamStatus';
 import type {
   AgentModelsResponse,
   FileListResponse,
@@ -502,19 +508,35 @@ export function useGlobalStream(): void {
     const open = () => {
       source?.close();
       source = null;
+      reportStreamSignal({ kind: 'connecting' });
       try {
         source = new EventSource('/api/stream');
-        source.onmessage = () => {
+        source.onopen = () => {
+          // Only a reconnect refetches: the first connect is already covered by
+          // the queries themselves firing on mount.
+          const reconnected = hasStreamBeenLive();
+          reportStreamSignal({ kind: 'open' });
+          if (reconnected) void queryClient.invalidateQueries();
+        };
+        source.onmessage = (event) => {
+          reportStreamSignal({ kind: 'message', data: String(event.data) });
           void queryClient.invalidateQueries();
         };
         source.onerror = () => {
-          // EventSource reconnects on its own; browser reports the transient error.
+          // EventSource reconnects on its own; the readyState tells "retrying"
+          // apart from "gave up" so the board can say Reconnecting… vs Offline.
+          reportStreamSignal({
+            kind: 'error',
+            readyState: source?.readyState ?? EVENT_SOURCE_CLOSED,
+          });
         };
       } catch {
         source = null;
+        reportStreamSignal({ kind: 'error', readyState: EVENT_SOURCE_CLOSED });
       }
     };
     open();
+    const unbind = bindStreamOpener(open);
     // A workspace switch reconnects the stream so the connection binds to the
     // new current workspace on the server.
     const unsubscribe = workspaceEpochStore.subscribe(() => {
@@ -522,6 +544,7 @@ export function useGlobalStream(): void {
     });
     return () => {
       disposed = true;
+      unbind();
       unsubscribe();
       source?.close();
     };

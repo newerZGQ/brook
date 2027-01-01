@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
-import { CloseIcon } from './icons';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { CloseIcon, IconButton, StatusIcon as ProjectStatusIcon } from './icons';
 import { useRegisterPageTitle } from './shell/pageTitle';
 import {
   askUserLevelHints,
@@ -12,6 +12,9 @@ import {
   type ProjectStatus,
   type ProjectWorkflow,
 } from '@brook/contracts';
+
+export { IconButton, type IconButtonProps } from './icons';
+export { CountBadge } from './icons';
 
 const askUserLevels: AskUserLevel[] = ['off', 'low', 'medium', 'high'];
 
@@ -85,8 +88,19 @@ export function GateBadge({
   );
 }
 
-export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
-  return <span className={`badge status-${status}`}>{agentStatusLabels[status]}</span>;
+export function ProjectStatusBadge({
+  status,
+  icon = true,
+}: {
+  status: ProjectStatus;
+  icon?: boolean;
+}) {
+  return (
+    <span className={`badge status-${status}`}>
+      {icon && <ProjectStatusIcon status={status} size={14} />}
+      {agentStatusLabels[status]}
+    </span>
+  );
 }
 
 export function PageHeader({
@@ -131,19 +145,21 @@ export function ErrorBanner({
   return (
     <div className="banner error" role="alert">
       <span>{message}</span>
-      <span className="banner-actions">
-        {action}
-        {onRetry && (
-          <button type="button" className="link-button" onClick={onRetry}>
-            Try again
-          </button>
-        )}
-        {onDismiss && (
-          <button type="button" className="link-button" onClick={onDismiss}>
-            Dismiss
-          </button>
-        )}
-      </span>
+      {(action || onRetry || onDismiss) && (
+        <span className="banner-actions">
+          {action}
+          {onRetry && (
+            <button type="button" className="link-button" onClick={onRetry}>
+              Try again
+            </button>
+          )}
+          {onDismiss && (
+            <button type="button" className="link-button" onClick={onDismiss}>
+              Dismiss
+            </button>
+          )}
+        </span>
+      )}
     </div>
   );
 }
@@ -177,59 +193,13 @@ export function InfoBanner({ children }: { children: ReactNode }) {
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return (
     <div className="loading" role="status" aria-live="polite">
+      <span className="loading-spinner" aria-hidden="true" />
       {label}
     </div>
   );
 }
 
-export interface IconButtonProps {
-  label: string;
-  title?: string;
-  children: ReactNode;
-  onClick?: () => void;
-  disabled?: boolean;
-  expanded?: boolean;
-  controls?: string;
-  haspopup?: 'menu' | 'dialog';
-  className?: string;
-  buttonRef?: Ref<HTMLButtonElement>;
-}
-
-/**
- * Icon-only button. Every instance carries an action-shaped `aria-label` and a
- * `title`, and stays a 44x44 touch target.
- */
-export function IconButton({
-  label,
-  title,
-  children,
-  onClick,
-  disabled,
-  expanded,
-  controls,
-  haspopup,
-  className,
-  buttonRef,
-}: IconButtonProps) {
-  return (
-    <button
-      type="button"
-      ref={buttonRef}
-      className={`icon-button${className ? ` ${className}` : ''}`}
-      aria-label={label}
-      title={title ?? label}
-      aria-expanded={expanded}
-      aria-controls={controls}
-      aria-haspopup={haspopup}
-      aria-disabled={disabled ? true : undefined}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
-}
-
+/** Tone-tinted status glyph wrapper used by trigger activity rows. */
 export function StatusIcon({
   tone,
   children,
@@ -242,11 +212,6 @@ export function StatusIcon({
       {children}
     </span>
   );
-}
-
-export function CountBadge({ count }: { count: number }) {
-  if (!count || count <= 0) return null;
-  return <span className="badge count-badge">{count}</span>;
 }
 
 export function EmptyState({
