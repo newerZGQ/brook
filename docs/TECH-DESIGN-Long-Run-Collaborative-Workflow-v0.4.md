@@ -1,5 +1,12 @@
 # 技术方案 — 长任务协作工作流 v0.4（单负责人核心版）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 | 项目 | 内容 |
 |---|---|
 | 对应 PRD | `docs/PRD-Long-Run-Collaborative-Workflow-v0.4.md` |

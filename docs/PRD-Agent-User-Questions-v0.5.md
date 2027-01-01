@@ -1,5 +1,12 @@
 # Agent 运行中提问与用户回答 — 产品需求文档（PRD）v0.5（增量）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 > 历史文档：v0.9 已移除 Request changes、Reopen、rework、max_rounds 和节点内自动
 > attempt 重试；问答保留，但相关动作以 `PRD-Coordinator-Retry-v0.9.md` 为准。
 

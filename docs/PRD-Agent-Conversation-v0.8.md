@@ -1,5 +1,12 @@
 # Agent 对话与受控操作 — v0.8（MVP，已实现）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 | 项目 | 内容 |
 |---|---|
 | 版本 | v0.8（增量，基于 v0.7） |

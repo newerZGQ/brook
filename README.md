@@ -64,7 +64,9 @@ The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps a
 **Agents**, workflow templates are now **Workflows**, and blueprints and projects keep their
 names.
 The v0.9 coordinator/retry design replaces the v0.4 rework model; old projects are not
-migrated.
+migrated. The PRD, technical-design, research, and implementation documents above are
+historical design records kept for traceability — the current product, usage, and scope are
+described in this README and in `docs/PRINCIPLES.md` / `docs/PRODUCT-VISION.md`.
 
 The product has its own Node/TypeScript service and React SPA. DeepSeek Harness (DSH) and
 OpenAI Codex are AI execution and conversation runtimes behind a versioned Agent Runtime SPI,
@@ -1374,3 +1376,27 @@ work and is prioritized only where it strengthens the experience-to-execution lo
 project/agent ids and the Agent Runtime SPI are kept ready for it.
 The long-horizon goal and the missing primitives are recorded in principle 04; this Scope
 describes what v0.11 actually implements today.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The copyright notice reads
+`Copyright (c) 2027 Brook contributors`. Contributions are licensed the same way
+(inbound = outbound, no CLA); see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, the commands to run
+(`pnpm build`, `pnpm test`, `pnpm typecheck`, `pnpm verify`, `pnpm e2e`), commit conventions,
+and what a pull request should contain. Community expectations are in
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md); issue and pull request templates live in
+`.github/`. Anything you contribute must be yours to license this way — do not add
+third-party code, binaries, or assets without stating their source and licence.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability privately (GitHub Security
+Advisories). Please do not open public issues for security problems, and never paste
+credentials, tokens, private keys, or internal hostnames and IP addresses into an issue,
+a pull request, or a document. The deployment constraints that are by design — single owner,
+no login, workers without authentication on a trusted private network — are listed in
+[Scope](#scope) above.

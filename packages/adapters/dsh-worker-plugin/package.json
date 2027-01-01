@@ -2,6 +2,7 @@
   "name": "@brook/dsh-worker-plugin",
   "version": "0.4.0",
   "private": true,
+  "license": "MIT",
   "description": "DSH worker-profile plugin exposing the canonical Brook workflow I/O tools and the owner-question tool over the Worker Tool API.",
   "type": "module",
   "main": "dist/index.js",

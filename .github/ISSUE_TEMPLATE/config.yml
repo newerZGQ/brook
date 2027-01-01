@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/newerZGQ/brook/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue for security problems.
+  - name: Read the documentation
+    url: https://github.com/newerZGQ/brook/blob/main/README.md
+    about: Product overview, quick start, architecture, API overview, and the current scope.
+  - name: Contributing guide
+    url: https://github.com/newerZGQ/brook/blob/main/CONTRIBUTING.md
+    about: Development setup, tests, commit conventions, and licensing of contributions.

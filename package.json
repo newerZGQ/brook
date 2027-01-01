@@ -2,6 +2,16 @@
   "name": "brook",
   "version": "0.4.0",
   "private": true,
+  "license": "MIT",
+  "author": "Brook contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/newerZGQ/brook.git"
+  },
+  "bugs": {
+    "url": "https://github.com/newerZGQ/brook/issues"
+  },
+  "homepage": "https://github.com/newerZGQ/brook#readme",
   "type": "module",
   "packageManager": "pnpm@12.29.0",
   "engines": {

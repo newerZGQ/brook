@@ -1,5 +1,12 @@
 # 多机执行与项目组装 — 产品需求文档（PRD）v0.6（增量，已实现）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 > 历史文档：v0.9 已移除 Request changes、Reopen、rework 和节点内自动 attempt 重试，
 > 并新增工作流协调者与单一 retry 动作；蓝图跨段目标选择受限。当前流程语义以
 > `PRD-Coordinator-Retry-v0.9.md` 为准。
