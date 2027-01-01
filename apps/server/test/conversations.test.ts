@@ -382,6 +382,8 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('For each candidate Skill');
     expect(systemPrompt).toContain('## Operating rules');
     expect(systemPrompt).toContain('Operating a project from this conversation');
+    expect(systemPrompt).toContain('## Reporting times');
+    expect(systemPrompt).toContain("Report dates and times in the host's local timezone");
     expect(systemPrompt).toContain('You may NOT delete a project');
     expect(seen.at(-1)?.systemPrompt).toContain(
       `Brook's workspace directory is ${appDataDir}.`,
