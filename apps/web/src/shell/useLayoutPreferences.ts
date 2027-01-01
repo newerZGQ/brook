@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import { useMediaQuery } from '../hooks';
 import {
   LAYOUT_KEYS,
-  clearLayoutKeys,
   readStoredFlag,
   serializeFlag,
   writeStoredFlag,
@@ -31,8 +30,6 @@ export interface LayoutPreferences {
   /** Left rail collapsed to the icon rail (FR-10). */
   leftCollapsed: boolean;
   setLeftCollapsed(next: boolean): void;
-  /** Removes every layout key and returns to the breakpoint defaults. */
-  resetLayout(): void;
 }
 
 export function useLayoutPreferences(breakpoint: ShellBreakpoint): LayoutPreferences {
@@ -59,18 +56,11 @@ export function useLayoutPreferences(breakpoint: ShellBreakpoint): LayoutPrefere
     setStoredLeft(value);
   }, []);
 
-  const resetLayout = useCallback(() => {
-    clearLayoutKeys();
-    setStoredRight(null);
-    setStoredLeft(null);
-  }, []);
-
   return {
     breakpoint,
     rightCollapsed,
     setRightCollapsed,
     leftCollapsed,
     setLeftCollapsed,
-    resetLayout,
   };
 }

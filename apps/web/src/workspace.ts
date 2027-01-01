@@ -22,6 +22,11 @@ interface CurrentWorkspaceResponse {
   workspaces: WorkspaceSummary[];
 }
 
+interface WorkspaceListResponse {
+  current: string;
+  workspaces: WorkspaceSummary[];
+}
+
 let state: WorkspaceState = {
   loading: true,
   error: null,
@@ -124,4 +129,19 @@ export async function createWorkspace(input: {
   afterWorkspaceChanged();
   setState({ workspace: data.workspace, workspaces: data.workspaces, error: null });
   return data.workspace;
+}
+
+/** Delete a non-current workspace; the current workspace is always rejected by the server. */
+export async function deleteWorkspace(workspaceId: string): Promise<void> {
+  const data = await api<WorkspaceListResponse>(
+    `/api/deployment/workspaces/${encodeURIComponent(workspaceId)}`,
+    // The API requires application/json on DELETE; send an empty JSON body.
+    { method: 'DELETE', body: {} },
+  );
+  setState({
+    loading: false,
+    error: null,
+    workspace: data.workspaces.find((item) => item.current) ?? state.workspace,
+    workspaces: data.workspaces,
+  });
 }

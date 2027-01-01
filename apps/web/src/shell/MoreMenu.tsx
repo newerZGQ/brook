@@ -10,7 +10,6 @@ export interface MoreMenuProps {
   modal: boolean;
   inboxCount: number;
   onClose: () => void;
-  onResetLayout: () => void;
   /** Trigger button that opened the panel (focus is restored here on close). */
   triggerRef: RefObject<HTMLButtonElement>;
 }
@@ -20,7 +19,6 @@ export function MoreMenu({
   modal,
   inboxCount,
   onClose,
-  onResetLayout,
   triggerRef,
 }: MoreMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -84,7 +82,6 @@ export function MoreMenu({
             />
           </div>
         </div>
-        <WorkspaceSwitcher />
         {hasMatches ? (
           groups.map((group) => (
             <section key={group.id} className="shell-more-section" aria-label={group.label}>
@@ -113,9 +110,7 @@ export function MoreMenu({
           <p className="muted small">No destinations match.</p>
         )}
         <div className="shell-more-footer">
-          <button type="button" className="link-button" onClick={onResetLayout}>
-            Reset layout
-          </button>
+          <WorkspaceSwitcher open={open} onNavigate={onClose} />
         </div>
       </div>
     </>

@@ -1210,7 +1210,10 @@ Main endpoints (all JSON except SSE):
 - Workspaces (deployment level): `GET /api/deployment/workspaces` (metadata only: id,
   name, status, createdAt, current), `POST /api/deployment/workspaces` with
   `{ name, copyAssetsFrom? }` (creates and switches to a new workspace; `copyAssetsFrom`
-  copies only the asset libraries), `GET /api/deployment/current-workspace`, and
+  copies only the asset libraries), `DELETE /api/deployment/workspaces/:workspaceId`
+  (stops the workspace runtime, removes its registry entry and deletes `workspaces/<id>`;
+  `400` for the current or the last workspace, `404` for an unknown id; returns
+  `{ current, workspaces }`), `GET /api/deployment/current-workspace`, and
   `POST /api/deployment/current-workspace` with `{ workspaceId }` to switch. Names are
   trimmed and must be 1–60 characters; duplicate names are allowed; the current workspace
   can only be switched between active workspaces.

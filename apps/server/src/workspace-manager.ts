@@ -46,6 +46,7 @@ export interface WorkspaceDirectory {
   currentSummary(): Promise<WorkspaceSummary>;
   switchCurrent(workspaceId: string): Promise<void>;
   createWorkspace(input: { name: string; copyAssetsFrom?: string }): Promise<WorkspaceSummary>;
+  deleteWorkspace(workspaceId: string): Promise<void>;
   findAttemptOwner(attemptId: string): WorkspaceRuntimeRef | undefined;
   findByConversationId(conversationId: string): Promise<WorkspaceRuntimeRef | undefined>;
   auditOtherWorkspaceLookup(kind: 'project' | 'conversation', id: string): Promise<void>;
@@ -285,6 +286,52 @@ export class WorkspaceManager implements WorkspaceDirectory {
       : { id: entry.id, name: entry.name, status: entry.status, createdAt: entry.createdAt, current: false };
   }
 
+  /**
+   * Delete a workspace: remove the registry entry, stop its resident runtime,
+   * then delete `workspaces/<id>` (projects, conversations, assets and config).
+   * The current workspace and the last workspace cannot be deleted.
+   */
+  async deleteWorkspace(workspaceId: string): Promise<void> {
+    const registry = this.registryOrThrow;
+    const entry = registry.entry(workspaceId);
+    if (!entry) throw notFound(`workspace not found: ${workspaceId}`);
+    if (workspaceId === registry.currentId()) {
+      throw badRequest('cannot delete the current workspace; switch to another workspace first');
+    }
+    if (registry.list().length <= 1) {
+      throw badRequest('cannot delete the last workspace');
+    }
+    // Remove the registry entry first (synchronously, before the first await):
+    // once it is gone no request can rebuild the runtime while it is being
+    // unloaded, and a repeated delete of the same id becomes a plain 404.
+    await registry.remove(workspaceId);
+    await this.unloadRuntime(workspaceId);
+    const root = workspacePaths(this.appDataDir, workspaceId).root;
+    try {
+      await fs.rm(root, { recursive: true, force: true });
+    } catch (err) {
+      // The workspace is already gone from the registry; report the leftover
+      // directory instead of resurrecting a half-deleted workspace.
+      this.log('workspace directory cleanup failed', {
+        workspaceId,
+        error: String((err as Error).message ?? err),
+      });
+    }
+    this.log('workspace deleted', { workspaceId });
+  }
+
+  /** Stop watchers, conversations and services of a resident workspace runtime. */
+  private async unloadRuntime(workspaceId: string): Promise<void> {
+    const inflight = this.pending.get(workspaceId);
+    if (inflight) await inflight.catch(() => undefined);
+    const runtime = this.loadedRuntimes.get(workspaceId);
+    if (!runtime) return;
+    this.loadedRuntimes.delete(workspaceId);
+    runtime.watcher.close();
+    await runtime.conversations.shutdown().catch(() => undefined);
+    await runtime.service.shutdown().catch(() => undefined);
+  }
+
   findAttemptOwner(attemptId: string): WorkspaceRuntime | undefined {
     for (const runtime of this.loadedRuntimes.values()) {
       if (runtime.service.getAttemptRegistry().get(attemptId)) return runtime;
@@ -416,6 +463,9 @@ export function createLegacyWorkspaceDirectory(options: {
       }
     },
     createWorkspace: async () => {
+      throw badRequest('workspace management requires the multi-workspace deployment layout');
+    },
+    deleteWorkspace: async () => {
       throw badRequest('workspace management requires the multi-workspace deployment layout');
     },
     findAttemptOwner: (attemptId) =>
