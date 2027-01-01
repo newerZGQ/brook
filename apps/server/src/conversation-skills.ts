@@ -144,6 +144,28 @@ Optional fields worth knowing:
 }
 \`\`\`
 
+With the coordinator completion gate (optional, off by default):
+
+\`\`\`json
+{
+  "schema": "workflow-definition/v2",
+  "id": "draft-review-gated",
+  "name": "Draft, review and publish",
+  "revision": 1,
+  "agents": ["draft-requirements", "review-requirements", "publish-notes"],
+  "edges": [
+    { "from": "draft-requirements", "to": "review-requirements" },
+    { "from": "review-requirements", "to": "publish-notes" }
+  ],
+  "coordinator": {
+    "agent": "dsh",
+    "prompt": "After each completed node, proceed, send an upstream agent back with a concrete reason, or hand the decision to the owner.",
+    "budget": { "max_calls": 3 },
+    "gate": { "enabled": true, "max_returns": 3 }
+  }
+}
+\`\`\`
+
 ## Blueprint
 
 \`\`\`json
@@ -273,6 +295,27 @@ Load this before creating or editing a Workflow.
 - A Workflow entry requires one \`coordinator\` object with \`agent\` and \`prompt\`;
   \`model\`, timeout, and a per-agent \`budget\` (\`max_calls\`, optional \`max_tokens\`) are
   configurable. The coordinator is not an Agent and is never listed in \`agents\`.
+- \`coordinator.gate\` is an optional completion gate:
+  \`{ "enabled": true, "max_returns": 3 }\`. It is off by default (legacy workflows are
+  unchanged). When enabled, every automated (ai/script/push/pull) Agent with
+  \`pass_method: ai_ready\` does not pass straight away: it enters \`awaiting_gate\` and asks
+  the coordinator whether the workflow may continue. \`max_returns\` defaults to 3 and must
+  be an integer from 1 to 20. In a gate consultation the coordinator chooses:
+  \`{"action":"proceed","reason":"..."}\` (let the node pass and unlock downstream),
+  \`{"action":"retry","target_agent_id":"<upstream id>","reason":"..."}\` (send an upstream
+  Agent back: it and its reachable downstream rerun, and the reason is injected into the
+  target's next prompt), or \`{"action":"noop","reason":"..."}\` (hand the decision to the
+  owner). A retry target must be a passed/failed AI Agent that is an ancestor of the asking
+  Agent in the same workflow segment. After \`max_returns\` accepted returns the coordinator
+  cannot send work back any more: the node waits for the owner, who can accept the gate,
+  reopen it with one more return, or stop the node. Human review/owner_submit gates and
+  failed Agents do not go through the gate.
+- When a gate is enabled, write prompts and Skills so each Agent's final summary says:
+  (1) what it produced and where; (2) whether the workflow may continue to the next Agent;
+  (3) if an upstream Agent must change something, which Agent and what exactly (for example
+  "code-implementer must fix I-1..I-3 in artifacts/code-review.md"). Keep return points
+  before side-effect nodes (commit, publish) because a return re-runs the target and every
+  downstream Agent.
 - A Workflow may carry \`loop: { count, budget? }\`. Count is a positive integer up to 1000
   (default 1). Every Agent, including owner gates, reruns each iteration; a Blueprint
   handoff releases only after the final iteration passes. \`budget\` optionally caps total
@@ -338,6 +381,14 @@ Load this before any project action or project file edit.
   \`segment\` and the project revision and immediately stops that workflow loop. Use
   brook_project_action. Retry restarts the named Agent and all of its affected downstream
   agents; it cannot cross between Blueprint workflow segments.
+- When a workflow enables the coordinator completion gate, each Agent state may carry a
+  \`gate\` block (\`role\`, \`peer_agent_id\`, \`returns\`, \`max_returns\`, \`blocked_reason\`),
+  its phase may be \`awaiting_gate\`, and every loop segment reports \`returns\` and
+  \`gate_consultations\` (plus \`return_bonus\` granted by reopen). A gate that stopped waiting
+  for the owner exposes three agent actions: \`accept-gate\` (let the node pass and unlock
+  downstream), \`reopen-gate\` (grant one more return and ask the coordinator again) and
+  \`stop-gate\` (fail the node as aborted_by_owner; the node and its ancestors stay locked
+  from coordinator retries). Explain these to the owner before running one.
 - Comment with brook_comment. Files can be listed/read/written with brook_file_list,
   brook_file_read and brook_file_write through the same guarded ProjectFiles path as the UI.
   File edits never pass/fail/retry an Agent and cannot write records/.

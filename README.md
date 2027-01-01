@@ -663,6 +663,58 @@ The v0.9 model removes Request changes, Reopen, generic rework, impact tokens, c
 requests, max rounds, per-agent retry settings, and automatic agent attempt retries. Existing
 projects are not migrated.
 
+### Coordinator completion gate (optional, off by default)
+
+The coordinator's job can be extended from "answer failures" to "decide whether a completed
+agent may continue". A workflow enables this with `coordinator.gate`:
+
+```yaml
+coordinator:
+  agent: dsh
+  prompt: |-
+    …judge whether this node may continue…
+  gate:
+    enabled: true
+    max_returns: 3   # default 3, hard limit 20
+```
+
+The gate is **off by default**: workflows without `gate` keep the event stream, rounds,
+prompts, and failure-path coordinator behavior unchanged, and existing projects are not
+migrated. When enabled, every automated (`ai`, `script`, `push`, `pull`) agent with
+`pass_method: ai_ready` that finishes and produced its declared outputs does not pass
+immediately. It enters `phase: awaiting_gate` (status stays `running`) and a gate
+consultation asks that segment's coordinator whether the workflow may continue. Human gates
+(`pass_method: review` / `owner_submit`), failed agents, and missing-outputs failures never
+enter the gate.
+
+In a gate consultation the coordinator submits one decision:
+
+| Decision | Effect |
+| --- | --- |
+| `{"action":"proceed","reason":"…"}` | The node passes (`agent.passed` with `by: "gate"`) and its downstream unlocks. |
+| `{"action":"retry","target_agent_id":"…","reason":"…"}` | Sends an upstream AI agent back: `applyRetry` resets that target and every reachable downstream (including the asking node), starts a new round, and injects the reason into the target's next prompt (`## Recovery instruction`). |
+| `{"action":"noop","reason":"…"}` | No automatic action: the node stays `awaiting_gate` and waits for the owner. |
+
+Returns are bounded per workflow segment by `gate.max_returns` (persisted as `returns` in
+`progress/loops.yaml`, with `gate_consultations` counting consultations). A retry target
+must be an upstream ancestor of the asking node in the same segment, have an AI worker, have
+already run, not be running, and not be blocked by a human Reject/Stop/Cancel lock. Once the
+return limit is reached, a retry is not applied: the node stays `awaiting_gate` with
+`agent.gate.blocked_reason`, a `gate_blocked` Inbox item appears, and the owner chooses one of
+three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return and consult
+again), or `stop-gate` (fail the node as `aborted_by_owner`; it and its ancestors become human
+locked). A coordinator that fails, times out, makes no decision, or picks an invalid target
+also stops the gate and waits for the owner instead of silently passing. The same applies
+after a service restart that interrupts a consultation.
+
+Gate consultations count toward `loop.coordinator_calls` / `loop.coordinator_tokens` (the
+loop-wide budget) but not toward the per-agent failure episode `coordinator.calls`. Entering
+the next `loop` iteration resets `returns`, `gate_consultations`, and the reopen bonus.
+Events `agent.gate.requested` / `returned` / `proceeded` / `blocked` keep only references and
+a short reason excerpt (`reason_excerpt` ≤ 200 characters). The project page shows each
+enabled gate's returns, consultations, and blocked nodes with the three owner buttons; the
+workflow editor exposes the gate switch and return limit.
+
 ## Workflow-level loops
 
 A workflow definition may set `loop: { count, budget? }`. `count` is a positive integer
@@ -688,7 +740,9 @@ loop is workflow-level and immediate: active attempts and coordinator attempts i
 segment are aborted, running agents fail with `loop_stopped`, open questions are closed, no
 further iteration starts, and handoffs stay held. An owner retry in that segment clears the
 stop and resumes the current iteration. Loop state is stored in `progress/loops.yaml`;
-existing projects without a loop state file are treated as `count = 1`.
+existing projects without a loop state file are treated as `count = 1`. A workflow's
+coordinator gate counters (`returns`, `gate_consultations`, `return_bonus`) are reset when
+the loop advances to its next iteration.
 
 ## Agent questions (v0.5 extension)
 
@@ -1160,7 +1214,8 @@ Main endpoints (all JSON except SSE):
   `blueprintId`.
 - Project agents: `GET /api/projects/:id/agents/:agentId`, plus `submit`, `approve`,
   `reject`, `retry` (optional `note`), `coordinator` (ask the workflow coordinator about a
-  failed agent), `stop-agent`, `cancel-waiting`, `comments`, and
+  failed agent), `stop-agent`, `cancel-waiting`, `accept-gate`, `reopen-gate`, `stop-gate`
+  (owner decisions on a coordinator gate blocked on the owner), `comments`, and
   `POST /api/projects/:id/agents/:agentId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`

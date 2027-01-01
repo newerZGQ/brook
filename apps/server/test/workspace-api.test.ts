@@ -494,6 +494,48 @@ describe('workspace deployment API', () => {
     expect(status).toBe('passed');
   });
 
+  it('coordinator gate actions stay inside the current workspace', async () => {
+    const { app } = await setup();
+    await createProjectTemplate(app);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Gate project', workflowId: 'wf-basic' },
+    });
+    expect(created.statusCode).toBe(200);
+    const projectId = (created.json() as { project: { id: string } }).project.id;
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/agents/draft`,
+    });
+    expect(detail.statusCode).toBe(200);
+    const revision = (detail.json() as { state: { revision: number } }).state.revision;
+
+    // In the owning workspace the gate action reaches the project actor: the
+    // agent is not blocked at a gate, so the domain layer answers 409.
+    const inOwner = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/agents/draft/accept-gate`,
+      headers: { 'if-match': `"${revision}"` },
+      payload: {},
+    });
+    expect(inOwner.statusCode).toBe(409);
+    expect((inOwner.json() as { error: { code: string } }).error.code).toBe('state_conflict');
+
+    // From another workspace every gate action is a 404: the route resolves the
+    // current workspace, so the project of ws_default does not exist.
+    await createWorkspace(app, 'Gate B');
+    for (const action of ['accept-gate', 'reopen-gate', 'stop-gate']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/agents/draft/${action}`,
+        headers: { 'if-match': `"${revision}"` },
+        payload: {},
+      });
+      expect(res.statusCode).toBe(404);
+    }
+  });
+
   it('FR-14 / AC-48: worker registrations are bound to the workspace they belong to', async () => {
     const { app } = await setup();
     const b = await createWorkspace(app, 'Workers B');

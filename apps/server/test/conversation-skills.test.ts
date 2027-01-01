@@ -29,6 +29,20 @@ describe('seedAgentSkills', () => {
     expect(guide?.content).toContain('You may NOT delete a project from a conversation');
   });
 
+  it('documents the coordinator completion gate and owner gate actions', () => {
+    const author = AGENT_SKILLS.find((skill) => skill.id === 'brook-author-workflow');
+    expect(author?.content).toContain('coordinator.gate');
+    expect(author?.content).toContain('max_returns');
+    expect(author?.content).toContain('"action":"proceed"');
+    const operate = AGENT_SKILLS.find((skill) => skill.id === 'brook-operate-project');
+    expect(operate?.content).toContain('accept-gate');
+    expect(operate?.content).toContain('reopen-gate');
+    expect(operate?.content).toContain('stop-gate');
+    expect(operate?.content).toContain('gate_consultations');
+    const examples = AGENT_SKILLS.find((skill) => skill.id === 'brook-asset-examples');
+    expect(examples?.content).toContain('"gate": { "enabled": true, "max_returns": 3 }');
+  });
+
   it('migrates the old default core intro while preserving custom rules', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'brook-agent-skills-'));
     dirs.push(dir);

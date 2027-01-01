@@ -5,6 +5,7 @@ import type {
   AskUserLevel,
   Comment,
   CoordinatorDecisionRecord,
+  GateBlockedReason,
   WorkflowAgent,
   AgentState,
 } from '@brook/contracts';
@@ -16,6 +17,8 @@ import {
   coordinatorMaxCalls,
   coordinatorTokenLimit,
   FsWorkspaceProbe,
+  gateForAgent,
+  gateMaxReturns,
   hasAutomatedWorker,
   isHumanLocked,
   segmentOfAgent,
@@ -83,6 +86,15 @@ export interface AgentDetail {
     lastDecision: CoordinatorDecisionRecord | null;
     lastError: AgentState['coordinator']['last_error'];
   } | null;
+  gate: {
+    enabled: boolean;
+    returns: number;
+    maxReturns: number;
+    consultations: number;
+    role: 'requester' | 'target' | null;
+    peerAgentId: string | null;
+    blockedReason: GateBlockedReason | null;
+  } | null;
   retryNote: string | null;
 }
 
@@ -138,6 +150,13 @@ function availableActions(
   }
   if (agent.status === 'running' && agent.phase === 'waiting_for_worker') {
     actions.push('cancel-waiting');
+  }
+  if (
+    agent.status === 'running' &&
+    agent.phase === 'awaiting_gate' &&
+    agent.gate?.blocked_reason
+  ) {
+    actions.push('accept-gate', 'reopen-gate', 'stop-gate');
   }
   if (agent.status === 'running' && def.pass_method === 'owner_submit') {
     if (
@@ -241,6 +260,7 @@ export async function buildAgentDetail(
     !state.coordinator.active_attempt_id &&
     state.coordinator.calls < coordinatorMax &&
     (coordinatorMaxTokens === null || state.coordinator.tokens < coordinatorMaxTokens);
+  const gateInfo = gateForAgent(snapshot.workflow, def);
   return {
     projectId: snapshot.project.id,
     agentId,
@@ -281,6 +301,17 @@ export async function buildAgentDetail(
           locked: isHumanLocked(state),
           lastDecision: state.coordinator.last_decision ?? null,
           lastError: state.coordinator.last_error ?? null,
+        }
+      : null,
+    gate: gateInfo
+      ? {
+          enabled: gateInfo.enabled,
+          returns: loop?.returns ?? 0,
+          maxReturns: gateInfo.enabled ? gateMaxReturns(gateInfo.coordinator, loop) : 0,
+          consultations: loop?.gate_consultations ?? 0,
+          role: state.gate?.role ?? null,
+          peerAgentId: state.gate?.peer_agent_id ?? null,
+          blockedReason: state.gate?.blocked_reason ?? null,
         }
       : null,
     retryNote: state.retry_note ?? null,

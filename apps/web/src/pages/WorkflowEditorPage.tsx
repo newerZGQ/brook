@@ -16,6 +16,7 @@ import ReactFlow, {
 } from 'reactflow';
 import type {
   CoordinatorBudget,
+  CoordinatorGate,
   CoordinatorSpec,
   LoopBudget,
   LoopSpec,
@@ -24,7 +25,11 @@ import type {
   ValidationResult,
   WorkflowLibraryEntry,
 } from '@brook/contracts';
-import { MAX_LOOP_COUNT } from '@brook/contracts';
+import {
+  DEFAULT_GATE_MAX_RETURNS,
+  MAX_GATE_RETURNS,
+  MAX_LOOP_COUNT,
+} from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
 import {
@@ -230,6 +235,21 @@ export function WorkflowEditorPage() {
       return {
         ...prev,
         coordinator: { ...prev.coordinator, budget: next },
+      };
+    });
+  };
+  const updateCoordinatorGate = (patch: Partial<CoordinatorGate>) => {
+    updateDraft((prev) => {
+      const current: CoordinatorGate = {
+        enabled: prev.coordinator.gate?.enabled ?? false,
+        max_returns: prev.coordinator.gate?.max_returns ?? DEFAULT_GATE_MAX_RETURNS,
+      };
+      return {
+        ...prev,
+        coordinator: {
+          ...prev.coordinator,
+          gate: { ...current, ...patch },
+        },
       };
     });
   };
@@ -642,9 +662,10 @@ export function WorkflowEditorPage() {
               <section className="workflow-config-group">
                 <h3 className="workflow-config-group-title">Coordinator</h3>
                 <p className="muted small">
-                  The coordinator runs automatically when any agent in this workflow fails. It can
-                  retry one eligible agent (and its downstream agents) or take no action. It never
-                  edits the workflow.
+                  The coordinator runs automatically when any agent in this workflow fails. When the
+                  gate is enabled it also runs after each automated agent passes: it can let the
+                  node proceed, send an upstream agent back, or hand the decision to the owner. It
+                  never edits the workflow.
                 </p>
                 <Field label="Agent runtime">
                   <select
@@ -725,6 +746,36 @@ export function WorkflowEditorPage() {
                           ? { timeout_seconds: undefined }
                           : { timeout_seconds: Number(event.target.value) },
                       )
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Completion gate"
+                  hint="When enabled, automated agents that finish do not pass straight away: the coordinator is asked whether the workflow may continue, and may send an upstream agent back (up to the return limit)."
+                >
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={draft.coordinator.gate?.enabled ?? false}
+                      onChange={(event) =>
+                        updateCoordinatorGate({ enabled: event.target.checked })
+                      }
+                    />
+                    <span>Ask the coordinator before a completed agent passes</span>
+                  </label>
+                </Field>
+                <Field
+                  label="Maximum returns"
+                  hint={`How many times the coordinator may send an upstream agent back in this workflow. 1–${MAX_GATE_RETURNS}, default ${DEFAULT_GATE_MAX_RETURNS}.`}
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_GATE_RETURNS}
+                    disabled={!(draft.coordinator.gate?.enabled ?? false)}
+                    value={draft.coordinator.gate?.max_returns ?? DEFAULT_GATE_MAX_RETURNS}
+                    onChange={(event) =>
+                      updateCoordinatorGate({ max_returns: Number(event.target.value) })
                     }
                   />
                 </Field>

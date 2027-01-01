@@ -1956,6 +1956,36 @@ export class ProductService {
     return actor.getSnapshot();
   }
 
+  async acceptGate(
+    projectId: string,
+    agentId: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.acceptGate(agentId, expectedRevision);
+    return actor.getSnapshot();
+  }
+
+  async reopenGate(
+    projectId: string,
+    agentId: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.reopenGate(agentId, expectedRevision);
+    return actor.getSnapshot();
+  }
+
+  async stopGate(
+    projectId: string,
+    agentId: string,
+    expectedRevision: number,
+  ): Promise<ProjectSnapshot> {
+    const actor = this.getActorOrThrow(projectId);
+    await actor.stopGate(agentId, expectedRevision);
+    return actor.getSnapshot();
+  }
+
   async cancelWaiting(
     projectId: string,
     agentId: string,

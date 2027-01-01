@@ -17,6 +17,7 @@ import { useEvents, useMediaQuery, useProject } from '../hooks';
 import {
   ErrorBanner,
   formatDateTime,
+  GateBadge,
   InfoBanner,
   Loading,
   Modal,
@@ -35,14 +36,22 @@ interface FlowNodeData {
   phase: AgentState['phase'] | null;
   passMethod: ProjectResponse['workflow']['agents'][number]['pass_method'];
   questionPreview: string | null;
+  gate?: AgentState['gate'];
 }
 
 function WorkflowNode({ data }: NodeProps<FlowNodeData>) {
+  const gateRole = data.gate?.role ?? null;
+  const gateClass = gateRole
+    ? ` flow-gate-${gateRole}`
+    : data.phase === 'awaiting_gate'
+      ? ' flow-gate-awaiting'
+      : '';
   return (
-    <div className={`flow-agent flow-${data.status}`}>
+    <div className={`flow-agent flow-${data.status}${gateClass}`}>
       <Handle type="target" position={Position.Top} />
       <div className="flow-agent-title">{data.title}</div>
       <div className="flow-agent-meta">{formatAgentStatus(data)}</div>
+      <GateBadge agent={{ status: data.status, phase: data.phase, gate: data.gate }} />
       {data.questionPreview && (
         <div className="flow-agent-question" title={data.questionPreview}>
           Q: {data.questionPreview}
@@ -93,7 +102,7 @@ function layoutWorkflow(
   return positions;
 }
 
-function eventLabel(
+export function eventLabel(
   event: { type: string; agentId?: string; data?: Record<string, unknown> },
   agentTitles: Map<string, string>,
   segmentNames: Map<string, string>,
@@ -144,6 +153,23 @@ function eventLabel(
       return `Agent failed${agent}`;
     case 'agent.retried':
       return `Agent retried${agent}`;
+    case 'agent.gate.requested':
+      return `Gate consultation requested${agent}`;
+    case 'agent.gate.returned': {
+      const target =
+        typeof event.data?.target === 'string'
+          ? agentTitles.get(event.data.target) ?? event.data.target
+          : '?';
+      const returns =
+        typeof event.data?.returns === 'number' ? event.data.returns : '?';
+      const maxReturns =
+        typeof event.data?.max_returns === 'number' ? event.data.max_returns : '?';
+      return `Returned upstream${agent} → ${target} · ${returns}/${maxReturns}`;
+    }
+    case 'agent.gate.proceeded':
+      return `Gate released${agent} (${String(event.data?.by ?? 'coordinator')})`;
+    case 'agent.gate.blocked':
+      return `Gate blocked${agent} · ${String(event.data?.blocked_reason ?? 'waiting for owner')}`;
     case 'coordinator.started':
       return `Coordinator started${agent}`;
     case 'coordinator.decided':
@@ -269,6 +295,20 @@ export function ProjectPage() {
     onError: refreshProject,
   });
 
+  const gateAction = useMutation({
+    mutationFn: (input: {
+      agentId: string;
+      action: 'accept-gate' | 'reopen-gate' | 'stop-gate';
+      revision: number;
+    }) =>
+      api<ProjectResponse>(
+        `/api/projects/${projectId}/agents/${encodeURIComponent(input.agentId)}/${input.action}`,
+        { method: 'POST', ifMatch: input.revision, body: {} },
+      ),
+    onSuccess: refreshProject,
+    onError: refreshProject,
+  });
+
   const deleteProject = useMutation({
     mutationFn: () => {
       if (!project.data) throw new Error('project not loaded');
@@ -307,6 +347,7 @@ export function ProjectPage() {
           phase: state?.phase ?? null,
           passMethod: def.pass_method,
           questionPreview: openQuestion?.question ?? null,
+          ...(state?.gate ? { gate: state.gate } : {}),
         },
         draggable: false,
         connectable: false,
@@ -331,6 +372,24 @@ export function ProjectPage() {
     meta.source.segments.map((segment) => [segment.key, segment.workflow.name]),
   );
   const loopingSegments = loops.filter((loop) => loop.count > 1);
+  const gateSegments = loops
+    .map((loop) => {
+      const coordinator = workflow.coordinators.find(
+        (item) => item.segment === loop.segment,
+      );
+      return coordinator?.gate?.enabled === true
+        ? { segment: loop.segment, coordinator, loop }
+        : null;
+    })
+    .filter(
+      (
+        item,
+      ): item is {
+        segment: string;
+        coordinator: ProjectResponse['workflow']['coordinators'][number];
+        loop: ProjectResponse['loops'][number];
+      } => item !== null,
+    );
   const canStart =
     !meta.started_at && !corrupt && Object.values(agentStates).every((n) => n.status === 'not_run');
   const paused = Boolean(meta.paused_at);
@@ -412,6 +471,7 @@ export function ProjectPage() {
       <ErrorBanner message={stopLoop.error ? errorMessage(stopLoop.error) : null} />
       <ErrorBanner message={pauseProject.error ? errorMessage(pauseProject.error) : null} />
       <ErrorBanner message={resumeProject.error ? errorMessage(resumeProject.error) : null} />
+      <ErrorBanner message={gateAction.error ? errorMessage(gateAction.error) : null} />
       <ErrorBanner message={deleteProject.error ? errorMessage(deleteProject.error) : null} />
       {corrupt && (
         <div className="banner error">
@@ -532,6 +592,100 @@ export function ProjectPage() {
         </div>
       )}
 
+      {gateSegments.length > 0 && (
+        <div className="card">
+          <div className="card-head">
+            <h2>Coordinator gate</h2>
+            <span className="muted small">
+              Automated agents ask the coordinator before they pass. The coordinator may send an
+              upstream agent back; after the return limit the owner decides.
+            </span>
+          </div>
+          <div className="loop-list">
+            {gateSegments.map(({ segment, coordinator, loop }) => {
+              const maxReturns =
+                (coordinator.gate?.max_returns ?? 0) + (loop?.return_bonus ?? 0);
+              const blockedAgents = workflow.agents.filter((def) => {
+                if ((def.source_segment ?? 'main') !== segment) return false;
+                const state = agentStates[def.id];
+                return state?.phase === 'awaiting_gate' && Boolean(state.gate?.blocked_reason);
+              });
+              return (
+                <div className="loop-row" key={segment}>
+                  <div className="agent-list-main">
+                    <div className="agent-list-title">
+                      {segmentNames.get(segment) ?? segment}
+                    </div>
+                    <div className="muted small">
+                      Returns {loop?.returns ?? 0} / {maxReturns} · Consultations{' '}
+                      {loop?.gate_consultations ?? 0}
+                    </div>
+                    {blockedAgents.map((def) => {
+                      const state = agentStates[def.id];
+                      return (
+                        <div className="gate-blocked-row" key={def.id}>
+                          <GateBadge
+                            agent={{
+                              status: state.status,
+                              phase: state.phase ?? null,
+                              gate: state.gate,
+                            }}
+                          />
+                          <div className="gate-actions">
+                            <button
+                              type="button"
+                              className="button primary small"
+                              disabled={gateAction.isPending}
+                              onClick={() =>
+                                gateAction.mutate({
+                                  agentId: def.id,
+                                  action: 'accept-gate',
+                                  revision: state.revision,
+                                })
+                              }
+                            >
+                              Accept &amp; continue
+                            </button>
+                            <button
+                              type="button"
+                              className="button small"
+                              disabled={gateAction.isPending}
+                              onClick={() =>
+                                gateAction.mutate({
+                                  agentId: def.id,
+                                  action: 'reopen-gate',
+                                  revision: state.revision,
+                                })
+                              }
+                            >
+                              Give one more return
+                            </button>
+                            <button
+                              type="button"
+                              className="button danger small"
+                              disabled={gateAction.isPending}
+                              onClick={() =>
+                                gateAction.mutate({
+                                  agentId: def.id,
+                                  action: 'stop-gate',
+                                  revision: state.revision,
+                                })
+                              }
+                            >
+                              Stop
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="project-grid">
         <div>
           <div className="card graph-card">
@@ -604,6 +758,7 @@ export function ProjectPage() {
                         status: agent?.status ?? 'not_run',
                         round: agent?.round ?? 0,
                         phase: agent?.phase ?? null,
+                        ...(agent?.gate ? { gate: agent.gate } : {}),
                       }}
                     />
                   </Link>

@@ -4918,3 +4918,1179 @@ async function getProjectPath(service: ProductService, projectId: string): Promi
   if (!found) throw new Error(`project not found: ${projectId}`);
   return found.path;
 }
+
+describe('coordinator gate', () => {
+  const gateAgents = [
+    {
+      id: 'implementer',
+      title: 'Implementer',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/implementation.md' }],
+      ai: {
+        agent: 'product-writer',
+        prompt: 'Implement the change and write artifacts/implementation.md.',
+      },
+    },
+    {
+      id: 'reviewer',
+      title: 'Reviewer',
+      pass_method: 'ai_ready',
+      inputs: [{ path: 'artifacts/implementation.md', required: false }],
+      outputs: [{ path: 'artifacts/code-review.md' }],
+      ai: {
+        agent: 'product-writer',
+        prompt: 'Review the implementation and write artifacts/code-review.md.',
+      },
+    },
+    {
+      id: 'commit',
+      title: 'Commit',
+      pass_method: 'ai_ready',
+      inputs: [{ path: 'artifacts/code-review.md', required: false }],
+      outputs: [{ path: 'artifacts/commit-report.md' }],
+      ai: {
+        agent: 'product-writer',
+        prompt: 'Commit the work and write artifacts/commit-report.md.',
+      },
+    },
+  ];
+
+  interface GateWorkflowOptions {
+    id: string;
+    agents?: typeof gateAgents;
+    edges?: Array<{ from: string; to: string }>;
+    maxReturns?: number;
+    coordinatorProfile?: string;
+    coordinatorOptions?: Record<string, unknown>;
+  }
+
+  async function setupGateProject(
+    options: GateWorkflowOptions,
+  ): Promise<{ projectId: string; project: ProjectSnapshot; harness: Harness }> {
+    const harness = await setup((config) => {
+      config.agentProfiles[options.coordinatorProfile ?? 'gate-coord'] = {
+        runtime: 'fake',
+        options: options.coordinatorOptions ?? {},
+      };
+    });
+    const agents = options.agents ?? gateAgents;
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: options.id,
+      name: `Gate ${options.id}`,
+      revision: 1,
+      agents,
+      edges:
+        options.edges ??
+        [
+          { from: 'implementer', to: 'reviewer' },
+          { from: 'reviewer', to: 'commit' },
+        ],
+      coordinator: {
+        agent: options.coordinatorProfile ?? 'gate-coord',
+        prompt: 'Gate coordinator: decide whether the completed agent may continue.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+        gate: { enabled: true, max_returns: options.maxReturns ?? 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(harness.app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await harness.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: `Gate Project ${options.id}`, workflowId: options.id },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const startRes = await harness.app.inject({
+      method: 'POST',
+      url: `/api/projects/${created.project.id}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    return { projectId: created.project.id, project: created, harness };
+  }
+
+  const twoAgents = gateAgents.slice(0, 2);
+  const twoEdges = [{ from: 'implementer', to: 'reviewer' }];
+
+  it('consults the coordinator, sends an upstream agent back, and proceeds to completion', async () => {
+    const { app, service } = await setup((config) => {
+      config.agentProfiles['gate-coord'] = {
+        runtime: 'fake',
+        options: {
+          fake: {
+            coordinatorDecisions: [
+              { action: 'proceed', reason: 'Implementation complete.' },
+              {
+                action: 'retry',
+                target_agent_id: 'implementer',
+                reason: 'Fix I-1..I-3 in artifacts/code-review.md',
+              },
+              { action: 'proceed', reason: 'Implementation fixed.' },
+              { action: 'proceed', reason: 'Review passed.' },
+              { action: 'proceed', reason: 'Ready to commit.' },
+            ],
+          },
+        },
+      };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-loop',
+      name: 'Gate Loop',
+      revision: 1,
+      agents: gateAgents,
+      edges: [
+        { from: 'implementer', to: 'reviewer' },
+        { from: 'reviewer', to: 'commit' },
+      ],
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Gate coordinator: decide whether the completed agent may continue.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+        gate: { enabled: true, max_returns: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Gate Loop Project', workflowId: 'gate-loop' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+
+    const finished = await waitFor(service, projectId, (s) => s.status === 'passed', 20000);
+    expect(finished.agents.implementer.status).toBe('passed');
+    expect(finished.agents.reviewer.status).toBe('passed');
+    expect(finished.agents.commit.status).toBe('passed');
+    expect(finished.agents.implementer.round).toBe(2);
+    expect(finished.agents.reviewer.round).toBe(2);
+    expect(finished.agents.implementer.gate).toBeUndefined();
+    expect(finished.agents.reviewer.gate).toBeUndefined();
+    const loop = finished.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(1);
+    expect(loop.gate_consultations).toBe(5);
+    expect(finished.agents.reviewer.coordinator.calls).toBe(0);
+    expect(finished.agents.reviewer.coordinator.last_decision?.action).toBe('proceed');
+
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const events = eventsRes.json().events as Array<{
+      type: string;
+      agentId?: string;
+      data?: Record<string, unknown>;
+    }>;
+    const returned = events.find((event) => event.type === 'agent.gate.returned');
+    expect(returned?.agentId).toBe('reviewer');
+    expect(returned?.data).toMatchObject({
+      requester: 'reviewer',
+      target: 'implementer',
+      returns: 1,
+      max_returns: 3,
+    });
+    expect(String(returned?.data?.reason_excerpt)).toContain('I-1..I-3');
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'coordinator.decided' &&
+          event.data?.trigger === 'gate' &&
+          event.data?.action === 'retry' &&
+          event.data?.target_agent_id === 'implementer',
+      ),
+    ).toBe(true);
+    expect(
+      events.filter(
+        (event) => event.type === 'agent.passed' && event.data?.by === 'gate',
+      ).length,
+    ).toBe(4);
+    expect(
+      events.some(
+        (event) => event.type === 'coordinator.started' && event.data?.trigger === 'gate',
+      ),
+    ).toBe(true);
+
+    // The recovery reason reached the target agent's next prompt.
+    const implContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/implementation.md`,
+    });
+    expect(implContent.json().content).toContain('## Recovery instruction');
+    expect(implContent.json().content).toContain('Fix I-1..I-3 in artifacts/code-review.md');
+    expect(implContent.json().content).toContain('## Completion statement (gate enabled workflow)');
+    expect(finished.agents.implementer.retry_note).toBeNull();
+  });
+
+  it('stops at max_returns and lets the owner reopen the gate with one more return', async () => {
+    const { projectId, harness } = await setupGateProject({
+      id: 'gate-max-returns',
+      agents: twoAgents,
+      edges: twoEdges,
+      maxReturns: 1,
+      coordinatorOptions: {
+        fake: {
+          coordinatorDecisions: [
+            { action: 'proceed', reason: 'Implementation complete.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Fix I-1 in artifacts/code-review.md',
+            },
+            { action: 'proceed', reason: 'Implementation fixed.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Still see I-1 in artifacts/code-review.md',
+            },
+            { action: 'proceed', reason: 'Owner asked to reopen and review passed.' },
+          ],
+        },
+      },
+    });
+    const { app, service } = harness;
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.reviewer?.gate?.blocked_reason === 'max_returns_reached',
+    );
+    expect(blocked.status).toBe('running');
+    expect(blocked.agents.reviewer.status).toBe('running');
+    expect(blocked.agents.reviewer.phase).toBe('awaiting_gate');
+    expect(blocked.agents.reviewer.gate?.max_returns).toBe(1);
+    expect(blocked.agents.reviewer.coordinator.calls).toBe(0);
+    const loop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(1);
+    expect(loop.gate_consultations).toBe(4);
+    expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
+    expect(blocked.agents.implementer.status).toBe('passed');
+    expect(blocked.agents.implementer.round).toBe(2);
+
+    const eventsBefore = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    const startsBefore = eventsBefore.filter((event) => event.type === 'coordinator.started')
+      .length;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const eventsIdle = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    expect(
+      eventsIdle.filter((event) => event.type === 'coordinator.started').length,
+    ).toBe(startsBefore);
+    expect(service.getProjectSnapshot(projectId).status).toBe('running');
+
+    let detail = await getAgent(app, projectId, 'reviewer');
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/agents/reviewer`,
+    });
+    expect((detailRes.json() as { availableActions: string[] }).availableActions).toEqual(
+      expect.arrayContaining(['accept-gate', 'reopen-gate', 'stop-gate']),
+    );
+    const reopenRes = await action(app, projectId, 'reviewer', 'reopen-gate', detail.state.revision);
+    expect(reopenRes.statusCode).toBe(200);
+    const afterReopen = await waitFor(
+      service,
+      projectId,
+      (s) => s.status === 'passed',
+      15000,
+    );
+    const finalLoop = afterReopen.loops.find((item) => item.segment === 'main')!;
+    expect(finalLoop.return_bonus).toBe(1);
+    expect(finalLoop.returns).toBe(1);
+    expect(finalLoop.gate_consultations).toBe(5);
+    const allEvents = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    expect(
+      allEvents.some(
+        (event) =>
+          event.type === 'agent.gate.requested' &&
+          event.agentId === 'reviewer' &&
+          event.data?.by === 'owner' &&
+          event.data?.max_returns === 2,
+      ),
+    ).toBe(true);
+  });
+
+  it('lets the owner accept a blocked gate and release downstream', async () => {
+    const { projectId, harness } = await setupGateProject({
+      id: 'gate-accept',
+      agents: twoAgents,
+      edges: twoEdges,
+      maxReturns: 1,
+      coordinatorOptions: {
+        fake: {
+          coordinatorDecisions: [
+            { action: 'proceed', reason: 'Implementation complete.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Fix I-1 in artifacts/code-review.md',
+            },
+            { action: 'proceed', reason: 'Implementation fixed.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Still see I-1 in artifacts/code-review.md',
+            },
+          ],
+        },
+      },
+    });
+    const { app, service } = harness;
+    await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.reviewer?.gate?.blocked_reason === 'max_returns_reached',
+    );
+    const detail = await getAgent(app, projectId, 'reviewer');
+    const acceptRes = await action(app, projectId, 'reviewer', 'accept-gate', detail.state.revision);
+    expect(acceptRes.statusCode).toBe(200);
+    const snapshot = service.getProjectSnapshot(projectId);
+    expect(snapshot.agents.reviewer.status).toBe('passed');
+    expect(snapshot.agents.reviewer.gate).toBeUndefined();
+    expect(snapshot.status).toBe('passed');
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.gate.proceeded' &&
+          event.agentId === 'reviewer' &&
+          event.data?.by === 'owner',
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.passed' &&
+          event.agentId === 'reviewer' &&
+          event.data?.by === 'owner' &&
+          event.data?.gate === 'accept',
+      ),
+    ).toBe(true);
+  });
+
+  it('stops a blocked gate and protects the stopped node from the coordinator', async () => {
+    const { projectId, harness } = await setupGateProject({
+      id: 'gate-stop',
+      agents: twoAgents,
+      edges: twoEdges,
+      maxReturns: 1,
+      coordinatorOptions: {
+        fake: {
+          coordinatorDecisions: [
+            { action: 'proceed', reason: 'Implementation complete.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Fix I-1 in artifacts/code-review.md',
+            },
+            { action: 'proceed', reason: 'Implementation fixed.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Still see I-1 in artifacts/code-review.md',
+            },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Try again after the owner stopped it.',
+            },
+          ],
+        },
+      },
+    });
+    const { app, service } = harness;
+    await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.reviewer?.gate?.blocked_reason === 'max_returns_reached',
+    );
+    const detail = await getAgent(app, projectId, 'reviewer');
+    const stopRes = await action(app, projectId, 'reviewer', 'stop-gate', detail.state.revision);
+    expect(stopRes.statusCode).toBe(200);
+    const stopped = service.getProjectSnapshot(projectId);
+    expect(stopped.agents.reviewer.status).toBe('failed');
+    expect(stopped.agents.reviewer.failure_reason).toBe('aborted_by_owner');
+    expect(stopped.agents.reviewer.gate?.blocked_reason).toBe('owner_stopped');
+    expect(stopped.status).toBe('failed');
+    const locked = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.agents.reviewer?.coordinator.calls === 1 &&
+        s.agents.reviewer?.coordinator.last_error?.code ===
+          'target_blocked_by_human_decision',
+    );
+    expect(locked.agents.reviewer.status).toBe('failed');
+    expect(locked.agents.implementer.status).toBe('passed');
+    const loop = locked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(1);
+  });
+
+  it('blocks the gate as coordinator_unavailable when the coordinator attempt fails', async () => {
+    const { projectId, harness } = await setupGateProject({
+      id: 'gate-unavailable',
+      agents: twoAgents,
+      edges: twoEdges,
+      maxReturns: 3,
+      coordinatorOptions: { fake: { behavior: 'fail' } },
+    });
+    const { app, service } = harness;
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.implementer?.gate?.blocked_reason === 'coordinator_unavailable',
+    );
+    expect(blocked.agents.implementer.status).toBe('running');
+    expect(blocked.agents.implementer.phase).toBe('awaiting_gate');
+    expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
+    const loop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    const eventsRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events?after=0&limit=500`,
+    });
+    const events = eventsRes.json().events as Array<{ type: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.gate.blocked' &&
+          event.data?.blocked_reason === 'coordinator_unavailable',
+      ),
+    ).toBe(true);
+    const starts = events.filter((event) => event.type === 'coordinator.started').length;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const later = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    expect(later.filter((event) => event.type === 'coordinator.started').length).toBe(starts);
+  });
+
+  it('runs a gate-disabled workflow without gate events (AC-6.3)', async () => {
+    const { app, service } = await setup((config) => {
+      config.agentProfiles['gate-coord'] = {
+        runtime: 'fake',
+        options: { fake: { coordinatorDecision: { action: 'noop', reason: 'unused' } } },
+      };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-disabled',
+      name: 'Gate Disabled',
+      revision: 1,
+      agents: twoAgents,
+      edges: twoEdges,
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Diagnose failures.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Gate Disabled Project', workflowId: 'gate-disabled' },
+    });
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    expect(created.workflow.coordinators[0]?.gate).toBeUndefined();
+    await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    const passed = await waitFor(service, projectId, (s) => s.status === 'passed');
+    expect(passed.agents.reviewer.round).toBe(1);
+    const loop = passed.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    expect(loop.gate_consultations).toBe(0);
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    expect(events.some((event) => event.type.startsWith('agent.gate.'))).toBe(false);
+    expect(events.some((event) => event.type.startsWith('coordinator.'))).toBe(false);
+    const implContent = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/files/content?path=artifacts/implementation.md`,
+    });
+    expect(implContent.json().content).not.toContain('## Completion statement');
+  });
+});
+
+describe('coordinator gate resilience', () => {
+  const gateAgents = [
+    {
+      id: 'implementer',
+      title: 'Implementer',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [{ path: 'artifacts/implementation.md' }],
+      ai: {
+        agent: 'product-writer',
+        prompt: 'Implement the change and write artifacts/implementation.md.',
+      },
+    },
+    {
+      id: 'reviewer',
+      title: 'Reviewer',
+      pass_method: 'ai_ready',
+      inputs: [{ path: 'artifacts/implementation.md', required: false }],
+      outputs: [{ path: 'artifacts/code-review.md' }],
+      ai: {
+        agent: 'product-writer',
+        prompt: 'Review the implementation and write artifacts/code-review.md.',
+      },
+    },
+  ];
+
+  async function startGateProject(
+    coordOptions: Record<string, unknown>,
+    projectName: string,
+  ): Promise<{ harness: Harness; projectId: string }> {
+    const harness = await setup((config) => {
+      config.agentProfiles['gate-coord'] = { runtime: 'fake', options: coordOptions };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-resilience',
+      name: 'Gate Resilience',
+      revision: 1,
+      agents: gateAgents,
+      edges: [{ from: 'implementer', to: 'reviewer' }],
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Gate coordinator.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+        gate: { enabled: true, max_returns: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(harness.app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await harness.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: projectName, workflowId: 'gate-resilience' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    const startRes = await harness.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    return { harness, projectId };
+  }
+
+  it('blocks as coordinator_no_decision and does not re-ask automatically', async () => {
+    const { harness, projectId } = await startGateProject(
+      { fake: { omitCoordinatorDecision: true } },
+      'Gate No Decision Project',
+    );
+    const { app, service } = harness;
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.implementer?.gate?.blocked_reason === 'coordinator_no_decision',
+    );
+    expect(blocked.agents.implementer.status).toBe('running');
+    expect(blocked.agents.implementer.phase).toBe('awaiting_gate');
+    expect(blocked.status).toBe('running');
+    expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
+    const loop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    expect(loop.gate_consultations).toBe(1);
+    const eventsBefore = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    const starts = eventsBefore.filter((event) => event.type === 'coordinator.started')
+      .length;
+    expect(starts).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const eventsLater = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string }>;
+    expect(
+      eventsLater.filter((event) => event.type === 'coordinator.started').length,
+    ).toBe(1);
+  });
+
+  it('re-queues the gate consultation after a project pause and resume', async () => {
+    const { harness, projectId } = await startGateProject(
+      {
+        fakeDelayMs: 400,
+        fake: {
+          coordinatorDecisions: [{ action: 'proceed', reason: 'Gate passed.' }],
+        },
+      },
+      'Gate Pause Resume Project',
+    );
+    const { app, service } = harness;
+    const inFlight = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.agents.implementer?.phase === 'awaiting_gate' &&
+        s.agents.implementer?.coordinator.active_attempt_id != null,
+    );
+    const inFlightDetail = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/agents/implementer`,
+    });
+    const detail = inFlightDetail.json() as {
+      state: { revision: number };
+      availableActions: string[];
+    };
+    expect(detail.availableActions).not.toContain('accept-gate');
+    const earlyAccept = await action(
+      app,
+      projectId,
+      'implementer',
+      'accept-gate',
+      detail.state.revision,
+    );
+    expect(earlyAccept.statusCode).toBe(409);
+    const pauseRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/pause`,
+      headers: header(inFlight.project.revision),
+      payload: {},
+    });
+    expect(pauseRes.statusCode).toBe(200);
+    const paused = service.getProjectSnapshot(projectId);
+    expect(paused.agents.implementer.status).toBe('paused');
+    expect(paused.agents.implementer.paused?.phase).toBe('awaiting_gate');
+
+    const resumeRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/resume`,
+      headers: header(paused.project.revision),
+      payload: {},
+    });
+    expect(resumeRes.statusCode).toBe(200);
+    const finished = await waitFor(service, projectId, (s) => s.status === 'passed', 15000);
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.gate.requested' &&
+          event.agentId === 'implementer' &&
+          event.data?.by === 'resume',
+      ),
+    ).toBe(true);
+    expect(
+      events.filter(
+        (event) => event.type === 'coordinator.started' && event.agentId === 'implementer',
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
+    const loop = finished.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+  });
+});
+
+describe('coordinator gate decision edge cases', () => {
+  async function startEdgeProject(
+    coordOptions: Record<string, unknown>,
+    projectName: string,
+  ): Promise<{ harness: Harness; projectId: string }> {
+    const harness = await setup((config) => {
+      config.agentProfiles['gate-coord'] = { runtime: 'fake', options: coordOptions };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-edge',
+      name: 'Gate Edge',
+      revision: 1,
+      agents: [
+        {
+          id: 'implementer',
+          title: 'Implementer',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/implementation.md' }],
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Implement the change and write artifacts/implementation.md.',
+          },
+        },
+        {
+          id: 'reviewer',
+          title: 'Reviewer',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/code-review.md' }],
+          ai: {
+            agent: 'product-writer',
+            prompt: 'Review the implementation and write artifacts/code-review.md.',
+          },
+        },
+      ],
+      edges: [{ from: 'implementer', to: 'reviewer' }],
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Gate coordinator.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+        gate: { enabled: true, max_returns: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(harness.app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await harness.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: projectName, workflowId: 'gate-edge' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    const startRes = await harness.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+    return { harness, projectId };
+  }
+
+  it('stops at a coordinator noop without resetting any node', async () => {
+    const { harness, projectId } = await startEdgeProject(
+      { fake: { coordinatorDecision: { action: 'noop', reason: 'Need owner input.' } } },
+      'Gate Noop Project',
+    );
+    const { app, service } = harness;
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.implementer?.gate?.blocked_reason === 'coordinator_noop',
+    );
+    expect(blocked.agents.implementer.status).toBe('running');
+    expect(blocked.agents.implementer.phase).toBe('awaiting_gate');
+    expect(blocked.agents.implementer.round).toBe(1);
+    expect(blocked.agents.reviewer.status).toBe('not_run');
+    expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
+    const loop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    expect(loop.gate_consultations).toBe(1);
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'coordinator.decided' &&
+          event.data?.action === 'noop' &&
+          event.data?.trigger === 'gate',
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects a retry that targets the asking node itself as invalid_target', async () => {
+    const { harness, projectId } = await startEdgeProject(
+      {
+        fake: {
+          coordinatorDecision: {
+            action: 'retry',
+            target_agent_id: 'implementer',
+            reason: 'Retry the asking node.',
+          },
+        },
+      },
+      'Gate Invalid Target Project',
+    );
+    const { app, service } = harness;
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents.implementer?.gate?.blocked_reason === 'invalid_target',
+    );
+    expect(blocked.agents.implementer.status).toBe('running');
+    expect(blocked.agents.implementer.phase).toBe('awaiting_gate');
+    expect(blocked.agents.implementer.round).toBe(1);
+    expect(blocked.agents.implementer.coordinator.last_error?.code).toBe(
+      'target_not_retryable',
+    );
+    const loop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'agent.gate.blocked' &&
+          event.data?.blocked_reason === 'invalid_target',
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.type === 'agent.gate.returned')).toBe(false);
+  });
+});
+
+describe('coordinator gate boundaries', () => {
+  it('keeps human review, missing outputs and failures off the gate (AC-2.4 / AC-2.5 / AC-2.6)', async () => {
+    const { app, service } = await setup((config) => {
+      config.agentProfiles['gate-coord'] = {
+        runtime: 'fake',
+        options: {
+          fake: { coordinatorDecision: { action: 'noop', reason: 'Leave it to the owner.' } },
+        },
+      };
+      config.agentProfiles['broken-writer'] = {
+        runtime: 'fake',
+        options: { fake: { behavior: 'fail' } },
+      };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-boundaries',
+      name: 'Gate Boundaries',
+      revision: 1,
+      agents: [
+        {
+          id: 'human-review',
+          title: 'Human review',
+          pass_method: 'review',
+          inputs: [],
+          outputs: [],
+          ai: { agent: 'product-writer', prompt: 'Review the work and write artifacts/review.md.' },
+        },
+        {
+          id: 'missing-output',
+          title: 'Missing output',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [{ path: 'artifacts/expected.md' }],
+          ai: { agent: 'product-writer', prompt: 'Write the result to artifacts/actual.md.' },
+        },
+        {
+          id: 'failing-node',
+          title: 'Failing node',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [],
+          ai: { agent: 'broken-writer', prompt: 'This attempt always fails.' },
+        },
+      ],
+      edges: [],
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Gate coordinator: decide whether the completed agent may continue.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+        gate: { enabled: true, max_returns: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Gate Boundaries Project', workflowId: 'gate-boundaries' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+
+    const settled = await waitFor(
+      service,
+      projectId,
+      (s) =>
+        s.agents['human-review']?.phase === 'awaiting_review' &&
+        s.agents['missing-output']?.status === 'failed' &&
+        s.agents['missing-output']?.failure_reason === 'missing_outputs' &&
+        s.agents['failing-node']?.status === 'failed' &&
+        // Both failures go through the failure-path coordinator, never the gate.
+        s.agents['missing-output']?.coordinator.last_decision?.action === 'noop' &&
+        s.agents['failing-node']?.coordinator.last_decision?.action === 'noop',
+    );
+    expect(settled.agents['human-review'].status).toBe('running');
+    expect(settled.agents['human-review'].gate).toBeUndefined();
+    expect(settled.agents['missing-output'].gate).toBeUndefined();
+    expect(settled.agents['failing-node'].gate).toBeUndefined();
+
+    const detail = await getAgent(app, projectId, 'human-review');
+    const approveRes = await action(
+      app,
+      projectId,
+      'human-review',
+      'approve',
+      detail.state.revision,
+    );
+    expect(approveRes.statusCode).toBe(200);
+    const final = service.getProjectSnapshot(projectId);
+    expect(final.agents['human-review'].status).toBe('passed');
+    expect(final.agents['human-review'].gate).toBeUndefined();
+
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    expect(events.some((event) => event.type.startsWith('agent.gate.'))).toBe(false);
+    expect(
+      events.some(
+        (event) => event.type === 'coordinator.started' && event.data?.trigger === 'gate',
+      ),
+    ).toBe(false);
+    expect(
+      events.find((event) => event.type === 'agent.passed' && event.agentId === 'human-review')
+        ?.data?.by,
+    ).toBe('owner');
+    const loop = final.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    expect(loop.gate_consultations).toBe(0);
+  });
+
+  it('treats proceed as an invalid decision in the failure context (AC-3.6)', async () => {
+    const { app, service } = await setup((config) => {
+      config.agentProfiles['gate-coord'] = {
+        runtime: 'fake',
+        options: {
+          fake: { coordinatorDecision: { action: 'proceed', reason: 'Wrong context.' } },
+        },
+      };
+      config.agentProfiles['broken-writer'] = {
+        runtime: 'fake',
+        options: { fake: { behavior: 'fail' } },
+      };
+    });
+    const workflow = {
+      schema: 'workflow-definition/v1',
+      id: 'gate-failure-context',
+      name: 'Gate Failure Context',
+      revision: 1,
+      agents: [
+        {
+          id: 'failing-node',
+          title: 'Failing node',
+          pass_method: 'ai_ready',
+          inputs: [],
+          outputs: [],
+          ai: { agent: 'broken-writer', prompt: 'This attempt always fails.' },
+        },
+      ],
+      edges: [],
+      coordinator: {
+        agent: 'gate-coord',
+        prompt: 'Diagnose the failed agent.',
+        timeout_seconds: 30,
+        budget: { max_calls: 3 },
+      },
+    };
+    const workflowRes = await createWorkflowFromLegacy(app, workflow);
+    expect(workflowRes.statusCode).toBe(200);
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Gate Failure Context Project', workflowId: 'gate-failure-context' },
+    });
+    expect(createdRes.statusCode).toBe(200);
+    const created = createdRes.json() as ProjectSnapshot;
+    const projectId = created.project.id;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(created.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode).toBe(200);
+
+    const settled = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents['failing-node']?.coordinator.last_error?.code === 'invalid_decision',
+    );
+    expect(settled.agents['failing-node'].status).toBe('failed');
+    expect(settled.agents['failing-node'].round).toBe(1);
+    expect(settled.agents['failing-node'].gate).toBeUndefined();
+    const events = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; data?: Record<string, unknown> }>;
+    expect(
+      events.some(
+        (event) => event.type === 'coordinator.failed' && event.data?.code === 'invalid_decision',
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.type.startsWith('agent.gate.'))).toBe(false);
+    const loop = settled.loops.find((item) => item.segment === 'main')!;
+    expect(loop.returns).toBe(0);
+    expect(loop.gate_consultations).toBe(0);
+  });
+
+  it('stops a gate left waiting across a service restart and waits for the owner', async () => {
+    const appDataDir = await mkdtemp(path.join(os.tmpdir(), 'brook-gate-restart-'));
+    let first: ProductService | undefined;
+    let second: ProductService | undefined;
+    try {
+      const config = await loadAppConfig(appDataDir);
+      config.agentProfiles['gate-coord'] = { runtime: 'fake', options: {} };
+      first = (
+        await createService({
+          appDataDir,
+          config,
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+          deferScheduling: true,
+        })
+      ).service;
+      await first.createAgent({
+        schema: 'agent/v1',
+        id: 'worker',
+        name: 'Worker',
+        revision: 1,
+        pass_method: 'ai_ready',
+        inputs: [],
+        outputs: [],
+        ai: { agent: 'product-writer', prompt: 'Do the work and write artifacts/work.md.' },
+      });
+      await first.createWorkflow({
+        schema: 'workflow-definition/v2',
+        id: 'gate-restart',
+        name: 'Gate Restart',
+        revision: 1,
+        agents: ['worker'],
+        edges: [],
+        coordinator: {
+          agent: 'gate-coord',
+          prompt: 'Gate coordinator.',
+          timeout_seconds: 30,
+          budget: { max_calls: 3 },
+          gate: { enabled: true, max_returns: 3 },
+        },
+      });
+      const created = await first.createProject({
+        name: 'Gate Restart Project',
+        workflowId: 'gate-restart',
+      });
+      const projectPath = (await first.listProjects()).find(
+        (project) => project.id === created.project.id,
+      )!.path;
+      const agent = created.agents.worker;
+      // A node left in awaiting_gate with no coordinator attempt and no blocked
+      // reason is exactly what a restart in the middle of a consultation leaves.
+      await writeFile(
+        path.join(projectPath, 'progress', 'agents', 'worker', 'agent.yaml'),
+        toYaml({
+          ...agent,
+          status: 'running',
+          round: 1,
+          phase: 'awaiting_gate',
+          revision: agent.revision + 1,
+          gate: {
+            role: null,
+            peer_agent_id: null,
+            returns: 1,
+            max_returns: 3,
+            blocked_reason: null,
+          },
+          updated_at: new Date().toISOString(),
+        }),
+        'utf8',
+      );
+      await first.shutdown();
+      first = undefined;
+
+      const secondConfig = await loadAppConfig(appDataDir);
+      secondConfig.agentProfiles['gate-coord'] = { runtime: 'fake', options: {} };
+      second = (
+        await createService({
+          appDataDir,
+          config: secondConfig,
+          hub: new SseHub(),
+          toolApiBase: 'http://127.0.0.1:1',
+          deferScheduling: true,
+        })
+      ).service;
+      const recovered = second.getProjectSnapshot(created.project.id);
+      expect(recovered.agents.worker.status).toBe('running');
+      expect(recovered.agents.worker.phase).toBe('awaiting_gate');
+      expect(recovered.agents.worker.gate?.blocked_reason).toBe('coordinator_unavailable');
+      expect(recovered.agents.worker.gate?.returns).toBe(1);
+      expect(recovered.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
+      const events = await second.getEvents(created.project.id, 0, 200);
+      expect(events.find((event) => event.type === 'agent.gate.blocked')?.data).toMatchObject({
+        blocked_reason: 'coordinator_unavailable',
+        detail: 'coordinator_lost_on_restart',
+      });
+      expect(events.some((event) => event.type === 'coordinator.started')).toBe(false);
+    } finally {
+      await second?.shutdown().catch(() => undefined);
+      await first?.shutdown().catch(() => undefined);
+      await rm(appDataDir, { recursive: true, force: true });
+    }
+  });
+});

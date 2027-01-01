@@ -37,11 +37,45 @@ export function relativeTime(value?: string | null): string {
 export function AgentStatusBadge({
   agent,
 }: {
-  agent: Pick<AgentState, 'status' | 'round' | 'phase'>;
+  agent: Pick<AgentState, 'status' | 'round' | 'phase'> & {
+    gate?: AgentState['gate'];
+  };
 }) {
   return (
-    <span className={`badge status-${agent.status}`}>
-      {formatAgentStatus({ status: agent.status, round: agent.round, phase: agent.phase })}
+    <>
+      <span className={`badge status-${agent.status}`}>
+        {formatAgentStatus({ status: agent.status, round: agent.round, phase: agent.phase })}
+      </span>
+      <GateBadge agent={agent} />
+    </>
+  );
+}
+
+/**
+ * Coordinator gate badge. Colors alone never carry the meaning: every state
+ * also has an icon and a text label so it stays readable in grayscale.
+ */
+export function GateBadge({
+  agent,
+}: {
+  agent: Pick<AgentState, 'status' | 'phase'> & { gate?: AgentState['gate'] };
+}) {
+  const gate = agent.gate;
+  const role = gate?.role ?? null;
+  if (agent.phase !== 'awaiting_gate' && !role) return null;
+  const blocked = Boolean(gate?.blocked_reason);
+  const icon = role === 'requester' ? '↩' : role === 'target' ? '⟲' : '◌';
+  const base =
+    role === 'requester'
+      ? `Requested upstream change${gate?.peer_agent_id ? ` · waiting for ${gate.peer_agent_id}` : ''}`
+      : role === 'target'
+        ? `Returned to re-run · ${gate?.returns ?? 0} / ${gate?.max_returns ?? '?'}`
+        : 'Awaiting coordinator';
+  const label = blocked ? `${base} · waiting for owner (${gate?.blocked_reason})` : base;
+  const className = role ? `gate-badge ${role}` : 'gate-badge awaiting';
+  return (
+    <span className={`${className}${blocked ? ' blocked' : ''}`} title={label}>
+      <span aria-hidden="true">{blocked ? '!' : icon}</span> {label}
     </span>
   );
 }
