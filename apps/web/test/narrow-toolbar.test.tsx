@@ -45,6 +45,15 @@ describe('NarrowToolbar icon triggers', () => {
     expect(html).toContain('>会话列表图标化</div>');
   });
 
+  it('renders the page title in the centered slot when pageTitle is passed', () => {
+    const html = render({
+      conversationTitle: undefined,
+      conversationDetail: undefined,
+      pageTitle: 'Board',
+    });
+    expect(html).toContain('<div class="shell-toolbar-title" title="Board">Board</div>');
+  });
+
   it('renders an empty title slot when no conversation is open', () => {
     const html = render({ conversationTitle: undefined, conversationDetail: undefined });
     expect(html).toContain('<div class="shell-toolbar-title"></div>');

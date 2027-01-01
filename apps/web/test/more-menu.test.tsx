@@ -27,6 +27,7 @@ describe('MoreMenu', () => {
     expect(html).toContain('System');
     const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
     expect(hrefs).toEqual([
+      '/board',
       '/projects',
       '/triggers',
       '/inbox',

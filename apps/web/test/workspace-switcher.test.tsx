@@ -77,6 +77,7 @@ describe('More panel workspace switcher at the panel footer', () => {
       expect(html).toContain('System');
       const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
       expect(hrefs).toEqual([
+        '/board',
         '/projects',
         '/triggers',
         '/inbox',
@@ -118,7 +119,7 @@ describe('More panel workspace switcher at the panel footer', () => {
     expect(html).toContain('>Current</span>');
     // Other workspaces stay clickable.
     expect(html).toMatch(/<button[^>]*class="shell-workspace-option"(?![^>]*disabled)[^>]*>/);
-    // The management item is a button (not a link), so the More panel keeps its ten hrefs.
+    // The management item is a button (not a link), so the More panel keeps its twelve hrefs.
     expect(html).toMatch(/<button[^>]*class="shell-workspace-option shell-workspace-manage"[^>]*>/);
     expect(html).not.toContain('href="/workspaces"');
   });

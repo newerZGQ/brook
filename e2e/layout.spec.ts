@@ -93,7 +93,7 @@ test('the left rail stays available on every route and links back to a conversat
   await expect(item).toHaveAttribute('aria-current', 'page');
 });
 
-test('the More panel lists the ten destinations in three groups and highlights the current route', async ({
+test('the More panel lists the twelve destinations in three groups and highlights the current route', async ({
   page,
 }) => {
   await page.goto('/mcp');
@@ -104,6 +104,7 @@ test('the More panel lists the ten destinations in three groups and highlights t
     links.map((link) => link.getAttribute('href')),
   );
   expect(hrefs).toEqual([
+    '/board',
     '/projects',
     '/triggers',
     '/inbox',
@@ -124,7 +125,19 @@ test('the More panel lists the ten destinations in three groups and highlights t
     'aria-current',
     'page',
   );
-  for (const name of ['Projects', 'Triggers', 'Inbox', 'Workers', 'Blueprints', 'Workflows', 'Agents', 'Skills', 'Context', 'Settings']) {
+  for (const name of [
+    'Board',
+    'Projects',
+    'Triggers',
+    'Inbox',
+    'Workers',
+    'Blueprints',
+    'Workflows',
+    'Agents',
+    'Skills',
+    'Context',
+    'Settings',
+  ]) {
     await expect(dialog.getByRole('link', { name, exact: true })).not.toHaveAttribute(
       'aria-current',
       'page',

@@ -12,7 +12,7 @@ export interface MoreNavGroup {
 }
 
 /**
- * The ten destinations that used to live in the top bar (everything except
+ * The twelve destinations that used to live in the top bar (everything except
  * Conversations). DOM order == group order == PRD §3.3 table.
  */
 export const MORE_NAV_GROUPS: readonly MoreNavGroup[] = [
@@ -20,6 +20,7 @@ export const MORE_NAV_GROUPS: readonly MoreNavGroup[] = [
     id: 'workspace',
     label: 'Workspace',
     items: [
+      { to: '/board', label: 'Board' },
       { to: '/projects', label: 'Projects' },
       { to: '/triggers', label: 'Triggers' },
       { to: '/inbox', label: 'Inbox' },
