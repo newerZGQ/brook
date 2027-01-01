@@ -2,6 +2,7 @@
   "name": "@brook/server",
   "version": "0.4.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "dist/main.js",
   "scripts": {

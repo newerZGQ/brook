@@ -1,5 +1,12 @@
 # Implementation notes — v0.4 single-owner core
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 This document records what was implemented for the v0.4 PRD/technical design, how each
 acceptance criterion is covered, and the remaining verification limits.
 

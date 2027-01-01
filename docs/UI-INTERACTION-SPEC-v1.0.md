@@ -1675,7 +1675,7 @@ export interface AgentStateRowProps {
 
 ## 10. 逐页应用清单
 
-> 路径相对仓库根 `/workspace/brook`。规则编号对应正文；「主要改造点」只写决策性改动，不逐条重述规则。
+> 路径相对仓库根目录。规则编号对应正文；「主要改造点」只写决策性改动，不逐条重述规则。
 > 改造顺序建议：**Wave 0** 令牌 + `icons.tsx` + 共享组件（`IconButton`/`OverflowMenu`/`handoff`/`AgentStateRow`）→ **Wave 1** 外壳（`NarrowToolbar`/`ShellRail`/`AppShell`/`MoreMenu`）→ **Wave 2** 会话 + 项目/Agent/Inbox/Files → **Wave 3** 库页与编辑器 → **Wave 4** Settings/Context 与死样式清理。
 
 ### 10.1 外壳与共享层

@@ -1,8 +1,15 @@
 # PRD — Single Retry Action and Workflow Coordinator (v0.9)
 
-> **历史文档，已被仓库 README 取代。** 其中按 segment 共享的回退额度描述已过时：gate 回退额度已改为
-> per triggering agent，每个触发回退的 Agent 有独立额度（权威字段为 `loops.yaml` 的
-> `gate_returns` / `gate_return_bonus`，见 README 的 Coordinator completion gate 一节）。
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+>
+> **其中的回退额度描述已过时：** 按 segment 共享的回退额度已改为 per triggering agent，
+> 每个触发回退的 Agent 有独立额度（权威字段为 `loops.yaml` 的 `gate_returns` /
+> `gate_return_bonus`，见 README 的 Coordinator completion gate 一节）。
 
 This document replaces the v0.4 rework model. Earlier PRD and technical-design documents
 remain historical records; their `Request changes`, `Reopen`, generic rework, manual

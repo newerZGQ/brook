@@ -2,6 +2,7 @@
   "name": "@brook/agent-adapter-kit",
   "version": "0.4.0",
   "private": true,
+  "license": "MIT",
   "description": "Shared, SDK-independent building blocks for Brook agent adapters.",
   "type": "module",
   "main": "dist/index.js",

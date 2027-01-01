@@ -1,12 +1,19 @@
 # PRD：人工介入时的及时通知（P0：QQ 邮箱通道 + 可扩展通道架构）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 | 项 | 内容 |
 |---|---|
 | 文档 | PRD · Draft v0.1（Round 1，供 `prd-direction-gate` 评审） |
 | 需求来源 | `inputs/prd-request.md`（业主原话 + 现状摘要 + 待确认清单） |
 | 外部调研 | `artifacts/analysis.md`、`artifacts/sources.md`（只作行业实践与备选思路参考，**不是**本项目现状） |
 | 仓库内草稿 | `docs/RESEARCH-IM-Owner-Notifications.md`（Draft，2026-12-29，内部设计素材） |
-| 代码基线 | `/workspace/brook`（`README.md` 描述为 v0.11 单 owner、文件存储；`package.json` version 0.4.0） |
+| 代码基线 | 本仓库根目录（`README.md` 描述为 v0.11 单 owner、文件存储；`package.json` version 0.4.0） |
 | 交付目标 | 派生 → 投递 → 通道 SPI → QQ 邮箱 SMTP → Settings → 范围声明 |
 
 > 阅读约定：本文所有「现状」判断都给出代码位置（文件 + 符号）；**代码里找不到的实现一律写「未在代码中找到，需确认」**。§10.2 的外部调研内容与 §5 的项目现状分开陈述，不得混读。

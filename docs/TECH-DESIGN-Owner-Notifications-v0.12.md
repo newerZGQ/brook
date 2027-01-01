@@ -1,16 +1,23 @@
 # 技术方案：人工介入及时通知（P0：QQ 邮箱通道 + 可扩展通道架构）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 | 项 | 内容 |
 |---|---|
 | 文档 | Technical Design · Draft v0.1（Round 1，新建模式） |
 | 需求来源 | `artifacts/prd.md`（PRD Draft v0.1，已于 `prd-direction-gate` Approved，2027-01-01） |
 | 补充输入 | `inputs/prd-request.md`（业主原话与约束） |
 | 外部参考 | `artifacts/analysis.md` + `artifacts/sources.md`（编号 [1]–[40]，**仅**作行业实践与选型参考，不是本项目现状） |
-| 代码基线 | 代码仓库 `/workspace/brook`（`package.json` version 0.4.0；README 描述为 v0.11） |
+| 代码基线 | 本仓库（`package.json` version 0.4.0；README 描述为 v0.11） |
 | 仓库内草稿 | `docs/RESEARCH-IM-Owner-Notifications.md`（Draft，设计素材，未实现） |
 
 > 阅读约定
-> 1. 代码路径均相对代码仓库 `/workspace/brook`；产出文件相对本工作区。
+> 1. 代码路径均相对本仓库根目录；产出文件相对本工作区。
 > 2. 每条「现状」判断都给出文件 + 符号（必要时带行号）；代码里没有的一律标 **NEW**。
 > 3. 外部调研内容集中在 §7 并标注来源编号 `[n]`（对应 `artifacts/sources.md`），不与现状混写。
 > 4. 标注 **[确认]** 的条目是 PRD 未写死、由本方案选定并列入 §11.2 待确认的实现决策；标注 **[新增]** 的是本方案在 PRD 条件下补充的必要规则（同样列入 §11.2/§11.3）。
@@ -1733,7 +1740,7 @@ async runNotificationEvaluationNow(): Promise<void>;   // 立即评估一次并�
 
 | 版本 | 日期 | 类型 | 说明 |
 |---|---|---|---|
-| v0.1 | 2027-01-01 | 首次撰写（新建模式） | 依据 `artifacts/prd.md`（Round 1，已通过 `prd-direction-gate`）与代码基线 `/workspace/brook` 新建技术方案：需求追踪矩阵（FR-1 ~ FR-10 / AC-1 ~ AC-42）、现状分析（含 S-1 ~ S-19 代码事实）、总体架构、详细设计（attention 派生 / SPI / 渲染 / 投递记录 / 状态机 / 调度对账 / 设置与掩码 / `qq-email` / 服务接线 / HTTP API / Settings UI / 错误处理 / 配置项）、关键流程、备选方案与取舍（引用 `artifacts/sources.md` [1]–[36]）、兼容与回滚、安全/性能/可观测性/测试、任务拆解 T1–T12、风险与开放问题（Q-1 ~ Q-12、差异 1–8）。无旧版本文档，故无 [更新]/[删除] 标注。 |
+| v0.1 | 2027-01-01 | 首次撰写（新建模式） | 依据 `artifacts/prd.md`（Round 1，已通过 `prd-direction-gate`）与代码基线（本仓库）新建技术方案：需求追踪矩阵（FR-1 ~ FR-10 / AC-1 ~ AC-42）、现状分析（含 S-1 ~ S-19 代码事实）、总体架构、详细设计（attention 派生 / SPI / 渲染 / 投递记录 / 状态机 / 调度对账 / 设置与掩码 / `qq-email` / 服务接线 / HTTP API / Settings UI / 错误处理 / 配置项）、关键流程、备选方案与取舍（引用 `artifacts/sources.md` [1]–[36]）、兼容与回滚、安全/性能/可观测性/测试、任务拆解 T1–T12、风险与开放问题（Q-1 ~ Q-12、差异 1–8）。无旧版本文档，故无 [更新]/[删除] 标注。 |
 
 ---
 

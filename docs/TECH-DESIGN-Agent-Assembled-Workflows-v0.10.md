@@ -1,5 +1,12 @@
 # 技术方案 — 会话 Agent 组装节点与动态工作流（v0.10）
 
+> **Historical design record.** This document captures an internal design or research stage of
+> Brook at a point in time; it is kept for background and traceability and is not current
+> product documentation — parts of it were superseded by later versions. References to internal
+> working files that are not part of this repository (for example `artifacts/...` drafts or
+> review-gate names) are historical context only. For the current product, usage, and scope,
+> start from [README](../README.md).
+
 | 项目 | 内容 |
 |---|---|
 | 对应需求 | 会话 agent 按需组装节点并生成编排好的工作流；节点声明输出文件 |

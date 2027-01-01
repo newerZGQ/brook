@@ -8,7 +8,7 @@
 | 版本 / 轮次 | **v4 · Round 4（2027-01-01）· 修订模式**（基于 v3 · Round 3；按 `artifacts/tech-design-review.md`（Round 3 复审）的 R-29…R-40 修订：1 Major（R-29）+ 6 Minor（R-30…R-35）+ 5 Nit（R-36…R-40）。**未改动**任何 FR/AC/IX/IS/IA 编号，未改 `artifacts/interaction-design.md`、`artifacts/interaction-matrix.md`、`artifacts/prd.md`、`artifacts/tech-design-review.md` 与任何代码） |
 | 作者 | 技术方案编写（结合 PRD 与代码）Agent |
 | 输入 | `artifacts/prd.md`（FR-1…FR-18、AC-1…AC-111、SEM-1…SEM-17、NFR-1…NFR-8、R-1…R-12、A-1…A-19、Q-1…Q-5）；`artifacts/interaction-design.md`（IX-1…IX-12、IS-1…IS-28、IF-1…IF-9、IO-1…IO-15）；`artifacts/interaction-matrix.md`（表 1–表 6、IA-1…IA-79）；`artifacts/analysis.md` + `artifacts/sources.md`（外部参考，只作备选与选型理由，引用写 `[n]`）；`inputs/prd-request.md` |
-| 代码基线 | 只读核对 `/workspace/brook`：`packages/contracts/src`、`packages/core/src`、`apps/server/src`、`apps/web/src`、`apps/web/test`、`e2e/`、`docs/`。**本 Agent 未修改任何代码、未运行测试** |
+| 代码基线 | 只读核对本仓库根目录：`packages/contracts/src`、`packages/core/src`、`apps/server/src`、`apps/web/src`、`apps/web/test`、`e2e/`、`docs/`。**本 Agent 未修改任何代码、未运行测试** |
 | 约定 | 中文撰写，技术术语保留 English；界面文案沿用仓库 English-first；路径一律为工作区相对路径 |
 
 > **证据约定**：标「代码：`路径:行号` / 符号」的是本次只读核对结论；标「未在代码中找到」表示现状不具备；标「待确认（Q-x / TQ-x / IO-x）」的**不是**已定结论。外部资料只以 `[n]` 引用并明确标注为外部做法，**不代表 Brook 现状**。

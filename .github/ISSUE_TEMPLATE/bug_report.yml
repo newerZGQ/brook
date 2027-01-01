@@ -1,0 +1,79 @@
+name: Bug report
+description: Report behaviour that does not match the documentation or the intended design.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Please fill in as much as you can.
+
+        **Do not paste credentials, tokens, private keys, `.env` contents, or internal
+        hostnames / IP addresses into this issue.** Security problems go through
+        [SECURITY.md](https://github.com/newerZGQ/brook/blob/main/SECURITY.md), not the issue tracker.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: Steps, expected result, actual result.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Smallest sequence that shows the problem (commands, HTTP requests, UI clicks).
+      placeholder: |
+        1. pnpm install && pnpm build && pnpm start
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `git rev-parse --short HEAD`, plus the product version you are running.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it happen
+      multiple: true
+      options:
+        - Web UI (apps/web)
+        - Server / HTTP API (apps/server)
+        - Core or contracts (packages/core, packages/contracts)
+        - Agent adapters (fake, dsh, codex)
+        - MCP tools
+        - Deploy / local scripts (deploy/)
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, pnpm version, browser (for UI issues), and the agent runtime in use.
+      placeholder: Linux, Node 24.22.3, pnpm 12.29.0, Chromium 140, fake agent
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or errors
+      description: Redact secrets, tokens, private keys, and internal hostnames/IPs before pasting.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed any secrets, credentials, or internal hostnames from this report.
+          required: true

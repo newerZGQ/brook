@@ -1,0 +1,62 @@
+name: Feature request
+description: Propose a capability or a change in behaviour.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you write: the "Scope" section of
+        [README.md](https://github.com/newerZGQ/brook/blob/main/README.md#scope) lists what the
+        current version deliberately does **not** do (accounts and multi-user permissions,
+        realtime collaboration, artifact versions, reminders, interactive OAuth, and so on).
+        Proposals that go beyond the current scope are welcome, but please say so explicitly.
+
+        Please do not include credentials, tokens, private keys, or internal hostnames / IP
+        addresses in this issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The behaviour you would like, and how a user would see it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today, or other designs you weighed.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Workflow / state machine
+        - Agents and adapters
+        - Skills, MCP servers, blueprints
+        - Web UI
+        - HTTP API
+        - Documentation
+        - Packaging / deploy
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed any secrets, credentials, or internal hostnames from this request.
+          required: true
