@@ -139,9 +139,15 @@ export type GateRole = z.infer<typeof gateRoleSchema>;
 export const agentGateStateSchema = z.object({
   role: gateRoleSchema.nullable().default(null),
   peer_agent_id: z.string().nullable().default(null),
-  /** Snapshot of accepted returns in this segment (authoritative value is loops.yaml). */
+  /**
+   * Snapshot of accepted returns for the triggering (requesting) agent
+   * (authoritative value is loops.yaml `gate_returns`).
+   */
   returns: z.number().int().nonnegative().default(0),
-  /** Effective limit for this segment (`gate.max_returns` + reopen bonus). */
+  /**
+   * Effective limit for the triggering (requesting) agent
+   * (`gate.max_returns` + that agent's reopen bonus).
+   */
   max_returns: z.number().int().positive().nullable().default(null),
   blocked_reason: gateBlockedReasonSchema.nullable().default(null),
 });

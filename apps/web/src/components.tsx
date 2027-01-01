@@ -1,4 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
+import { CloseIcon } from './icons';
+import { useRegisterPageTitle } from './shell/pageTitle';
 import {
   askUserLevelHints,
   askUserLevelLabels,
@@ -73,8 +75,11 @@ export function GateBadge({
         : 'Awaiting coordinator';
   const label = blocked ? `${base} · waiting for owner (${gate?.blocked_reason})` : base;
   const className = role ? `gate-badge ${role}` : 'gate-badge awaiting';
+  // Only a blocked gate announces itself: a live region on every badge would
+  // re-announce on each poll. Unblocked badges stay silent for screen readers.
+  const liveProps = blocked ? { role: 'status', 'aria-live': 'polite' as const } : {};
   return (
-    <span className={`${className}${blocked ? ' blocked' : ''}`} title={label}>
+    <span className={`${className}${blocked ? ' blocked' : ''}`} title={label} {...liveProps}>
       <span aria-hidden="true">{blocked ? '!' : icon}</span> {label}
     </span>
   );
@@ -95,6 +100,8 @@ export function PageHeader({
   breadcrumb?: ReactNode;
   actions?: ReactNode;
 }) {
+  // The narrow toolbar shows the page title in its centered slot.
+  useRegisterPageTitle(typeof title === 'string' ? title : undefined);
   return (
     <div className="page-header">
       <div>
@@ -110,20 +117,49 @@ export function PageHeader({
 export function ErrorBanner({
   message,
   onDismiss,
+  onRetry,
+  action,
 }: {
   message: string | null | undefined;
   onDismiss?: () => void;
+  /** Renders the `Try again` text action. */
+  onRetry?: () => void;
+  /** Extra action such as `Reload` for a stale revision. */
+  action?: ReactNode;
 }) {
   if (!message) return null;
   return (
     <div className="banner error" role="alert">
       <span>{message}</span>
-      {onDismiss && (
-        <button type="button" className="link-button" onClick={onDismiss}>
-          Dismiss
-        </button>
-      )}
+      <span className="banner-actions">
+        {action}
+        {onRetry && (
+          <button type="button" className="link-button" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+        {onDismiss && (
+          <button type="button" className="link-button" onClick={onDismiss}>
+            Dismiss
+          </button>
+        )}
+      </span>
     </div>
+  );
+}
+
+/** Text button / link used for the banner actions keeps the shared look. */
+export function BannerAction({
+  children,
+  onClick,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="link-button" onClick={onClick}>
+      {children}
+    </button>
   );
 }
 
@@ -139,7 +175,78 @@ export function InfoBanner({ children }: { children: ReactNode }) {
 }
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
-  return <div className="loading">{label}</div>;
+  return (
+    <div className="loading" role="status" aria-live="polite">
+      {label}
+    </div>
+  );
+}
+
+export interface IconButtonProps {
+  label: string;
+  title?: string;
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  expanded?: boolean;
+  controls?: string;
+  haspopup?: 'menu' | 'dialog';
+  className?: string;
+  buttonRef?: Ref<HTMLButtonElement>;
+}
+
+/**
+ * Icon-only button. Every instance carries an action-shaped `aria-label` and a
+ * `title`, and stays a 44x44 touch target.
+ */
+export function IconButton({
+  label,
+  title,
+  children,
+  onClick,
+  disabled,
+  expanded,
+  controls,
+  haspopup,
+  className,
+  buttonRef,
+}: IconButtonProps) {
+  return (
+    <button
+      type="button"
+      ref={buttonRef}
+      className={`icon-button${className ? ` ${className}` : ''}`}
+      aria-label={label}
+      title={title ?? label}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      aria-haspopup={haspopup}
+      aria-disabled={disabled ? true : undefined}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function StatusIcon({
+  tone,
+  children,
+}: {
+  tone: 'green' | 'red' | 'amber' | 'muted';
+  children: ReactNode;
+}) {
+  return (
+    <span className={`status-icon tone-${tone}`} aria-hidden="true">
+      {children}
+    </span>
+  );
+}
+
+export function CountBadge({ count }: { count: number }) {
+  if (!count || count <= 0) return null;
+  return <span className="badge count-badge">{count}</span>;
 }
 
 export function EmptyState({
@@ -205,6 +312,9 @@ export function AskUserLevelField({
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function Modal({
   title,
   onClose,
@@ -218,21 +328,67 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Move focus into the dialog (the element marked `data-autofocus`, else the
+  // first focusable element) and restore it to the trigger on close.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    if (dialog) {
+      const target =
+        dialog.querySelector<HTMLElement>('[data-autofocus]') ??
+        dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      target?.focus();
+    }
+    return () => {
+      if (previous && typeof previous.focus === 'function') previous.focus();
+    };
+  }, []);
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+        (element) => !element.hasAttribute('disabled'),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey && (active === first || !dialog.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
+
   return (
     <div className="modal-overlay" role="presentation">
-      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        ref={dialogRef}
+        className={`modal ${wide ? 'wide' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
         <div className="modal-header">
-          <h2>{title}</h2>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            ×
-          </button>
+          <h2 id={titleId}>{title}</h2>
+          <IconButton label="Close" title="Close" onClick={onClose}>
+            <CloseIcon />
+          </IconButton>
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}

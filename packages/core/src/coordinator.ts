@@ -48,13 +48,45 @@ export function gateEnabledForAgent(
   return gateForAgent(workflow, def)?.enabled === true;
 }
 
-/** Effective return limit: the configured limit plus owner-granted reopen bonus. */
+/**
+ * Per-triggering-agent coordinator gate return quota, sourced from the segment
+ * loop state (`loops.yaml`). Keys are the ids of the agents that triggered a
+ * return by asking the coordinator to send an upstream agent back.
+ */
+export interface GateReturnQuota {
+  gate_returns?: Record<string, number>;
+  gate_return_bonus?: Record<string, number>;
+}
+
+/** Accepted returns already used by one triggering agent in the current iteration. */
+export function gateReturnsForAgent(
+  loop: GateReturnQuota | undefined,
+  agentId: string,
+): number {
+  return loop?.gate_returns?.[agentId] ?? 0;
+}
+
+/** Extra returns the owner granted to one triggering agent via `reopen-gate`. */
+export function gateReturnBonusForAgent(
+  loop: GateReturnQuota | undefined,
+  agentId: string,
+): number {
+  return loop?.gate_return_bonus?.[agentId] ?? 0;
+}
+
+/**
+ * Effective return limit for one triggering agent: the configured
+ * `gate.max_returns` plus the reopen bonus granted to that same agent. Each
+ * agent that triggers a return has its own independent quota.
+ */
 export function gateMaxReturns(
   coordinator: ProjectCoordinator,
-  loop?: { return_bonus?: number },
+  agentId: string,
+  loop?: GateReturnQuota,
 ): number {
   return (
-    (coordinator.gate?.max_returns ?? DEFAULT_GATE_MAX_RETURNS) + (loop?.return_bonus ?? 0)
+    (coordinator.gate?.max_returns ?? DEFAULT_GATE_MAX_RETURNS) +
+    gateReturnBonusForAgent(loop, agentId)
   );
 }
 

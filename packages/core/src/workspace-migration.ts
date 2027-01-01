@@ -49,6 +49,8 @@ export const MIGRATED_ITEMS = [
   'dsh-home',
   'worker-presets.json',
   'notifications',
+  'triggers',
+  'triggers-activity',
 ] as const;
 
 /** Directories every workspace contains. */
@@ -63,10 +65,19 @@ export const WORKSPACE_DIRECTORIES = [
   'agent-skills',
   'dsh-home',
   'locks',
+  'triggers',
+  'triggers-activity',
 ] as const;
 
 /** Asset locations copied when `copyAssetsFrom` is used (never data or secrets). */
-const COPIED_ASSET_DIRECTORIES = ['skills', 'agents', 'workflows', 'blueprints', 'mcp-servers'] as const;
+const COPIED_ASSET_DIRECTORIES = [
+  'skills',
+  'agents',
+  'workflows',
+  'blueprints',
+  'mcp-servers',
+  'triggers',
+] as const;
 
 export interface EnsureDeploymentLayoutOptions {
   appDataDir: string;
@@ -669,8 +680,15 @@ export async function copyWorkspaceAssets(
       const to = path.join(targetRoot, dir, rel);
       await fs.mkdir(path.dirname(to), { recursive: true });
       const data = await fs.readFile(from);
+      // Trigger definitions are assets, but their runtime fields belong to the
+      // source workspace: strip them so the new workspace computes its own
+      // first fire time instead of replaying old ones.
+      const payload =
+        dir === 'triggers' && /\.ya?ml$/i.test(rel)
+          ? stripTriggerRuntimeFields(data.toString('utf8'))
+          : data;
       const temp = `${to}.tmp-${process.pid}-${Date.now()}`;
-      await fs.writeFile(temp, data);
+      await fs.writeFile(temp, payload);
       await fs.rename(temp, to);
       count += 1;
     }
@@ -685,6 +703,27 @@ export async function copyWorkspaceAssets(
     count += 1;
   }
   return count;
+}
+
+/**
+ * Clear `next_fire_at` and `pending_scheduled_at` on a copied trigger file.
+ * Unparseable files are copied verbatim; returns the original text then.
+ */
+function stripTriggerRuntimeFields(raw: string): Buffer {
+  try {
+    const parsed = YAML.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.schema !== 'trigger/v1') {
+      return Buffer.from(raw, 'utf8');
+    }
+    const stripped = {
+      ...parsed,
+      next_fire_at: null,
+      pending_scheduled_at: null,
+    };
+    return Buffer.from(YAML.stringify(stripped), 'utf8');
+  } catch {
+    return Buffer.from(raw, 'utf8');
+  }
 }
 
 async function listFiles(dir: string, base = dir): Promise<string[]> {

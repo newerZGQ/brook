@@ -16,7 +16,12 @@ import {
   validateWorkflowDefinition,
 } from '../src/workflow.js';
 import { compileBlueprint } from '../src/blueprint.js';
-import { gateEnabledForAgent, gateMaxReturns } from '../src/coordinator.js';
+import {
+  gateEnabledForAgent,
+  gateMaxReturns,
+  gateReturnBonusForAgent,
+  gateReturnsForAgent,
+} from '../src/coordinator.js';
 import {
   advanceLoops,
   applyRetry,
@@ -300,7 +305,17 @@ describe('coordinator gate validation (FR-1)', () => {
     const { workflow } = gateWorkflow({ enabled: true, max_returns: 5 });
     expect(workflow.coordinators[0]?.gate).toEqual({ enabled: true, max_returns: 5 });
     expect(gateEnabledForAgent(workflow, workflow.agents[0]!)).toBe(true);
-    expect(gateMaxReturns(workflow.coordinators[0]!, { return_bonus: 2 })).toBe(7);
+    const quota = {
+      gate_returns: { reviewer: 1, commit: 4 },
+      gate_return_bonus: { reviewer: 2 },
+    };
+    expect(gateReturnsForAgent(quota, 'reviewer')).toBe(1);
+    expect(gateReturnsForAgent(quota, 'implementer')).toBe(0);
+    expect(gateReturnBonusForAgent(quota, 'reviewer')).toBe(2);
+    expect(gateReturnBonusForAgent(quota, 'commit')).toBe(0);
+    // Per triggering agent: each agent has its own limit and its own reopen bonus.
+    expect(gateMaxReturns(workflow.coordinators[0]!, 'reviewer', quota)).toBe(7);
+    expect(gateMaxReturns(workflow.coordinators[0]!, 'commit', quota)).toBe(5);
   });
 
   it('keeps the gate on the compiled blueprint coordinator (AC-1.5)', () => {
@@ -442,9 +457,9 @@ describe('coordinator gate state machine (FR-2 / FR-3 / FR-4)', () => {
     loop.count = 2;
     loop.status = 'running';
     loop.iteration = 1;
-    loop.returns = 2;
+    loop.gate_returns = { reviewer: 2, commit: 1 };
     loop.gate_consultations = 4;
-    loop.return_bonus = 1;
+    loop.gate_return_bonus = { reviewer: 1 };
     for (const def of workflow.agents) {
       const agent = agents.get(def.id)!;
       agent.status = 'passed';
@@ -458,9 +473,29 @@ describe('coordinator gate state machine (FR-2 / FR-3 / FR-4)', () => {
     }
     advanceLoops(ctx);
     expect(loop.iteration).toBe(2);
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(0);
-    expect(loop.return_bonus).toBe(0);
+    expect(loop.gate_return_bonus).toEqual({});
     expect(agents.get('implementer')!.gate).toBeUndefined();
+  });
+
+  it('keeps an independent return quota per triggering agent', () => {
+    const { ctx, agents, loops } = gateWorkflow();
+    const loop = loops.get('main')!;
+    // One agent already used its whole quota; another agent has used nothing.
+    loop.gate_returns = { reviewer: 3 };
+    loop.gate_return_bonus = { reviewer: 1, commit: 2 };
+    const reviewer = agents.get('reviewer')!;
+    const commit = agents.get('commit')!;
+    beginNewRound(ctx, reviewer, { reason: 'start' });
+    enterGate(ctx, reviewer, gateMaxReturns(ctx.workflow.coordinators[0]!, 'reviewer', loop));
+    expect(reviewer.gate).toMatchObject({ returns: 3, max_returns: 4 });
+    blockGate(ctx, reviewer, 'max_returns_reached');
+    expect(reviewer.gate).toMatchObject({ returns: 3, max_returns: 4 });
+
+    beginNewRound(ctx, commit, { reason: 'start' });
+    enterGate(ctx, commit, gateMaxReturns(ctx.workflow.coordinators[0]!, 'commit', loop));
+    // The commit agent's own quota is untouched by the reviewer's exhaustion.
+    expect(commit.gate).toMatchObject({ returns: 0, max_returns: 5 });
   });
 });

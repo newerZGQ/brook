@@ -56,3 +56,24 @@ export function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
 }
+
+/**
+ * A trigger changed elsewhere. The trigger routes answer 412; the existing
+ * library routes answer 409 with `revision_conflict` — both mean "reload".
+ */
+export function isRevisionConflict(err: unknown): boolean {
+  if (!(err instanceof ApiClientError)) return false;
+  return err.status === 412 || (err.status === 409 && err.code === 'revision_conflict');
+}
+
+/** Field-level error carried in `details.field` (with `details.reason`). */
+export function fieldErrorOf(err: unknown): { field: string; reason: string | null; message: string } | null {
+  if (!(err instanceof ApiClientError)) return null;
+  const details = err.details as { field?: unknown; reason?: unknown } | undefined;
+  if (!details || typeof details.field !== 'string') return null;
+  return {
+    field: details.field,
+    reason: typeof details.reason === 'string' ? details.reason : null,
+    message: err.message,
+  };
+}

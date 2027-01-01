@@ -41,10 +41,30 @@ import type {
   NotificationSettingsView,
   NotificationTestResult,
   NotificationsConfig,
+  GithubTriggerConfig,
+  ScheduleTriggerConfig,
+  Trigger,
+  TriggerActivity,
+  TriggerActivityOutcome,
+  TriggerActivityPage,
+  TriggerActivityView,
+  TriggerActivityViewFilter,
+  TriggerActivityOrder,
+  TriggerCreateInput,
+  TriggerDetailView,
+  TriggerKindConfig,
+  TriggerListMeta,
+  TriggerPreviewResponse,
+  TriggerSummaryView,
+  TriggerUpdateInput,
 } from '@brook/contracts';
 import {
   blueprintSchema,
   MAX_AI_CONCURRENCY,
+  triggerActivityViewSchema,
+  triggerActivityOrderSchema,
+  triggerCreateSchema,
+  triggerUpdateSchema,
   workflowLibraryEntrySchema,
 } from '@brook/contracts';
 import { WorkerToolError } from '@brook/agent-runtime';
@@ -118,6 +138,24 @@ import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 import { ContextManager, buildContextView } from './context.js';
 import { EnvironmentManager } from './environment.js';
 import { removeGitWorktree } from './git-worktree.js';
+import { TriggerLibrary } from './trigger-library.js';
+import { TriggerActivityStore } from './trigger-activity.js';
+import { TriggerKindRegistry, githubKind, scheduleKind } from './trigger-kinds.js';
+import {
+  TriggerRunner,
+  type GithubEventSummary,
+  type TriggerRunResult,
+} from './trigger-runner.js';
+import { TriggerScheduler } from './trigger-scheduler.js';
+import {
+  GitHubTriggerIngress,
+  describeFilter,
+  evaluateGitHubFilters,
+  githubEventLabel,
+  type GitHubDeliveryInput,
+  type GitHubIngressResult,
+} from './trigger-github.js';
+import { compileSchedule, describeSchedule, nextFireAt } from './trigger-cron.js';
 import type { WorkflowGraphInfo } from './workflow.js';
 import type { AttentionProjectInput } from './attention.js';
 import {
@@ -168,6 +206,18 @@ export interface ProductServiceOptions {
    */
   notificationChannelProviders?: NotificationChannelProvider[];
   log?: (message: string, details?: Record<string, unknown>) => void;
+  /** Trigger scheduler tick interval (default 15000 ms). */
+  triggerTickIntervalMs?: number;
+  /** How late a due point may be evaluated before it counts as missed (default 120000 ms). */
+  triggerMissedGraceMs?: number;
+  /** Deterministic clock (defaults to the system clock). */
+  now?: () => string;
+  /** Whether the GitHub ingress is wired up; drives `receives_events` (default false). */
+  githubIngressEnabled?: boolean;
+  /** Operational kill switch: keep the definitions but never start the scheduler. */
+  triggersDisabled?: boolean;
+  /** Shared secret for GitHub delivery verification; no transport is registered yet. */
+  githubWebhookSecret?: string;
 }
 
 export interface ProjectRegistryEntry {
@@ -375,6 +425,14 @@ export class ProductService {
   readonly workers: WorkerManager;
   readonly scheduler: AttemptScheduler;
   readonly notifications: NotificationService;
+  readonly triggers: TriggerLibrary;
+  readonly triggerActivity: TriggerActivityStore;
+  readonly triggerKinds: TriggerKindRegistry;
+  readonly triggerRunner: TriggerRunner;
+  readonly triggerScheduler: TriggerScheduler;
+  private readonly githubIngress: GitHubTriggerIngress;
+  private readonly triggersDisabled: boolean;
+  private readonly triggerNow: () => string;
   private readonly notificationRegistry = new NotificationChannelRegistry();
   private currentNotifications: NotificationsConfig;
   private currentNotificationProblems: string[];
@@ -470,6 +528,68 @@ export class ProductService {
       listProjects: () => this.notificationProjects(),
       log: options.log,
     });
+
+    // ---- Triggers ----------------------------------------------------------
+    this.triggerNow = options.now ?? (() => new Date().toISOString());
+    this.triggersDisabled =
+      options.triggersDisabled ?? process.env.BROOK_TRIGGERS_DISABLED === '1';
+    this.triggers = new TriggerLibrary({
+      dir: options.config.paths.triggers ?? path.join(root, 'triggers'),
+      now: this.triggerNow,
+      log: options.log,
+    });
+    this.triggerActivity = new TriggerActivityStore({
+      dir: path.join(root, 'triggers-activity'),
+      lockDir: path.join(root, 'locks'),
+      now: this.triggerNow,
+      log: options.log,
+    });
+    this.triggerKinds = new TriggerKindRegistry();
+    this.triggerKinds.register(scheduleKind);
+    this.triggerKinds.register(githubKind);
+    const projectStatus = (projectId: string): ProjectStatus | null => this.projectStatusOf(projectId);
+    this.triggerRunner = new TriggerRunner({
+      activity: this.triggerActivity,
+      createProject: (input) => this.createProject(input),
+      startProject: (projectId, revision) => this.startProject(projectId, revision),
+      projectStatus,
+      writeProjectFile: (projectId, relPath, content) =>
+        this.getProjectFiles(projectId).writeSystemFile(relPath, content),
+      targetName: (target) => this.triggerTargetName(target.type, target.id),
+      now: this.triggerNow,
+      log: options.log,
+    });
+    const tickFromEnv = Number(process.env.BROOK_TRIGGER_TICK_MS);
+    const graceFromEnv = Number(process.env.BROOK_TRIGGER_MISSED_GRACE_MS);
+    this.triggerScheduler = new TriggerScheduler({
+      library: this.triggers,
+      activity: this.triggerActivity,
+      runner: this.triggerRunner,
+      lockDir: path.join(root, 'locks'),
+      projectStatus,
+      ...(options.triggerTickIntervalMs !== undefined
+        ? { tickIntervalMs: options.triggerTickIntervalMs }
+        : Number.isFinite(tickFromEnv) && tickFromEnv > 0
+          ? { tickIntervalMs: tickFromEnv }
+          : {}),
+      ...(options.triggerMissedGraceMs !== undefined
+        ? { missedGraceMs: options.triggerMissedGraceMs }
+        : Number.isFinite(graceFromEnv) && graceFromEnv > 0
+          ? { missedGraceMs: graceFromEnv }
+          : {}),
+      now: this.triggerNow,
+      onChanged: (triggerId) =>
+        this.options.emitSse({ type: 'trigger.changed', triggerId, at: this.triggerNow() }),
+      log: options.log,
+    });
+    this.githubIngress = new GitHubTriggerIngress({
+      getSecret: async () =>
+        options.githubIngressEnabled ? options.githubWebhookSecret ?? null : null,
+      ingest: (input) => this.evaluateGithubDelivery(input),
+      attributeRejected: ({ deliveryId, repository, reason }) =>
+        this.attributeRejectedDelivery(deliveryId, repository, reason),
+      log: options.log,
+    });
   }
 
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
@@ -495,14 +615,19 @@ export class ProductService {
     }
     // After all actors are loaded and restart recovery has run.
     await this.notifications.initialize();
-    if (!options.deferScheduling) this.scheduler.resume();
+    await this.triggers.init();
+    await this.triggerActivity.init();
+    await this.triggerScheduler.reconcile();
+    if (!options.deferScheduling) this.startScheduling();
   }
 
   startScheduling(): void {
     this.scheduler.resume();
+    if (!this.triggersDisabled) this.triggerScheduler.start();
   }
 
   async shutdown(): Promise<void> {
+    await this.triggerScheduler.stop();
     await this.notifications.shutdown();
     await this.scheduler.stop();
     await this.workers.shutdown();
@@ -2279,6 +2404,467 @@ export class ProductService {
       if (!(id in agentRuntimes)) this.options.runtimes.remove(id);
     }
     this.workers.setLocalRuntimes([...this.options.runtimes.ids()]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Triggers
+  // ---------------------------------------------------------------------------
+
+  triggerListMeta(): TriggerListMeta {
+    return { receives_events: this.receivesEvents() };
+  }
+
+  private receivesEvents(): boolean {
+    return Boolean(this.options.githubIngressEnabled && this.options.githubWebhookSecret);
+  }
+
+  private projectStatusOf(projectId: string): ProjectStatus | null {
+    try {
+      return this.getProjectSnapshot(projectId).status;
+    } catch {
+      return null;
+    }
+  }
+
+  private triggerTargetName(type: 'workflow' | 'blueprint', id: string): Promise<string | null> {
+    const read =
+      type === 'workflow'
+        ? this.workflows.get(id).then((entry) => entry.name)
+        : this.blueprints.get(id).then((entry) => entry.name);
+    return read.catch(() => null);
+  }
+
+  private triggerScheduleSummary(trigger: Trigger): string | null {
+    const config = trigger.kind_config.schedule;
+    if (!config) return null;
+    const compiled = compileSchedule(config);
+    if (!compiled.ok) return null;
+    return describeSchedule(config, compiled.cron);
+  }
+
+  private activityView(row: TriggerActivity): TriggerActivityView {
+    return {
+      ...row,
+      project_status: row.project_id ? this.projectStatusOf(row.project_id) : null,
+    };
+  }
+
+  private async triggerSummary(trigger: Trigger): Promise<TriggerSummaryView> {
+    const last = await this.triggerActivity.last(trigger.id);
+    return {
+      id: trigger.id,
+      name: trigger.name,
+      description: trigger.description,
+      kind: trigger.kind,
+      target: {
+        type: trigger.target.type,
+        id: trigger.target.id,
+        name: await this.triggerTargetName(trigger.target.type, trigger.target.id),
+      },
+      enabled: trigger.enabled,
+      revision: trigger.revision,
+      next_fire_at: trigger.next_fire_at,
+      timezone: trigger.kind_config.schedule?.timezone ?? null,
+      schedule_summary: this.triggerScheduleSummary(trigger),
+      receives_events: this.receivesEvents(),
+      last_activity: last
+        ? {
+            id: last.id,
+            at: last.at,
+            outcome: last.outcome,
+            reason: last.reason,
+            project_id: last.project_id,
+            project_status: last.project_id ? this.projectStatusOf(last.project_id) : null,
+            source: last.source,
+          }
+        : null,
+      created_at: trigger.created_at,
+      updated_at: trigger.updated_at,
+    };
+  }
+
+  private async triggerDetail(trigger: Trigger): Promise<TriggerDetailView> {
+    return {
+      ...(await this.triggerSummary(trigger)),
+      kind_config: trigger.kind_config,
+      pending_scheduled_at: trigger.pending_scheduled_at,
+    };
+  }
+
+  private emitTriggerChanged(triggerId: string): void {
+    this.options.emitSse({ type: 'trigger.changed', triggerId, at: this.triggerNow() });
+  }
+
+  private validateTriggerKindConfig(
+    kind: Trigger['kind'],
+    kindConfig: TriggerKindConfig,
+  ): { next_fire_at?: string | null; cron?: string } {
+    const definition = this.triggerKinds.get(kind);
+    if (!definition) throw preconditionFailed(`unknown trigger kind: ${kind}`);
+    const rawConfig = kind === 'schedule' ? kindConfig.schedule : kindConfig.github;
+    const parsed = definition.configSchema.safeParse(rawConfig);
+    if (!parsed.success) {
+      throw badRequest('trigger validation failed', { errors: parsed.error.issues });
+    }
+    const validation = definition.validate(parsed.data as never, { now: this.triggerNow() });
+    if (!validation.ok) {
+      const first = validation.errors?.[0];
+      throw preconditionFailed(first?.message ?? 'trigger configuration is invalid', {
+        field: `kind_config.${first?.field ?? kind}`,
+        reason: first?.reason ?? 'invalid_config',
+      });
+    }
+    return {
+      ...(validation.next_fire_at !== undefined ? { next_fire_at: validation.next_fire_at } : {}),
+      ...(validation.cron !== undefined ? { cron: validation.cron } : {}),
+    };
+  }
+
+  private async assertTriggerTarget(target: Trigger['target']): Promise<void> {
+    const exists =
+      (await this.triggerTargetName(target.type, target.id)) !== null;
+    if (!exists) {
+      throw preconditionFailed('The saved target no longer exists. Pick another.', {
+        field: 'target.id',
+        reason: 'target_missing',
+      });
+    }
+  }
+
+  private assertKindConfigMatchesKind(kind: Trigger['kind'], kindConfig: TriggerKindConfig): void {
+    const hasSchedule = kindConfig.schedule !== undefined;
+    const hasGithub = kindConfig.github !== undefined;
+    const matches = kind === 'schedule' ? hasSchedule && !hasGithub : hasGithub && !hasSchedule;
+    if (!matches) {
+      throw preconditionFailed('kind_config must contain exactly the selected trigger kind', {
+        field: 'kind_config',
+        reason: 'kind_mismatch',
+      });
+    }
+  }
+
+  async listTriggers(): Promise<TriggerSummaryView[]> {
+    const triggers = await this.triggers.list();
+    const out: TriggerSummaryView[] = [];
+    for (const trigger of triggers) out.push(await this.triggerSummary(trigger));
+    return out;
+  }
+
+  async getTrigger(id: string): Promise<TriggerDetailView> {
+    return this.triggerDetail(await this.triggers.get(id));
+  }
+
+  async createTrigger(input: unknown): Promise<TriggerDetailView> {
+    const parsed = triggerCreateSchema.parse(input) as TriggerCreateInput;
+    this.assertKindConfigMatchesKind(parsed.kind, parsed.kind_config);
+    const validation = this.validateTriggerKindConfig(parsed.kind, parsed.kind_config);
+    await this.assertTriggerTarget(parsed.target);
+    let trigger = await this.triggers.create({
+      name: parsed.name,
+      description: parsed.description,
+      kind: parsed.kind,
+      kind_config: parsed.kind_config,
+      target: parsed.target,
+      enabled: parsed.enabled,
+    });
+    if (trigger.kind === 'schedule' && trigger.enabled) {
+      trigger = await this.triggers.setRuntimeState(trigger.id, {
+        next_fire_at: validation.next_fire_at ?? null,
+      });
+    }
+    this.emitTriggerChanged(trigger.id);
+    this.triggerScheduler.wake();
+    return this.triggerDetail(trigger);
+  }
+
+  async updateTrigger(
+    id: string,
+    input: unknown,
+    expectedRevision: number,
+  ): Promise<TriggerDetailView> {
+    const parsed = triggerUpdateSchema.parse(input) as TriggerUpdateInput;
+    this.assertKindConfigMatchesKind(parsed.kind, parsed.kind_config);
+    const validation = this.validateTriggerKindConfig(parsed.kind, parsed.kind_config);
+    await this.assertTriggerTarget(parsed.target);
+    const updated = await this.triggers.update(
+      id,
+      {
+        name: parsed.name,
+        description: parsed.description,
+        kind: parsed.kind,
+        kind_config: parsed.kind_config,
+        target: parsed.target,
+      },
+      expectedRevision,
+    );
+    const nextFireAt =
+      updated.kind === 'schedule' && updated.enabled
+        ? validation.next_fire_at ?? null
+        : null;
+    const trigger = await this.triggers.setRuntimeState(id, {
+      next_fire_at: nextFireAt,
+      pending_scheduled_at: null,
+    });
+    this.emitTriggerChanged(id);
+    this.triggerScheduler.wake();
+    return this.triggerDetail(trigger);
+  }
+
+  async deleteTrigger(id: string, expectedRevision: number): Promise<void> {
+    await this.triggers.remove(id, expectedRevision);
+    await this.triggerActivity.deleteTrigger(id);
+    this.emitTriggerChanged(id);
+  }
+
+  async setTriggerEnabled(
+    id: string,
+    enabled: boolean,
+    expectedRevision: number,
+  ): Promise<TriggerDetailView> {
+    const current = await this.triggers.get(id);
+    if (current.revision !== expectedRevision) {
+      throw new AppError(
+        'revision_conflict',
+        'trigger revision mismatch',
+        { expected: expectedRevision, actual: current.revision },
+        412,
+      );
+    }
+    // Validate (and compute the next run) *before* writing, so a rejected
+    // resume leaves `enabled` and `revision` untouched.
+    let next: string | null = null;
+    if (enabled && current.kind === 'schedule') {
+      const config = current.kind_config.schedule;
+      if (config) {
+        const compiled = compileSchedule(config);
+        if (!compiled.ok) {
+          throw preconditionFailed(compiled.message, {
+            field: `kind_config.${compiled.field}`,
+            reason: compiled.reason,
+          });
+        }
+        next = nextFireAt(compiled.cron, config.timezone, this.triggerNow());
+        if (next === null) {
+          throw preconditionFailed('This expression never runs.', {
+            field: 'kind_config.schedule.cron',
+            reason: 'never_runs',
+          });
+        }
+      }
+    }
+    // `setEnabled(false)` already clears `next_fire_at` / `pending_scheduled_at`.
+    let trigger = await this.triggers.setEnabled(id, enabled, expectedRevision);
+    if (enabled && next !== null) {
+      trigger = await this.triggers.setRuntimeState(id, { next_fire_at: next });
+    }
+    this.emitTriggerChanged(id);
+    this.triggerScheduler.wake();
+    return this.triggerDetail(trigger);
+  }
+
+  async runTriggerNow(
+    id: string,
+    expectedRevision: number,
+  ): Promise<{ project_id: string; activity: TriggerActivityView }> {
+    const trigger = await this.triggers.get(id);
+    if (trigger.revision !== expectedRevision) {
+      throw new AppError('revision_conflict', 'trigger revision mismatch', {
+        expected: expectedRevision,
+        actual: trigger.revision,
+      }, 412);
+    }
+    const at = this.triggerNow();
+    const dedupeKey = `manual:${at}:${Math.random().toString(36).slice(2, 8)}`;
+    const result = await this.triggerRunner.run({
+      trigger,
+      source: 'manual',
+      dedupeKey,
+      at,
+      reasonPrefix: 'Manual run · ',
+      skipOverlap: true,
+      skipRateLimit: true,
+    });
+    if (result.outcome === 'failed' || !result.projectId || !result.activity) {
+      throw preconditionFailed(result.reason ?? 'Could not start a run.', {
+        activity_id: result.activity?.id ?? null,
+      });
+    }
+    this.emitTriggerChanged(id);
+    this.options.emitSse({ type: 'project.changed', projectId: result.projectId, at });
+    return { project_id: result.projectId, activity: this.activityView(result.activity) };
+  }
+
+  async listTriggerActivity(
+    id: string,
+    options: {
+      limit?: number;
+      offset?: number;
+      view?: TriggerActivityViewFilter;
+      order?: TriggerActivityOrder;
+    } = {},
+  ): Promise<TriggerActivityPage> {
+    await this.triggers.get(id);
+    const view = triggerActivityViewSchema.parse(options.view ?? 'all');
+    const order = triggerActivityOrderSchema.parse(options.order ?? 'desc');
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 500);
+    const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+    const rows = (await this.triggerActivity.list(id)).filter((row) => {
+      if (view === 'created') return row.outcome === 'created';
+      if (view === 'not_run') return row.project_id === null;
+      return true;
+    });
+    const ordered = order === 'desc' ? [...rows].reverse() : rows;
+    const total = ordered.length;
+    const slice = ordered.slice(offset, offset + limit);
+    return {
+      activity: slice.map((row) => this.activityView(row)),
+      total,
+      limit,
+      offset,
+      has_more: offset + slice.length < total,
+    };
+  }
+
+  async previewSchedule(input: { schedule: ScheduleTriggerConfig }): Promise<TriggerPreviewResponse> {
+    const schedule = input.schedule;
+    const compiled = compileSchedule(schedule);
+    if (!compiled.ok) {
+      throw preconditionFailed(compiled.message, {
+        field: `kind_config.${compiled.field}`,
+        reason: compiled.reason,
+      });
+    }
+    const summary = describeSchedule(schedule, compiled.cron);
+    const next = nextFireAt(compiled.cron, schedule.timezone, this.triggerNow());
+    return {
+      next_fire_at: next,
+      never_runs: next === null,
+      schedule_cron: compiled.cron,
+      summary,
+    };
+  }
+
+  async ingestGithubDelivery(input: GitHubDeliveryInput): Promise<GitHubIngressResult> {
+    return this.githubIngress.handle(input);
+  }
+
+  /** Deterministic GitHub evaluation: dedupe → paused → event/action → filters → runner. */
+  private async evaluateGithubDelivery(input: {
+    deliveryId: string;
+    event: string;
+    action: string | null;
+    repository: string;
+    summary: GithubEventSummary;
+    receivedAt: string;
+  }): Promise<{ evaluated: number; results: TriggerRunResult[] }> {
+    const triggers = (await this.triggers.list()).filter(
+      (trigger) =>
+        trigger.kind === 'github' && trigger.kind_config.github?.repository === input.repository,
+    );
+    if (triggers.length === 0) return { evaluated: 0, results: [] };
+    const results: TriggerRunResult[] = [];
+    for (const trigger of triggers) {
+      const config = trigger.kind_config.github!;
+      const record = async (
+        outcome: TriggerActivityOutcome,
+        reason: string,
+      ): Promise<void> => {
+        await this.triggerActivity.append({
+          trigger_id: trigger.id,
+          outcome,
+          reason,
+          source: 'github',
+          dedupe_key: input.deliveryId,
+          delivery_id: input.deliveryId,
+          at: input.receivedAt,
+        });
+        results.push({ outcome, reason, projectId: null, activity: null });
+      };
+      // a. dedupe (the ingress owns the claim for GitHub deliveries)
+      const claimed = await this.triggerActivity.claim(trigger.id, input.deliveryId);
+      if (!claimed) {
+        await record('duplicate', `Delivery ${input.deliveryId} was already processed.`);
+        this.emitTriggerChanged(trigger.id);
+        continue;
+      }
+      // b. disabled
+      if (!trigger.enabled) {
+        await record('paused', 'Trigger is paused.');
+        this.emitTriggerChanged(trigger.id);
+        continue;
+      }
+      // c. event / action
+      if (config.event !== input.event) {
+        await record(
+          'filtered',
+          `Event "${input.event}" did not match "${githubEventLabel(config.event)}".`,
+        );
+        this.emitTriggerChanged(trigger.id);
+        continue;
+      }
+      if (config.action !== null && input.action !== config.action) {
+        await record(
+          'filtered',
+          `Action "${input.action ?? ''}" did not match "${config.action}".`,
+        );
+        this.emitTriggerChanged(trigger.id);
+        continue;
+      }
+      // d. filters (AND)
+      const filterResult = evaluateGitHubFilters(config.filters, input.summary);
+      if (!filterResult.matched && filterResult.failed) {
+        const filter = config.filters[filterResult.failed.index];
+        await record(
+          'filtered',
+          `Filter "${filter ? describeFilter(filter) : filterResult.failed.field}" did not match.`,
+        );
+        this.emitTriggerChanged(trigger.id);
+        continue;
+      }
+      // e. shared runner path
+      const result = await this.triggerRunner.run({
+        trigger,
+        source: 'github',
+        dedupeKey: input.deliveryId,
+        at: input.receivedAt,
+        github: input.summary,
+        skipClaim: true,
+      });
+      results.push(result);
+      this.emitTriggerChanged(trigger.id);
+      if (result.projectId) {
+        this.options.emitSse({
+          type: 'project.changed',
+          projectId: result.projectId,
+          at: this.triggerNow(),
+        });
+      }
+    }
+    return { evaluated: triggers.length, results };
+  }
+
+  /** Attribute an unverified delivery to matching triggers without storing its content. */
+  private async attributeRejectedDelivery(
+    deliveryId: string,
+    repository: string,
+    reason: string,
+  ): Promise<void> {
+    const triggers = (await this.triggers.list()).filter(
+      (trigger) =>
+        trigger.kind === 'github' && trigger.kind_config.github?.repository === repository,
+    );
+    for (const trigger of triggers) {
+      await this.triggerActivity.append({
+        trigger_id: trigger.id,
+        outcome: 'failed',
+        reason,
+        source: 'github',
+        dedupe_key: null,
+        delivery_id: deliveryId,
+        at: this.triggerNow(),
+      });
+      this.emitTriggerChanged(trigger.id);
+    }
   }
 
   getConfig(): AppConfig {

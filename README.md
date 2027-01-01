@@ -710,25 +710,28 @@ In a gate consultation the coordinator submits one decision:
 | `{"action":"retry","target_agent_id":"…","reason":"…"}` | Sends an upstream AI agent back: `applyRetry` resets that target and every reachable downstream (including the asking node), starts a new round, and injects the reason into the target's next prompt (`## Recovery instruction`). |
 | `{"action":"noop","reason":"…"}` | No automatic action: the node stays `awaiting_gate` and waits for the owner. |
 
-Returns are bounded per workflow segment by `gate.max_returns` (persisted as `returns` in
-`progress/loops.yaml`, with `gate_consultations` counting consultations). A retry target
-must be an upstream ancestor of the asking node in the same segment, have an AI worker, have
-already run, not be running, and not be blocked by a human Reject/Stop/Cancel lock. Once the
+Returns are bounded per triggering agent by `gate.max_returns` (persisted per triggering
+agent id as `gate_returns` in `progress/loops.yaml`, with `gate_consultations` counting
+consultations). Every agent that triggers a return has its own quota, so exhausting one
+agent's returns does not block another agent's returns. A retry target must be an upstream
+ancestor of the asking node in the same segment, have an AI worker, have already run, not be
+running, and not be blocked by a human Reject/Stop/Cancel lock. Once the triggering agent's
 return limit is reached, a retry is not applied: the node stays `awaiting_gate` with
 `agent.gate.blocked_reason`, a `gate_blocked` Inbox item appears, and the owner chooses one of
-three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return and consult
-again), or `stop-gate` (fail the node as `aborted_by_owner`; it and its ancestors become human
-locked). A coordinator that fails, times out, makes no decision, or picks an invalid target
-also stops the gate and waits for the owner instead of silently passing. The same applies
-after a service restart that interrupts a consultation.
+three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return to that
+triggering agent and consult again), or `stop-gate` (fail the node as `aborted_by_owner`; it
+and its ancestors become human locked). A coordinator that fails, times out, makes no
+decision, or picks an invalid target also stops the gate and waits for the owner instead of
+silently passing. The same applies after a service restart that interrupts a consultation.
 
 Gate consultations count toward `loop.coordinator_calls` / `loop.coordinator_tokens` (the
 loop-wide budget) but not toward the per-agent failure episode `coordinator.calls`. Entering
-the next `loop` iteration resets `returns`, `gate_consultations`, and the reopen bonus.
+the next `loop` iteration resets `gate_returns`, `gate_consultations`, and
+`gate_return_bonus`.
 Events `agent.gate.requested` / `returned` / `proceeded` / `blocked` keep only references and
 a short reason excerpt (`reason_excerpt` ≤ 200 characters). The project page shows each
-enabled gate's returns, consultations, and blocked nodes with the three owner buttons; the
-workflow editor exposes the gate switch and return limit.
+enabled gate's per-agent returns, consultations, and blocked nodes with the three owner
+buttons; the workflow editor exposes the gate switch and return limit.
 
 ## Workflow-level loops
 
@@ -756,8 +759,8 @@ segment are aborted, running agents fail with `loop_stopped`, open questions are
 further iteration starts, and handoffs stay held. An owner retry in that segment clears the
 stop and resumes the current iteration. Loop state is stored in `progress/loops.yaml`;
 existing projects without a loop state file are treated as `count = 1`. A workflow's
-coordinator gate counters (`returns`, `gate_consultations`, `return_bonus`) are reset when
-the loop advances to its next iteration.
+coordinator gate counters (`gate_returns`, `gate_consultations`, `gate_return_bonus`) are
+reset when the loop advances to its next iteration.
 
 ## Agent questions (v0.5 extension)
 
@@ -1264,6 +1267,46 @@ current revision. `GET /api/workflows/:id` returns the reference entry plus its 
 agents; `GET /api/blueprints/:id` returns the reference entry plus resolved workflows and
 agents. Authoring libraries are edited as current definitions; projects
 always keep their own compiled snapshot.
+
+## Triggers (schedules and GitHub events)
+
+A trigger is a first-class workspace library entry
+(`<workspace>/triggers/<id>.yaml`): one trigger source (`kind`) + one target
+(workflow or blueprint) + one config state (`enabled`). Firing a trigger creates
+a project from its target and starts it through the same `createProject` +
+`startProject` path the manual flow uses; triggered projects still wait for the
+owner exactly like any other project.
+
+- Kinds: `schedule` (five-field cron in an IANA time zone, compiled from the
+  editor presets) and `github` (deterministic repository / event / action /
+  filter matching). New sources are a new `TriggerKindDefinition`.
+- Storage: `triggers/<id>.yaml` (definition + `next_fire_at`),
+  `triggers-activity/events/<id>.jsonl` (one activity row per decision) and
+  `triggers-activity/claims/<id>/*` (idempotency claims). All of it is plain
+  files; a coordinator restart rebuilds the schedule from disk.
+- A trigger run goes through `TriggerRunner`: claim → overlap policy → hourly
+  limit → target check → create project → (GitHub) event file → start → record
+  activity. `queue one run` uses a single slot (`pending_scheduled_at`).
+- GitHub events: `inputs/trigger-event.json` is written into the project as a
+  read-only, untrusted data file. It is produced by the system path
+  (`ProjectFiles.writeSystemFile`) and cannot be overwritten through the project
+  files API or agent tools. The workflow entry agent may declare
+  `inputs: [{ path: "inputs/trigger-event.json", required: false }]` to read it
+  with `readInput`; without a declaration `readInput` throws `not_declared` and
+  the agent can still read it with `readArtifact`.
+- No inbound GitHub transport is registered yet: `GitHubTriggerIngress.handle()`
+  is the single ingress entry point, `receives_events` stays `false` and the UI
+  shows `Not receiving events` instead of any webhook URL.
+- Operational switches: `BROOK_TRIGGERS_DISABLED=1` keeps the definitions but
+  never starts the scheduler, `BROOK_TRIGGER_TICK_MS` (default 15000) and
+  `BROOK_TRIGGER_MISSED_GRACE_MS` (default 120000) tune evaluation.
+
+Endpoints: `GET/POST /api/triggers`, `POST /api/triggers/preview-schedule`,
+`GET/PUT/DELETE /api/triggers/:id`, `POST /api/triggers/:id/pause`,
+`POST /api/triggers/:id/resume`, `POST /api/triggers/:id/run-now`,
+`GET /api/triggers/:id/activity`. Every write requires `If-Match` with the
+current revision (a stale revision answers `412`), and `trigger.changed` is
+broadcast over the existing SSE stream.
 
 ## Testing and verification
 

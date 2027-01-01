@@ -150,7 +150,11 @@ export const DEFAULT_COORDINATOR_MAX_CALLS = 3;
 /** Hard upper bound for a workflow-level loop count. */
 export const MAX_LOOP_COUNT = 1000;
 
-/** Default number of gate returns (send-backs) allowed in one segment. */
+/**
+ * Default gate return (send-back) limit for each triggering agent. Every
+ * agent that triggers a return has its own quota; the authoritative used/bonus
+ * counters live in `loops.yaml` as `gate_returns` / `gate_return_bonus`.
+ */
 export const DEFAULT_GATE_MAX_RETURNS = 3;
 
 /** Hard upper bound for the coordinator gate return budget. */
@@ -165,9 +169,14 @@ export const MAX_GATE_RETURNS = 20;
 export const coordinatorGateSchema = z.object({
   enabled: z.boolean().default(false),
   /**
-   * Maximum number of accepted returns in this segment. Only the number shape
-   * is parsed here; the allowed range is checked by
-   * `validateWorkflowDefinition()` so violations report `gate_max_returns_invalid`.
+   * Per triggering agent return limit: the base number of accepted returns
+   * each agent that asks the coordinator to send an upstream agent back may
+   * use. Each triggering agent also gets its own reopen bonus, so the
+   * effective limit is `max_returns + gate_return_bonus[agentId]` with the
+   * authoritative counters kept in `loops.yaml` (`gate_returns` /
+   * `gate_return_bonus`). Only the number shape is parsed here; the allowed
+   * range is checked by `validateWorkflowDefinition()` so violations report
+   * `gate_max_returns_invalid`.
    */
   max_returns: z.number().default(DEFAULT_GATE_MAX_RETURNS),
 });

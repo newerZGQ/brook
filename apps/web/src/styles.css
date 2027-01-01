@@ -2570,10 +2570,6 @@ textarea:focus {
     justify-content: flex-start;
   }
 
-  .page-actions > .button {
-    flex: 1 1 auto;
-  }
-
   .card {
     padding: 14px;
     margin-bottom: 14px;
@@ -3615,4 +3611,374 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+
+/* ---------------------------------------------------------------------------
+   Triggers
+   --------------------------------------------------------------------------- */
+
+.trigger-page .page-header h1 {
+  overflow-wrap: anywhere;
+}
+
+.banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.trigger-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.trigger-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.trigger-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.next-run {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.trigger-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.trigger-card .card-head {
+  align-items: center;
+}
+
+.trigger-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.status-icon.tone-green {
+  color: var(--green);
+}
+
+.status-icon.tone-red {
+  color: var(--red);
+}
+
+.status-icon.tone-amber {
+  color: var(--amber);
+}
+
+.status-icon.tone-muted {
+  color: var(--muted);
+}
+
+.outcome {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.activity-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.activity-table th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 650;
+  padding: 4px 10px 6px 0;
+}
+
+.activity-table td {
+  vertical-align: top;
+  padding: 8px 10px 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.activity-reason {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.activity-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-foot {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.config-rows {
+  display: grid;
+  gap: 10px;
+}
+
+.config-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  font-size: 13px;
+}
+
+.config-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.config-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.config-value > a {
+  overflow-wrap: anywhere;
+}
+
+.github-filters-list {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.overflow-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.overflow-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 190px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.overflow-menu-list.align-left {
+  right: auto;
+  left: 0;
+}
+
+.overflow-menu-list[hidden] {
+  display: none;
+}
+
+.overflow-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.overflow-menu-item:hover,
+.overflow-menu-item:focus-visible {
+  background: var(--surface-2);
+}
+
+.overflow-menu-item.separated {
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 8px 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+}
+
+.overflow-menu-item.danger {
+  color: var(--red);
+}
+
+.trigger-form {
+  display: grid;
+  gap: 14px;
+  max-width: 780px;
+}
+
+.trigger-fieldset,
+.target-fieldset,
+.kind-fieldset,
+.filters-fieldset {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 0;
+  background: var(--surface);
+}
+
+.trigger-fieldset legend,
+.target-fieldset legend,
+.kind-fieldset legend,
+.filters-fieldset legend {
+  font-weight: 650;
+  font-size: 13px;
+  padding: 0 6px;
+}
+
+.filter-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.filter-row:first-of-type {
+  border-top: 0;
+}
+
+.filter-row-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.filter-row-controls > input,
+.filter-row-controls > select {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.next-run-preview {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.advanced-scheduling summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+@media (max-width: 760px) {
+  .trigger-page .page-header h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .config-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .filter-row-controls > input,
+  .filter-row-controls > select {
+    flex: 1 1 100%;
+  }
+
+  .overflow-menu-item {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 900px) {
+  .activity-table td {
+    padding: 4px 0;
+    border-top: 0;
+  }
+
+  .activity-table td .activity-reason,
+  .activity-table td .activity-project {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .activity-table {
+    display: block;
+    width: 100%;
+  }
+}
+
+/* Touch targets: every control on the trigger pages reaches 44x44 on narrow
+   viewports and on coarse pointers (`UI-R-33` / `UI-R-114` / `UI-R-116`). */
+@media (max-width: 760px), (pointer: coarse) {
+  .trigger-page .button,
+  .trigger-page .icon-button,
+  .trigger-page select,
+  .trigger-page input,
+  .trigger-page textarea,
+  .trigger-page summary,
+  .trigger-page .link-button {
+    min-height: 44px;
+  }
+
+  .trigger-page .icon-button {
+    min-width: 44px;
+  }
+
+  .trigger-page input,
+  .trigger-page select,
+  .trigger-page textarea {
+    font-size: 16px;
+  }
+
+  .overflow-menu-item {
+    min-height: 44px;
+  }
 }

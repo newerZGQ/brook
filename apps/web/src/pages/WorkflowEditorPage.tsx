@@ -766,7 +766,7 @@ export function WorkflowEditorPage() {
                 </Field>
                 <Field
                   label="Maximum returns"
-                  hint={`How many times the coordinator may send an upstream agent back in this workflow. 1–${MAX_GATE_RETURNS}, default ${DEFAULT_GATE_MAX_RETURNS}.`}
+                  hint={`How many times each agent that triggers a return may send an upstream agent back. 1–${MAX_GATE_RETURNS}, default ${DEFAULT_GATE_MAX_RETURNS}.`}
                 >
                   <input
                     type="number"

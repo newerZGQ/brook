@@ -19,8 +19,17 @@ import type {
   NotificationTestResult,
   ProjectEvent,
   WorkflowDefinition,
+  TriggerSummaryView,
+  TriggerDetailView,
+  TriggerActivityView,
+  TriggerActivityPage,
+  TriggerPreviewResponse,
+  ScheduleTriggerConfig,
+  TriggerCreateBody,
+  TriggerUpdateBody,
+  TriggerListMeta,
 } from '@brook/contracts';
-import { api } from './api';
+import { api, ApiClientError } from './api';
 import { workspaceEpochStore } from './workspace';
 import type {
   AgentModelsResponse,
@@ -517,4 +526,176 @@ export function useGlobalStream(): void {
       source?.close();
     };
   }, [queryClient]);
+}
+
+
+// ---------------------------------------------------------------------------
+// Triggers
+// ---------------------------------------------------------------------------
+
+export interface TriggerListResponse {
+  triggers: TriggerSummaryView[];
+  meta: TriggerListMeta;
+}
+
+export function useTriggers() {
+  return useQuery({
+    queryKey: ['triggers'],
+    queryFn: () => api<TriggerListResponse>('/api/triggers'),
+  });
+}
+
+export function useTrigger(id: string) {
+  return useQuery({
+    queryKey: ['trigger', id],
+    queryFn: () => api<TriggerDetailView>(`/api/triggers/${encodeURIComponent(id)}`),
+    enabled: !!id,
+  });
+}
+
+export function useTriggerActivity(
+  id: string,
+  params: { view: 'all' | 'created' | 'not_run'; limit: number; offset: number },
+) {
+  return useQuery({
+    queryKey: ['trigger-activity', id, params.view, params.limit, params.offset],
+    queryFn: () =>
+      api<TriggerActivityPage>(
+        `/api/triggers/${encodeURIComponent(id)}/activity?view=${params.view}&limit=${params.limit}&offset=${params.offset}`,
+      ),
+    enabled: !!id,
+  });
+}
+
+export interface SchedulePreviewState {
+  data?: TriggerPreviewResponse;
+  error?: unknown;
+  isFetching: boolean;
+  /** The server could not answer (5xx / 400 shape errors / offline). */
+  unavailable: boolean;
+  /** Field-level validation error from a 422 response, when present. */
+  fieldError: { field: string; reason: string | null; message: string } | null;
+}
+
+export function useSchedulePreview(schedule: ScheduleTriggerConfig | null): SchedulePreviewState {
+  const [debounced, setDebounced] = useState<ScheduleTriggerConfig | null>(schedule);
+  useEffect(() => {
+    if (schedule === null) {
+      setDebounced(null);
+      return undefined;
+    }
+    const handle = setTimeout(() => setDebounced(schedule), 300);
+    return () => clearTimeout(handle);
+  }, [schedule]);
+  const query = useQuery({
+    queryKey: ['trigger-preview', JSON.stringify(debounced)],
+    queryFn: () =>
+      api<TriggerPreviewResponse>('/api/triggers/preview-schedule', {
+        method: 'POST',
+        body: { schedule: debounced },
+      }),
+    enabled: debounced !== null,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: (previous) => previous,
+  });
+  const error = query.error;
+  const fieldError =
+    error instanceof ApiClientError && error.status === 422 && (error.details as { field?: unknown })?.field
+      ? {
+          field: String((error.details as { field: unknown }).field),
+          reason: ((error.details as { reason?: unknown }).reason as string | undefined) ?? null,
+          message: error.message,
+        }
+      : null;
+  const unavailable =
+    Boolean(error) && !(error instanceof ApiClientError && error.status === 422);
+  return {
+    ...(query.data ? { data: query.data } : {}),
+    ...(error ? { error } : {}),
+    isFetching: query.isFetching,
+    unavailable,
+    fieldError,
+  };
+}
+
+export function useCreateTrigger() {
+  const queryClient = useQueryClient();
+  return useMutation<TriggerDetailView, ApiClientError, TriggerCreateBody>({
+    mutationFn: (body) =>
+      api<TriggerDetailView>('/api/triggers', { method: 'POST', body }),
+    onSuccess: (view) => {
+      void queryClient.invalidateQueries({ queryKey: ['triggers'] });
+      void queryClient.invalidateQueries({ queryKey: ['trigger', view.id] });
+    },
+  });
+}
+
+export function useUpdateTrigger(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation<TriggerDetailView, ApiClientError, TriggerUpdateBody & { revision: number }>({
+    mutationFn: ({ revision, ...body }) =>
+      api<TriggerDetailView>(`/api/triggers/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body,
+        ifMatch: revision,
+      }),
+    onSuccess: (view) => {
+      void queryClient.invalidateQueries({ queryKey: ['triggers'] });
+      void queryClient.invalidateQueries({ queryKey: ['trigger', view.id] });
+    },
+  });
+}
+
+export function useSetTriggerEnabled(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation<TriggerDetailView, ApiClientError, { enabled: boolean; revision: number }>({
+    mutationFn: ({ enabled, revision }) =>
+      api<TriggerDetailView>(
+        `/api/triggers/${encodeURIComponent(id)}/${enabled ? 'resume' : 'pause'}`,
+        { method: 'POST', body: {}, ifMatch: revision },
+      ),
+    onSuccess: (view) => {
+      void queryClient.invalidateQueries({ queryKey: ['triggers'] });
+      void queryClient.invalidateQueries({ queryKey: ['trigger', view.id] });
+    },
+  });
+}
+
+export function useDeleteTrigger() {
+  const queryClient = useQueryClient();
+  return useMutation<{ ok: true }, ApiClientError, { id: string; revision: number }>({
+    mutationFn: ({ id, revision }) =>
+      api<{ ok: true }>(`/api/triggers/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        body: {},
+        ifMatch: revision,
+      }),
+    onSuccess: (_result, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['triggers'] });
+      void queryClient.removeQueries({ queryKey: ['trigger', variables.id] });
+      void queryClient.removeQueries({ queryKey: ['trigger-activity', variables.id] });
+    },
+  });
+}
+
+export function useRunTriggerNow(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { project_id: string; activity: TriggerActivityView },
+    ApiClientError,
+    { revision: number }
+  >({
+    mutationFn: ({ revision }) =>
+      api<{ project_id: string; activity: TriggerActivityView }>(
+        `/api/triggers/${encodeURIComponent(id)}/run-now`,
+        { method: 'POST', body: {}, ifMatch: revision },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['triggers'] });
+      void queryClient.invalidateQueries({ queryKey: ['trigger', id] });
+      void queryClient.invalidateQueries({ queryKey: ['trigger-activity', id] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+  });
 }

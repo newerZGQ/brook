@@ -19,6 +19,7 @@ import {
   FsWorkspaceProbe,
   gateForAgent,
   gateMaxReturns,
+  gateReturnsForAgent,
   hasAutomatedWorker,
   isHumanLocked,
   segmentOfAgent,
@@ -88,8 +89,18 @@ export interface AgentDetail {
   } | null;
   gate: {
     enabled: boolean;
+    /** Returns this agent already triggered as a requester in this iteration. */
     returns: number;
+    /** Effective return limit for this agent as a requester (`max_returns` + its bonus). */
     maxReturns: number;
+    /**
+     * Snapshot saved on this agent's own gate state (`state.gate.returns`):
+     * the return that sent it back when `role === 'target'`. Null when the
+     * agent carries no gate snapshot.
+     */
+    snapshotReturns: number | null;
+    /** Snapshot saved on this agent's own gate state (`state.gate.max_returns`). */
+    snapshotMaxReturns: number | null;
     consultations: number;
     role: 'requester' | 'target' | null;
     peerAgentId: string | null;
@@ -306,8 +317,12 @@ export async function buildAgentDetail(
     gate: gateInfo
       ? {
           enabled: gateInfo.enabled,
-          returns: loop?.returns ?? 0,
-          maxReturns: gateInfo.enabled ? gateMaxReturns(gateInfo.coordinator, loop) : 0,
+          returns: gateReturnsForAgent(loop, agentId),
+          maxReturns: gateInfo.enabled
+            ? gateMaxReturns(gateInfo.coordinator, agentId, loop)
+            : 0,
+          snapshotReturns: state.gate?.returns ?? null,
+          snapshotMaxReturns: state.gate?.max_returns ?? null,
           consultations: loop?.gate_consultations ?? 0,
           role: state.gate?.role ?? null,
           peerAgentId: state.gate?.peer_agent_id ?? null,
