@@ -305,7 +305,11 @@ p:last-child {
   bottom: 64px;
   z-index: 70;
   width: min(380px, calc(100vw - 24px));
-  max-height: min(70vh, 560px);
+  /* Tall enough for all 10 destinations plus the workspace switcher footer
+     (~590px of content) so the panel never needs an inner scrollbar: the panel
+     sits 64px above the bottom edge, leaving an 8px gap to the top edge at a
+     720px-tall viewport. Short viewports still scroll instead of overflowing. */
+  max-height: min(calc(100dvh - 72px), 720px);
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -330,7 +334,9 @@ p:last-child {
   right: 0;
   bottom: 0;
   width: 100%;
-  max-height: 82vh;
+  /* Narrow sheet: keep 10% of the scrim visible, but never taller than the
+     content needs. */
+  max-height: min(90dvh, 720px);
   border-radius: 14px 14px 0 0;
 }
 
