@@ -4,6 +4,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api';
 import { useBlueprints, useProjects, useWorkflows } from '../hooks';
 import {
+  ChoiceGroup,
+  ChoiceOption,
   EmptyState,
   ErrorBanner,
   Field,
@@ -130,28 +132,24 @@ export function ProjectsPage() {
               autoFocus
             />
           </Field>
-          <Field label="Start from">
-            <div className="button-row">
-              <label className="checkbox">
-                <input
-                  type="radio"
-                  checked={sourceKind === 'blueprint'}
-                  disabled={blueprintList.length === 0}
-                  onChange={() => setSourceKind('blueprint')}
-                />
-                Blueprint
-              </label>
-              <label className="checkbox">
-                <input
-                  type="radio"
-                  checked={sourceKind === 'workflow'}
-                  disabled={workflowList.length === 0}
-                  onChange={() => setSourceKind('workflow')}
-                />
-                Single workflow
-              </label>
-            </div>
-          </Field>
+          <ChoiceGroup label="Start from">
+            <ChoiceOption
+              name="project-source"
+              checked={sourceKind === 'blueprint'}
+              disabled={blueprintList.length === 0}
+              onChange={() => setSourceKind('blueprint')}
+            >
+              Blueprint
+            </ChoiceOption>
+            <ChoiceOption
+              name="project-source"
+              checked={sourceKind === 'workflow'}
+              disabled={workflowList.length === 0}
+              onChange={() => setSourceKind('workflow')}
+            >
+              Single workflow
+            </ChoiceOption>
+          </ChoiceGroup>
           {sourceKind === 'blueprint' ? (
             <Field
               label="Blueprint"

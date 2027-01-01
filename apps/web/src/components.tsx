@@ -1,4 +1,10 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
 import { CloseIcon, IconButton, StatusIcon as ProjectStatusIcon } from './icons';
 import { useRegisterPageTitle } from './shell/pageTitle';
 import {
@@ -232,20 +238,122 @@ export function EmptyState({
   );
 }
 
+/**
+ * Label + control + supporting text. The error sits right under the control
+ * and the hint stays visible below it, so a format reminder is never lost at
+ * the moment a value turns invalid. Callers keep the field quiet until the
+ * owner actually edits or submits (no message on an untouched empty field:
+ * that used to appear on blur and push the next control out of a click).
+ */
 export function Field({
   label,
   hint,
+  error,
   children,
 }: {
   label: string;
-  hint?: string;
+  hint?: ReactNode;
+  error?: string | null;
   children: ReactNode;
 }) {
   return (
     <label className="field">
       <span className="field-label">{label}</span>
       {children}
+      {error && <span className="field-error">{error}</span>}
       {hint && <span className="field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+/**
+ * One titled block of a long form: the same surface as `.card`, but the title
+ * lives in normal flow (`h2` + description) instead of a fieldset `legend`,
+ * which painted on the block border and overlapped the first row of controls.
+ */
+export function FormSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="form-section">
+      <div className="form-section-head">
+        <h2>{title}</h2>
+        {description && <p className="form-section-description">{description}</p>}
+      </div>
+      <div className="form-section-body">{children}</div>
+    </section>
+  );
+}
+
+/**
+ * A block inside a `FormSection` (or another `FormGroup`), separated by a rule
+ * so that related controls sit together and unrelated ones are visibly apart.
+ */
+export function FormGroup({
+  title,
+  description,
+  children,
+}: {
+  title?: string;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  const headed = Boolean(title || description);
+  return (
+    <div className="form-group">
+      {headed && (
+        <div className="form-group-head">
+          {title && <h3>{title}</h3>}
+          {description && <p className="form-group-description">{description}</p>}
+        </div>
+      )}
+      <div className="form-group-body">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Radio/checkbox group. Carries the group semantics with `role="radiogroup"`
+ * and a visible label, so the options no longer borrow `.checkbox` (12px,
+ * nowrap) and the group has no legend to collide with.
+ */
+export function ChoiceGroup({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="choice-group" role="radiogroup" aria-label={label}>
+      <span className="field-label">{label}</span>
+      <div className="choice-row">{children}</div>
+      {hint && <span className="field-hint">{hint}</span>}
+    </div>
+  );
+}
+
+/** One option of a `ChoiceGroup`. Disabled options keep a readable label. */
+export function ChoiceOption({
+  children,
+  disabled,
+  ...input
+}: {
+  children: ReactNode;
+  disabled?: boolean;
+} & Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'children'>) {
+  return (
+    <label className={`choice${disabled ? ' disabled' : ''}`}>
+      <input type="radio" {...input} disabled={disabled} />
+      <span>{children}</span>
     </label>
   );
 }

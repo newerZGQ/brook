@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { GithubTriggerConfig, ScheduleTriggerConfig } from './types';
 import type { SchedulePreviewState } from './hooks';
-import { Field } from './components';
+import { Field, FormGroup } from './components';
 import { CloseIcon, PlusIcon } from './icons';
 import {
   OVERLAP_LABELS,
@@ -76,25 +76,41 @@ export function ScheduleFieldset({ value, onChange, preview, fieldErrors }: Sche
   }
 
   return (
-    <div className="trigger-fieldset">
-      <Field label="Frequency">
-        <select
-          value={value.preset}
-          onChange={(event) =>
-            update({ preset: event.target.value as ScheduleTriggerConfig['preset'] })
-          }
-        >
-          {Object.entries(SCHEDULE_PRESET_LABELS).map(([preset, label]) => (
-            <option key={preset} value={preset}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </Field>
+    <FormGroup>
+      <div className="field-row">
+        <Field label="Frequency">
+          <select
+            value={value.preset}
+            onChange={(event) =>
+              update({ preset: event.target.value as ScheduleTriggerConfig['preset'] })
+            }
+          >
+            {Object.entries(SCHEDULE_PRESET_LABELS).map(([preset, label]) => (
+              <option key={preset} value={preset}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Field>
 
-      {value.preset === 'hourly' && (
-        <>
-          <Field label="At minute">
+        {value.preset === 'weekly' && (
+          <Field label="Day of week" error={localErrors.weekday}>
+            <select
+              aria-label="Day of week"
+              value={value.weekday ?? 1}
+              onChange={(event) => update({ weekday: Number(event.target.value) })}
+            >
+              {WEEKDAY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+
+        {value.preset === 'hourly' && (
+          <Field label="At minute" error={localErrors.minute}>
             <select
               aria-label="At minute"
               value={value.minute ?? 0}
@@ -107,29 +123,10 @@ export function ScheduleFieldset({ value, onChange, preview, fieldErrors }: Sche
               ))}
             </select>
           </Field>
-          {localErrors.minute && <p className="field-error">{localErrors.minute}</p>}
-        </>
-      )}
+        )}
 
-      {value.preset === 'weekly' && (
-        <Field label="Day of week">
-          <select
-            aria-label="Day of week"
-            value={value.weekday ?? 1}
-            onChange={(event) => update({ weekday: Number(event.target.value) })}
-          >
-            {WEEKDAY_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-
-      {(value.preset === 'daily' || value.preset === 'weekly') && (
-        <>
-          <Field label="At time">
+        {(value.preset === 'daily' || value.preset === 'weekly') && (
+          <Field label="At time" error={localErrors.time}>
             <input
               type="time"
               aria-label="At time"
@@ -137,32 +134,32 @@ export function ScheduleFieldset({ value, onChange, preview, fieldErrors }: Sche
               onChange={(event) => update({ time: event.target.value })}
             />
           </Field>
-          {localErrors.time && <p className="field-error">{localErrors.time}</p>}
-        </>
-      )}
-
-      {value.preset === 'weekly' && localErrors.weekday && (
-        <p className="field-error">{localErrors.weekday}</p>
-      )}
+        )}
+      </div>
 
       {value.preset === 'custom' && (
-        <>
-          <Field label="Cron expression" hint="Five fields: minute hour day-of-month month day-of-week.">
-            <input
-              type="text"
-              aria-label="Cron expression"
-              placeholder="0 9 * * 1-5"
-              spellCheck={false}
-              autoCapitalize="off"
-              value={value.cron ?? ''}
-              onChange={(event) => update({ cron: event.target.value })}
-            />
-          </Field>
-          {localErrors.cron && <p className="field-error">{localErrors.cron}</p>}
-        </>
+        <Field
+          label="Cron expression"
+          hint="Five fields: minute hour day-of-month month day-of-week."
+          error={localErrors.cron}
+        >
+          <input
+            type="text"
+            aria-label="Cron expression"
+            placeholder="0 9 * * 1-5"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={value.cron ?? ''}
+            onChange={(event) => update({ cron: event.target.value })}
+          />
+        </Field>
       )}
 
-      <Field label="Time zone" hint="Schedules use this time zone, including daylight saving changes.">
+      <Field
+        label="Time zone"
+        hint="Schedules use this time zone, including daylight saving changes."
+        error={localErrors.timezone}
+      >
         <select
           aria-label="Time zone"
           value={value.timezone}
@@ -178,7 +175,6 @@ export function ScheduleFieldset({ value, onChange, preview, fieldErrors }: Sche
             ))}
         </select>
       </Field>
-      {localErrors.timezone && <p className="field-error">{localErrors.timezone}</p>}
 
       <p className="next-run-preview" role="status" aria-live="polite">
         {nextRunText}
@@ -186,48 +182,46 @@ export function ScheduleFieldset({ value, onChange, preview, fieldErrors }: Sche
 
       <details className="advanced-scheduling">
         <summary>Advanced scheduling</summary>
-        <Field
-          label="If a run is still active"
-          hint={
-            value.overlap === 'parallel'
-              ? 'Parallel runs create separate projects.'
-              : "Skipped runs are recorded in the trigger's activity."
-          }
-        >
-          <select
-            aria-label="If a run is still active"
-            value={value.overlap}
-            onChange={(event) =>
-              update({ overlap: event.target.value as ScheduleTriggerConfig['overlap'] })
+        <div className="field-row">
+          <Field
+            label="If a run is still active"
+            hint={
+              value.overlap === 'parallel'
+                ? 'Parallel runs create separate projects.'
+                : "Skipped runs are recorded in the trigger's activity."
             }
           >
-            {Object.entries(OVERLAP_LABELS).map(([overlap, label]) => (
-              <option key={overlap} value={overlap}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Max runs per hour" hint="Leave empty for no limit.">
-          <input
-            type="number"
-            aria-label="Max runs per hour"
-            min={1}
-            value={value.max_runs_per_hour ?? ''}
-            onChange={(event) =>
-              update({
-                max_runs_per_hour:
-                  event.target.value === '' ? null : Number(event.target.value),
-              })
-            }
-          />
-        </Field>
+            <select
+              aria-label="If a run is still active"
+              value={value.overlap}
+              onChange={(event) =>
+                update({ overlap: event.target.value as ScheduleTriggerConfig['overlap'] })
+              }
+            >
+              {Object.entries(OVERLAP_LABELS).map(([overlap, label]) => (
+                <option key={overlap} value={overlap}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Max runs per hour" hint="Leave empty for no limit.">
+            <input
+              type="number"
+              aria-label="Max runs per hour"
+              min={1}
+              value={value.max_runs_per_hour ?? ''}
+              onChange={(event) =>
+                update({
+                  max_runs_per_hour:
+                    event.target.value === '' ? null : Number(event.target.value),
+                })
+              }
+            />
+          </Field>
+        </div>
       </details>
-
-      <div className="banner info">
-        <span>Triggered projects still wait for your approvals.</span>
-      </div>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -330,9 +324,7 @@ export function FiltersEditor({ filters, event: selectedEvent, onChange, fieldEr
   };
 
   return (
-    <fieldset className="filters-fieldset">
-      <legend>Filters</legend>
-      <p className="field-hint">All filters must match.</p>
+    <FormGroup title="Filters" description="All filters must match.">
       {filters.length === 0 && <p className="muted small">{noFiltersCopy(selectedEvent)}</p>}
       {filters.map((filter, index) => {
         const position = index + 1;
@@ -408,11 +400,13 @@ export function FiltersEditor({ filters, event: selectedEvent, onChange, fieldEr
           </div>
         );
       })}
-      <button type="button" className="button ghost small" onClick={addRow}>
-        <PlusIcon />
-        Add filter
-      </button>
-    </fieldset>
+      <div>
+        <button type="button" className="button ghost small" onClick={addRow}>
+          <PlusIcon />
+          Add filter
+        </button>
+      </div>
+    </FormGroup>
   );
 }
 
@@ -434,7 +428,7 @@ export function GitHubEventFieldset({
   const actions = GITHUB_EVENT_ACTIONS[value.event] ?? [];
 
   return (
-    <div className="trigger-fieldset">
+    <FormGroup>
       {receivesEvents === false && (
         <div className="banner warning">
           <span>
@@ -443,52 +437,60 @@ export function GitHubEventFieldset({
         </div>
       )}
 
-      <Field label="Repository" hint="The repository the event must come from.">
+      <Field
+        label="Repository"
+        hint="The repository the event must come from."
+        error={fieldErrors.repository}
+      >
         <input
           type="text"
           aria-label="Repository"
           placeholder="owner/repo"
+          aria-invalid={fieldErrors.repository ? true : undefined}
           value={value.repository}
           onChange={(event) => update({ repository: event.target.value })}
         />
       </Field>
-      {fieldErrors.repository && <p className="field-error">{fieldErrors.repository}</p>}
 
-      <Field label="Event">
-        <select
-          aria-label="Event"
-          value={value.event}
-          onChange={(event) => {
-            const nextEvent = event.target.value as GithubTriggerConfig['event'];
-            const nextActions = GITHUB_EVENT_ACTIONS[nextEvent] ?? [];
-            update({
-              event: nextEvent,
-              action: value.action && nextActions.includes(value.action) ? value.action : null,
-            });
-          }}
-        >
-          {Object.entries(GITHUB_EVENT_LABELS).map(([event, label]) => (
-            <option key={event} value={event}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </Field>
+      <div className="field-row">
+        <Field label="Event">
+          <select
+            aria-label="Event"
+            value={value.event}
+            onChange={(event) => {
+              const nextEvent = event.target.value as GithubTriggerConfig['event'];
+              const nextActions = GITHUB_EVENT_ACTIONS[nextEvent] ?? [];
+              update({
+                event: nextEvent,
+                action: value.action && nextActions.includes(value.action) ? value.action : null,
+              });
+            }}
+          >
+            {Object.entries(GITHUB_EVENT_LABELS).map(([event, label]) => (
+              <option key={event} value={event}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Field>
 
-      <Field label="Action">
-        <select
-          aria-label="Action"
-          value={value.action ?? ''}
-          onChange={(event) => update({ action: event.target.value === '' ? null : event.target.value })}
-        >
-          <option value="">Any action</option>
-          {actions.map((action) => (
-            <option key={action} value={action}>
-              {action}
-            </option>
-          ))}
-        </select>
-      </Field>
+        <Field label="Action">
+          <select
+            aria-label="Action"
+            value={value.action ?? ''}
+            onChange={(event) =>
+              update({ action: event.target.value === '' ? null : event.target.value })
+            }
+          >
+            <option value="">Any action</option>
+            {actions.map((action) => (
+              <option key={action} value={action}>
+                {action}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
 
       <FiltersEditor
         filters={value.filters}
@@ -501,6 +503,6 @@ export function GitHubEventFieldset({
         <span>Event content is passed to the workflow as untrusted input.</span>
       </div>
       <p className="muted small">{`Event: ${githubEventLabel(value.event)}`}</p>
-    </div>
+    </FormGroup>
   );
 }

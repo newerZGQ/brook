@@ -1,7 +1,15 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage, fieldErrorOf, isRevisionConflict } from '../api';
-import { ErrorBanner, Field, Loading, PageHeader } from '../components';
+import {
+  ChoiceGroup,
+  ChoiceOption,
+  ErrorBanner,
+  Field,
+  FormSection,
+  Loading,
+  PageHeader,
+} from '../components';
 import { BackIcon } from '../icons';
 import {
   useBlueprints,
@@ -299,50 +307,60 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
         <Loading label="Loading trigger…" />
       ) : (
         <form
-          className="trigger-form"
+          className="form-stack"
           onSubmit={(event) => {
             event.preventDefault();
             submit();
           }}
         >
-          <Field label="Name" hint="Shown in the trigger list and on projects it starts.">
-            <input
-              type="text"
-              value={name}
-              autoFocus={!editing}
-              onChange={(event) => {
-                markDraftDirty();
-                setName(event.target.value);
-                if (fieldErrors.name) setFieldErrors(({ name: _drop, ...rest }) => rest);
-              }}
-              onBlur={() => {
-                if (name.trim() === '') {
-                  setFieldErrors((current) => ({ ...current, name: 'Enter a name.' }));
-                }
-              }}
-            />
-          </Field>
-          {fieldErrors.name && <p className="field-error">{fieldErrors.name}</p>}
-          <p className="field-hint">Names must be unique in the trigger library.</p>
-
-          <Field label="Description">
-            <textarea
-              aria-label="Description"
-              rows={2}
-              value={description}
-              onChange={(event) => {
-                markDraftDirty();
-                setDescription(event.target.value);
-              }}
-            />
-          </Field>
-
-          <fieldset className="target-fieldset">
-            <legend>Target</legend>
-            <p className="field-hint">The target is copied into each project when the trigger fires.</p>
-            <label className="checkbox">
+          <FormSection
+            title="Trigger details"
+            description="How this trigger is named and described in the trigger library."
+          >
+            <Field
+              label="Name"
+              hint="Shown in the trigger list and on projects it starts. Names must be unique in the trigger library."
+              error={fieldErrors.name}
+            >
               <input
-                type="radio"
+                type="text"
+                value={name}
+                autoFocus={!editing}
+                aria-invalid={fieldErrors.name ? true : undefined}
+                onChange={(event) => {
+                  markDraftDirty();
+                  const next = event.target.value;
+                  setName(next);
+                  if (next.trim() === '' && name !== '') {
+                    // Clearing a name you typed is an error; an untouched empty
+                    // field stays quiet until the owner edits or submits it.
+                    setFieldErrors((current) => ({ ...current, name: 'Enter a name.' }));
+                  } else if (fieldErrors.name) {
+                    setFieldErrors(({ name: _drop, ...rest }) => rest);
+                  }
+                }}
+              />
+            </Field>
+
+            <Field label="Description">
+              <textarea
+                aria-label="Description"
+                rows={2}
+                value={description}
+                onChange={(event) => {
+                  markDraftDirty();
+                  setDescription(event.target.value);
+                }}
+              />
+            </Field>
+          </FormSection>
+
+          <FormSection
+            title="Target"
+            description="The target is copied into each project when the trigger fires."
+          >
+            <ChoiceGroup label="Target type">
+              <ChoiceOption
                 name="target-type"
                 checked={targetType === 'blueprint'}
                 disabled={blueprints.length === 0}
@@ -351,17 +369,10 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                   setTargetType('blueprint');
                   setTargetId(blueprints[0]?.id ?? '');
                 }}
-              />
-              Blueprint
-            </label>
-            {blueprints.length === 0 && (
-              <p className="field-hint">
-                No blueprints yet. <Link to="/blueprints">Open blueprints</Link>
-              </p>
-            )}
-            <label className="checkbox">
-              <input
-                type="radio"
+              >
+                Blueprint
+              </ChoiceOption>
+              <ChoiceOption
                 name="target-type"
                 checked={targetType === 'workflow'}
                 disabled={workflows.length === 0}
@@ -374,16 +385,27 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                       '',
                   );
                 }}
-              />
-              Single workflow
-            </label>
+              >
+                Single workflow
+              </ChoiceOption>
+            </ChoiceGroup>
+            {blueprints.length === 0 && (
+              <p className="field-hint">
+                No blueprints yet. <Link to="/blueprints">Open blueprints</Link>
+              </p>
+            )}
             {workflows.length === 0 && (
               <p className="field-hint">
                 No workflows yet. <Link to="/workflows">Open workflows</Link>
               </p>
             )}
             {targetType === 'workflow' ? (
-              <Field label="Workflow">
+              <Field
+                label="Workflow"
+                error={
+                  targetMissing ? 'The saved target no longer exists. Pick another.' : undefined
+                }
+              >
                 <select
                   aria-label="Workflow"
                   value={targetId}
@@ -401,7 +423,12 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 </select>
               </Field>
             ) : (
-              <Field label="Blueprint">
+              <Field
+                label="Blueprint"
+                error={
+                  targetMissing ? 'The saved target no longer exists. Pick another.' : undefined
+                }
+              >
                 <select
                   aria-label="Blueprint"
                   value={targetId}
@@ -419,69 +446,69 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 </select>
               </Field>
             )}
-            {targetMissing && (
-              <p className="field-error">The saved target no longer exists. Pick another.</p>
-            )}
             <p className="field-hint">
               Changes apply to future runs only. Projects already created keep their own copy.
             </p>
-          </fieldset>
+          </FormSection>
 
-          <fieldset className="kind-fieldset">
-            <legend>Trigger type</legend>
-            <label className="checkbox">
-              <input
-                type="radio"
+          <FormSection
+            title="When it runs"
+            description="Pick how runs start, then fill in the settings for that trigger type."
+          >
+            <ChoiceGroup label="Trigger type" hint="Only the selected trigger type is saved.">
+              <ChoiceOption
                 name="trigger-kind"
                 checked={kind === 'schedule'}
                 onChange={() => {
                   markDraftDirty();
                   setKind('schedule');
                 }}
-              />
-              Schedule
-            </label>
-            <label className="checkbox">
-              <input
-                type="radio"
+              >
+                Schedule
+              </ChoiceOption>
+              <ChoiceOption
                 name="trigger-kind"
                 checked={kind === 'github'}
                 onChange={() => {
                   markDraftDirty();
                   setKind('github');
                 }}
-              />
-              GitHub event
-            </label>
-            <p className="field-hint">Only the selected trigger type is saved.</p>
-          </fieldset>
+              >
+                GitHub event
+              </ChoiceOption>
+            </ChoiceGroup>
 
-          {kind === 'schedule' ? (
-            <ScheduleFieldset
-              value={schedule}
-              onChange={(next) => {
-                markDraftDirty();
-                setSchedule(next);
-              }}
-              preview={preview}
-              fieldErrors={fieldErrors}
-            />
-          ) : (
-            <GitHubEventFieldset
-              value={github}
-              onChange={(next) => {
-                markDraftDirty();
-                setGithub(next);
-              }}
-              fieldErrors={fieldErrors}
-              receivesEvents={
-                editing
-                  ? trigger?.receives_events ?? null
-                  : triggersQuery.data?.meta.receives_events ?? null
-              }
-            />
-          )}
-          {fieldErrors.kind_config && <p className="field-error">{fieldErrors.kind_config}</p>}
+            {kind === 'schedule' ? (
+              <ScheduleFieldset
+                value={schedule}
+                onChange={(next) => {
+                  markDraftDirty();
+                  setSchedule(next);
+                }}
+                preview={preview}
+                fieldErrors={fieldErrors}
+              />
+            ) : (
+              <GitHubEventFieldset
+                value={github}
+                onChange={(next) => {
+                  markDraftDirty();
+                  setGithub(next);
+                }}
+                fieldErrors={fieldErrors}
+                receivesEvents={
+                  editing
+                    ? trigger?.receives_events ?? null
+                    : triggersQuery.data?.meta.receives_events ?? null
+                }
+              />
+            )}
+            {fieldErrors.kind_config && <p className="field-error">{fieldErrors.kind_config}</p>}
+          </FormSection>
+
+          <div className="banner info">
+            <span>Triggered projects still wait for your approvals.</span>
+          </div>
 
           <div className="button-row" role="group" aria-label="Trigger actions">
             <button type="button" className="button ghost" onClick={cancel} disabled={saving}>
