@@ -40,7 +40,7 @@ otherwise. Please give us a reasonable window to ship a fix before publishing de
   multi-user permissions, and all state is plain files under the application data
   directory. Reports about missing authentication or missing multi-user isolation are
   therefore not in scope by design — see the "Scope" section of the
-  [README](README.md#scope).
+  [README](docs/README-FULL.md#scope).
 - Execution workers have **no authentication** and are meant to run on a trusted private
   network; the coordinator UI must not be exposed to untrusted networks. A report that
   only shows "a worker is reachable on a shared network" is a known, documented deployment
