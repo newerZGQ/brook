@@ -41,6 +41,7 @@ import {
   useWorkers,
 } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, Modal, PageHeader } from '../components';
+import { flowGraphColors, useResolvedTheme } from '../shell/theme';
 
 interface WorkflowFlowData {
   title: string;
@@ -122,6 +123,8 @@ export function WorkflowEditorPage() {
   const workerPresetsQuery = useWorkerPresets();
   const queryClient = useQueryClient();
   const narrowLayout = useMediaQuery('(max-width: 760px)');
+  const resolvedTheme = useResolvedTheme();
+  const graphColors = useMemo(() => flowGraphColors(resolvedTheme), [resolvedTheme]);
 
   const [draft, setDraft] = useState<WorkflowLibraryEntry | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -435,16 +438,16 @@ export function WorkflowEditorPage() {
         deletable: false,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          ...(selected ? { color: '#1d4ed8' } : {}),
+          ...(selected ? { color: graphColors.edgeSelected } : {}),
         },
         style: {
-          stroke: selected ? '#1d4ed8' : '#64748b',
+          stroke: selected ? graphColors.edgeSelected : graphColors.edge,
           strokeWidth: selected ? 2.5 : 1.5,
         },
       };
     });
     return edges;
-  }, [draft, selectedEdgeId]);
+  }, [draft, selectedEdgeId, graphColors]);
 
   const onNodesChange = (changes: NodeChange[]) => {
     for (const change of changes) {
@@ -828,7 +831,7 @@ export function WorkflowEditorPage() {
               deleteKeyCode={null}
               proOptions={{ hideAttribution: true }}
             >
-              <Background gap={18} color="#e2e8f0" />
+              <Background gap={18} color={graphColors.background} />
               <Controls showInteractive={false} />
               {!narrowLayout && (
                 <Panel position="top-right" className="flow-panel-actions">

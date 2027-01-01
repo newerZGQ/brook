@@ -36,6 +36,7 @@ import {
   relativeTime,
 } from '../components';
 import { NotificationsCard } from '../notifications-card';
+import { AppearanceCard } from '../theme-card';
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -688,7 +689,7 @@ export function SettingsPage() {
     <div>
       <PageHeader
         title="Settings"
-        subtitle="Provider credentials, endpoints, AI concurrency, environment variables, and Assistant defaults."
+        subtitle="Appearance, credentials, endpoints, AI concurrency, environment, and Assistant defaults."
       />
       <p className="settings-workspace-line">
         Current workspace:{' '}
@@ -706,6 +707,7 @@ export function SettingsPage() {
           </span>
         ) : null}
       </p>
+      <AppearanceCard />
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
       {settingsQuery.isLoading ? (

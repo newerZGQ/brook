@@ -24,6 +24,7 @@ import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ConversationsPage } from './pages/conversations/ConversationsPage';
 import { EmptyState } from './components';
 import { AppShell } from './shell/AppShell';
+import { useTheme } from './shell/theme';
 
 function LegacyAgentRedirect() {
   const { conversationId } = useParams<{ conversationId?: string }>();
@@ -32,6 +33,8 @@ function LegacyAgentRedirect() {
 
 export default function App() {
   useGlobalStream();
+  // Keep <html data-theme> in sync with the stored preference and OS scheme.
+  useTheme();
   return (
     <Routes>
       <Route element={<AppShell />}>

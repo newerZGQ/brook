@@ -15,6 +15,7 @@ import { formatAgentStatus, type AgentState } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { gateAgentsForSegment, gateQuotaSummary } from '../gate-quota';
 import { useEvents, useMediaQuery, useProject } from '../hooks';
+import { flowGraphColors, useResolvedTheme } from '../shell/theme';
 import {
   ErrorBanner,
   formatDateTime,
@@ -221,6 +222,8 @@ export function ProjectPage() {
   const project = useProject(projectId);
   const events = useEvents(projectId);
   const narrowLayout = useMediaQuery('(max-width: 760px)');
+  const resolvedTheme = useResolvedTheme();
+  const graphColors = useMemo(() => flowGraphColors(resolvedTheme), [resolvedTheme]);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const refreshProject = () => {
@@ -359,10 +362,10 @@ export function ProjectPage() {
       source: edge.from,
       target: edge.to,
       markerEnd: { type: MarkerType.ArrowClosed },
-      style: { stroke: '#64748b', strokeWidth: 1.5 },
+      style: { stroke: graphColors.edge, strokeWidth: 1.5 },
     }));
     return { nodes, edges };
-  }, [narrowLayout, project.data]);
+  }, [narrowLayout, project.data, graphColors]);
 
   if (project.isLoading) return <Loading label="Loading project…" />;
   if (project.error) return <ErrorBanner message={errorMessage(project.error)} />;
@@ -717,7 +720,7 @@ export function ProjectPage() {
                 proOptions={{ hideAttribution: true }}
                 onNodeClick={(_event, node) => navigate(`/projects/${projectId}/agents/${node.id}`)}
               >
-                <Background gap={18} color="#e2e8f0" />
+                <Background gap={18} color={graphColors.background} />
                 <Controls showInteractive={false} />
               </ReactFlow>
             </div>
