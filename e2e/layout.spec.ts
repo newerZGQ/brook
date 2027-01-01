@@ -36,6 +36,25 @@ async function appendMessages(conversationId: string, count: number): Promise<vo
   await fs.appendFile(file, `${lines.join('\n')}\n`, 'utf8');
 }
 
+/**
+ * Fill a conversation's transcript with a distinctive label so the shell tests
+ * never collide with the "Message N" titles a generic transcript seeds.
+ */
+async function appendMobileTranscript(conversationId: string, turns: number): Promise<void> {
+  const file = path.join(APP_DATA, 'conversations', conversationId, 'messages.jsonl');
+  const lines: string[] = [];
+  for (let index = 0; index < turns; index += 1) {
+    lines.push(
+      JSON.stringify({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        text: `mobile shell transcript ${index}: ${'scroll check '.repeat(6)}`,
+        at: new Date().toISOString(),
+      }),
+    );
+  }
+  await fs.appendFile(file, `${lines.join('\n')}\n`, 'utf8');
+}
+
 async function openMore(page: Page) {
   await page.getByRole('button', { name: 'More', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'More' });
@@ -540,6 +559,135 @@ test('at 720px the toolbar is icon-only and centers the open conversation title'
   const messages = await page.locator('.agent-messages').boundingBox();
   expect(messages).not.toBeNull();
   expect(messages!.y - (toolbarBox!.y + toolbarBox!.height)).toBeLessThanOrEqual(32);
+});
+
+test('at 390px the conversation page never lets the document scroll or overscroll the toolbar away', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await appendMobileTranscript(conversation.id, 40);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const toolbar = page.locator('.shell-toolbar');
+  await expect(toolbar).toBeVisible();
+
+  // The shell owns the viewport: the document itself cannot scroll or overscroll,
+  // and the transcript keeps its drag instead of handing it to the page — a page
+  // bounce on a phone carries the toolbar up with it.
+  const ownership = await page.evaluate(() => {
+    const read = (selector: string, property: 'overflow' | 'overscrollBehavior') =>
+      window.getComputedStyle(document.querySelector(selector)!)[property];
+    return {
+      htmlOverflow: read('html', 'overflow'),
+      htmlOverscroll: read('html', 'overscrollBehavior'),
+      bodyOverflow: read('body', 'overflow'),
+      bodyOverscroll: read('body', 'overscrollBehavior'),
+      transcriptOverscroll: read('.agent-messages', 'overscrollBehavior'),
+    };
+  });
+  expect(ownership).toEqual({
+    htmlOverflow: 'hidden',
+    htmlOverscroll: 'none',
+    bodyOverflow: 'hidden',
+    bodyOverscroll: 'none',
+    transcriptOverscroll: 'contain',
+  });
+
+  // Dragging the transcript past its end (wheel first, then a direct document
+  // scroll attempt) leaves the document at the top and the toolbar at y = 0.
+  await page.locator('.agent-messages').hover();
+  await page.mouse.wheel(0, 4000);
+  await page.mouse.wheel(0, 4000);
+  await page.evaluate(() => window.scrollTo(0, 240));
+  const after = await page.evaluate(() => ({
+    scrollY: window.scrollY,
+    documentScrollable: document.documentElement.scrollHeight > window.innerHeight + 1,
+    transcriptScrolled: (document.querySelector('.agent-messages')?.scrollTop ?? 0) > 0,
+  }));
+  expect(after.scrollY).toBe(0);
+  expect(after.documentScrollable).toBe(false);
+  expect(after.transcriptScrolled).toBe(true);
+
+  const box = await toolbar.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBe(0);
+});
+
+test('at 390px the shell follows the visible viewport so the toolbar survives the soft keyboard', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await appendMobileTranscript(conversation.id, 40);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // Fake the phone keyboard: only the visual viewport shrinks, the layout
+  // viewport (and `100dvh`) stays 844px — what iOS Safari does and what Chrome
+  // does without `interactive-widget`.
+  await page.addInitScript(() => {
+    let height: number | null = null;
+    const listeners = new Set<() => void>();
+    const viewport = {
+      get height() {
+        return height ?? window.innerHeight;
+      },
+      get scale() {
+        return 1;
+      },
+      addEventListener(type: string, listener: () => void) {
+        if (type === 'resize') listeners.add(listener);
+      },
+      removeEventListener(_type: string, listener: () => void) {
+        listeners.delete(listener);
+      },
+    };
+    Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => viewport });
+    (window as unknown as { __showKeyboard(next: number | null): void }).__showKeyboard = (next) => {
+      height = next;
+      for (const listener of listeners) listener();
+    };
+  });
+
+  await page.goto(`/conversations/${conversation.id}`);
+  const meta = await page.locator('meta[name="viewport"]').getAttribute('content');
+  expect(meta).toContain('interactive-widget=resizes-content');
+
+  const shellHeight = () => page.locator('.app-shell').evaluate((element) => element.getBoundingClientRect().height);
+  await expect.poll(shellHeight).toBe(844);
+
+  // Typing on a phone: the keyboard covers the bottom half of the screen.
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('typing on a phone');
+  await page.evaluate(() =>
+    (window as unknown as { __showKeyboard(next: number | null): void }).__showKeyboard(480),
+  );
+  await expect.poll(shellHeight).toBe(480);
+
+  const geometry = await page.evaluate(() => {
+    const toolbarBox = document.querySelector('.shell-toolbar')!.getBoundingClientRect();
+    const composerBox = document.querySelector('.agent-composer')!.getBoundingClientRect();
+    return {
+      visibleHeight: window.visualViewport!.height,
+      toolbarTop: toolbarBox.top,
+      toolbarBottom: toolbarBox.bottom,
+      composerBottom: composerBox.bottom,
+    };
+  });
+  // The title bar is fully inside the area the owner can see and the composer is
+  // above the keyboard instead of under it.
+  expect(geometry.toolbarTop).toBe(0);
+  expect(geometry.toolbarBottom).toBeLessThanOrEqual(geometry.visibleHeight);
+  expect(geometry.composerBottom).toBeLessThanOrEqual(geometry.visibleHeight + 1);
+  await expect(page.locator('.shell-toolbar-title')).toBeVisible();
+  await expect(composer).toBeFocused();
+
+  // The keyboard closes: the shell takes the whole viewport again.
+  await page.evaluate(() =>
+    (window as unknown as { __showKeyboard(next: number | null): void }).__showKeyboard(null),
+  );
+  await expect.poll(shellHeight).toBe(844);
 });
 
 test('the search box filters the loaded conversation list without new requests', async ({
