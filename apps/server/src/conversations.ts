@@ -58,7 +58,10 @@ interface ActiveTurn {
 export interface ConversationManagerOptions {
   service: ProductService;
   runtimes: AgentRuntimeRegistry;
-  appDataDir: string;
+  /** Workspace this manager serves (server-bound; never an input). */
+  workspaceId: string;
+  /** `<appDataDir>/workspaces/<workspaceId>`: the data root of this manager. */
+  workspaceRoot: string;
   toolApiBase: string;
   mcpServerPath: string;
   emitSse: (event: SseEvent) => void;
@@ -158,7 +161,7 @@ export class ConversationManager {
   private closed = false;
 
   constructor(private readonly options: ConversationManagerOptions) {
-    this.conversationsDir = path.join(options.appDataDir, 'conversations');
+    this.conversationsDir = path.join(options.workspaceRoot, 'conversations');
     const hooks: ConversationToolboxHooks = {
       resolveTarget: (id) => this.getTarget(id),
       bindTarget: async (id, input) => {
@@ -177,7 +180,7 @@ export class ConversationManager {
     };
     this.toolbox = new ConversationToolbox(
       options.service,
-      options.appDataDir,
+      options.workspaceRoot,
       options.log,
       hooks,
     );
@@ -185,7 +188,31 @@ export class ConversationManager {
 
   async initialize(): Promise<void> {
     await fs.mkdir(this.conversationsDir, { recursive: true });
-    await seedAgentSkills(this.options.appDataDir);
+    await seedAgentSkills(this.options.workspaceRoot);
+  }
+
+  /** True when this workspace has a readable conversation directory for `id`. */
+  async hasConversation(id: string): Promise<boolean> {
+    if (!conversationIdSchema.safeParse(id).success) return false;
+    return this.conversationExists(id);
+  }
+
+  /**
+   * A conversation belongs to the workspace recorded in its metadata. Missing
+   * metadata is a legacy file and belongs to the containing workspace; a
+   * mismatching value means the directory was copied or misplaced, so the
+   * conversation is refused (never listed, treated as not found).
+   */
+  private assertConversationOwner(id: string, meta: AgentConversation): void {
+    if (meta.workspaceId === undefined) return;
+    if (meta.workspaceId !== this.options.workspaceId) {
+      this.options.log?.('conversation workspace mismatch', {
+        conversationId: id,
+        expected: this.options.workspaceId,
+        found: meta.workspaceId,
+      });
+      throw new AppError('not_found', `conversation not found: ${id}`, undefined, 404);
+    }
   }
 
   private conversationDir(id: string): string {
@@ -236,10 +263,14 @@ export class ConversationManager {
         errors: parsed.success ? [] : parsed.error.issues,
       });
     }
+    this.assertConversationOwner(id, parsed.data);
     return parsed.data;
   }
 
   private async writeMeta(meta: AgentConversation): Promise<void> {
+    // The owning workspace is server-written on every persist (legacy files
+    // without the field are backfilled).
+    meta.workspaceId = this.options.workspaceId;
     await atomicWrite(this.metaPath(meta.id), toYaml(meta));
   }
 
@@ -793,6 +824,7 @@ export class ConversationManager {
       ...(route.provider ? { provider: route.provider } : {}),
       ...(route.reasoning_effort ? { reasoning_effort: route.reasoning_effort } : {}),
       ...(input.project_id ? { project_id: input.project_id } : {}),
+      workspaceId: this.options.workspaceId,
       created_at: now,
       updated_at: now,
     });
@@ -936,7 +968,7 @@ export class ConversationManager {
   }
 
   private async buildSystemPrompt(meta: AgentConversation): Promise<string> {
-    const dir = agentSkillsDir(this.options.appDataDir);
+    const dir = agentSkillsDir(this.options.workspaceRoot);
     const context = this.options.service.getConfig().context;
     const contextPaths = context.paths ?? [];
     const contextPrompt = context.prompt.trim();
@@ -1041,9 +1073,9 @@ export class ConversationManager {
           ]
         : []),
       '',
-      '## Application data',
+      '## Workspace',
       '',
-      `Brook's application data directory is ${this.options.appDataDir}.`,
+      `Brook's workspace directory is ${this.options.workspaceRoot}.`,
     ].join('\n');
   }
 

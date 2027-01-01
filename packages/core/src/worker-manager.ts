@@ -14,7 +14,7 @@ import type {
 import { badRequest, notFound, stateConflict } from './errors.js';
 import { safeResolve } from './fs.js';
 
-export const WORKER_PROTOCOL_VERSION = 4;
+export const WORKER_PROTOCOL_VERSION = 5;
 export const LOCAL_WORKER_NAME = 'local';
 
 export interface WorkerRegistration {
@@ -25,6 +25,8 @@ export interface WorkerRegistration {
   version?: string;
   runtimes: string[];
   concurrency: number;
+  /** Workspace this worker process is bound to (`BROOK_WORKSPACE_ID`). Required since protocol v5. */
+  workspaceId?: string;
 }
 
 export interface WorkerJobFile {
@@ -35,7 +37,10 @@ export interface WorkerJobFile {
 
 export interface WorkerJobRequest {
   attemptId: string;
+  /** Existing "project" id (`prj_*`); not a workspace id. */
   projectId: string;
+  /** Owning workspace of this job (server-bound; never a tool argument). */
+  workspaceId?: string;
   agentId: string;
   round: number;
   attempt: number;
@@ -133,6 +138,8 @@ interface WorkerState {
 }
 
 export interface WorkerManagerOptions {
+  /** Workspace this manager serves. When set, registrations must bind the same workspace. */
+  workspaceId?: string;
   now?: () => Date;
   offlineAfterMs?: number;
   sweepIntervalMs?: number;
@@ -344,6 +351,25 @@ export class WorkerManager {
       throw badRequest(
         `unsupported worker protocol version: ${String(input.protocolVersion)}`,
       );
+    }
+    if (this.options.workspaceId) {
+      const registeredWorkspace =
+        typeof input.workspaceId === 'string' ? input.workspaceId.trim() : '';
+      if (!registeredWorkspace) {
+        throw badRequest(
+          `worker registration for protocol v${WORKER_PROTOCOL_VERSION} must include workspaceId`,
+        );
+      }
+      if (registeredWorkspace !== this.options.workspaceId) {
+        this.options.log?.('worker workspace mismatch', {
+          workerName: name,
+          workerWorkspaceId: registeredWorkspace,
+          requestWorkspaceId: this.options.workspaceId,
+        });
+        throw badRequest(
+          `worker workspace mismatch: worker is bound to ${registeredWorkspace}, this coordinator serves ${this.options.workspaceId}`,
+        );
+      }
     }
     const concurrency = Number(input.concurrency ?? 1);
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) {
@@ -641,7 +667,10 @@ export class WorkerManager {
         worker: worker.name,
         attemptId: job.attemptId,
         token: job.token,
-        request: request as WorkerJobRequest,
+        request: {
+          ...(request as WorkerJobRequest),
+          ...(this.options.workspaceId ? { workspaceId: this.options.workspaceId } : {}),
+        },
         files,
       },
       onAccepted: job.onAccepted,

@@ -228,7 +228,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_project_action',
     description:
-      'Run one project owner action. For start, stop-loop, pause and resume, revision is project.revision from the project snapshot. For every agent action, revision is that agent’s revision from the agents map. Project actions: start, pause (interrupt every running agent immediately; the project enters the paused state), resume (continue paused agents in the same round; no-op when the project is not paused), stop-loop (requires segment). Agent actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer). Retry restarts the named agent and all affected downstream agents. Pause and resume are idempotent and return the latest project status. Deleting a project is NOT permitted from a conversation: no permission, the owner deletes projects on the project page.',
+      'Run one project owner action. For start, stop-loop, pause and resume, revision is project.revision from the project snapshot. For every agent action, revision is that agent’s revision from the agents map. Project actions: start, pause (interrupt every running agent immediately; the project enters the paused state), resume (continue paused agents in the same round; no-op when the project is not paused), stop-loop (requires segment). Agent actions: submit, approve, reject, retry (optional note), trigger-coordinator, stop-agent, cancel-waiting, answer-question (questionId + answer), accept-gate, reopen-gate, stop-gate. The three gate actions apply only to an agent blocked at the coordinator gate (phase awaiting_gate with a blocked reason): accept-gate lets it pass and unlocks downstream, reopen-gate grants one more return and asks the coordinator again, stop-gate fails it as aborted_by_owner. Retry restarts the named agent and all affected downstream agents. Pause and resume are idempotent and return the latest project status. Deleting a project is NOT permitted from a conversation: no permission, the owner deletes projects on the project page.',
     inputSchema: schema(
       {
         projectId: STRING,
@@ -247,6 +247,9 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
             'cancel-waiting',
             'answer-question',
             'stop-loop',
+            'accept-gate',
+            'reopen-gate',
+            'stop-gate',
           ],
         },
         revision: REVISION,
@@ -1258,6 +1261,15 @@ export class ConversationToolbox {
         break;
       case 'stop-agent':
         snapshot = await this.service.stopAgent(projectId, requireAgent(), revision);
+        break;
+      case 'accept-gate':
+        snapshot = await this.service.acceptGate(projectId, requireAgent(), revision);
+        break;
+      case 'reopen-gate':
+        snapshot = await this.service.reopenGate(projectId, requireAgent(), revision);
+        break;
+      case 'stop-gate':
+        snapshot = await this.service.stopGate(projectId, requireAgent(), revision);
         break;
       case 'cancel-waiting':
         snapshot = await this.service.cancelWaiting(projectId, requireAgent(), revision);

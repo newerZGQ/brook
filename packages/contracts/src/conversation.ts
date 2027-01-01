@@ -91,6 +91,11 @@ export const agentConversationSchema = z.object({
   reasoning_effort: z.string().min(1).max(100).optional(),
   /** Optional UI context. This is not an authorization scope. */
   project_id: z.string().min(1).max(100).optional(),
+  /**
+   * Owning workspace of this conversation. Written by the server, never an
+   * input. Missing on legacy files: treated as the containing workspace.
+   */
+  workspaceId: z.string().min(1).max(64).optional(),
   /** Current execution target. Missing means unbound (older files stay readable). */
   target: conversationTargetSchema.optional(),
   /** Projects created or started from this conversation, oldest first (FR-10). */

@@ -107,3 +107,19 @@ budget (default three coordinator calls, plus an optional cumulative token cap).
 Old frozen projects and old workflow snapshots are not migrated. They must be recreated
 under the new model; the old rework fields, retry action, and max-round settings are not
 interpreted.
+
+## Addendum — coordinator completion gate (opt-in extension)
+
+Later work extends the coordinator's role from "decide on a failed agent" to an optional
+**completion gate**: a workflow may set `coordinator.gate: { enabled, max_returns }`
+(default off, `max_returns` default 3, hard limit 20). When enabled, automated `ai_ready`
+agents that complete enter `phase: awaiting_gate` and consult the same coordinator, which
+may now submit `proceed` in addition to `retry` / `noop`. The gate is bounded per segment
+and stops for the owner when the return limit is reached or no valid decision is made.
+It is off by default, so this PRD's failure-path coordinator behavior, event stream, and
+project snapshots remain unchanged. The gate deliberately uses new names
+(`gate`, `max_returns`, `awaiting_gate`, `returns`, `gate_consultations`,
+`accept-gate` / `reopen-gate` / `stop-gate`) and does not reintroduce the removed
+`rework` / `max_rounds` / `round_pending` / `changes_requested` model.
+
+See `README.md` ("Coordinator completion gate") for the full contract.

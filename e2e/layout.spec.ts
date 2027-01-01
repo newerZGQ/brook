@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
-const APP_DATA = path.resolve('tmp/e2e-app-data');
+const APP_DATA = path.resolve('tmp/e2e-app-data/workspaces/ws_default');
 
 async function createConversationViaApi(
   request: APIRequestContext,

@@ -25,9 +25,16 @@ export interface AttemptJob {
   worker: string;
 }
 
+/** Why a coordinator attempt runs: a failed agent or a completed-agent gate consultation. */
+export type CoordinatorTrigger = 'failure' | 'gate';
+
 export interface AttemptEnqueuer {
   enqueue(projectId: string, agentId: string, round: number): void;
-  enqueueCoordinator(projectId: string, agentId: string): void;
+  enqueueCoordinator(
+    projectId: string,
+    agentId: string,
+    trigger?: CoordinatorTrigger,
+  ): void;
   pauseTimeout?(attemptId: string): void;
   resumeTimeout?(attemptId: string): void;
   abortAttempt?(attemptId: string): void;
@@ -51,6 +58,7 @@ interface QueueItem {
   projectId: string;
   agentId: string;
   round: number;
+  coordinatorTrigger?: CoordinatorTrigger;
 }
 
 /** Attempt result message used when a project pause interrupts an attempt. */
@@ -151,14 +159,25 @@ export class AttemptScheduler implements AttemptEnqueuer {
     this.pump();
   }
 
-  enqueueCoordinator(projectId: string, agentId: string): void {
+  enqueueCoordinator(
+    projectId: string,
+    agentId: string,
+    trigger: CoordinatorTrigger = 'failure',
+  ): void {
     if (this.stopping) return;
     if (this.stoppedProjects.has(projectId)) return;
     const key = `${projectId}:coordinator:${agentId}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
     this.pendingCoordinators.add(key);
-    this.queue.push({ key, role: 'coordinator', projectId, agentId, round: 0 });
+    this.queue.push({
+      key,
+      role: 'coordinator',
+      projectId,
+      agentId,
+      round: 0,
+      coordinatorTrigger: trigger,
+    });
     this.pump();
   }
 
@@ -273,7 +292,10 @@ export class AttemptScheduler implements AttemptEnqueuer {
     try {
       const job =
         item.role === 'coordinator'
-          ? await actor.prepareCoordinatorAttempt(item.agentId)
+          ? await actor.prepareCoordinatorAttempt(
+              item.agentId,
+              item.coordinatorTrigger ?? 'failure',
+            )
           : await actor.prepareAttempt(item.agentId, item.round);
       if (!job) return;
       const finishAttempt = (attemptId: string, result: AttemptResult) =>

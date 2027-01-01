@@ -7,6 +7,7 @@ import {
   groupConversationsByRecency,
 } from '../pages/conversations/conversationSearch';
 import { ConversationSearch } from './ConversationSearch';
+import { useWorkspaceState } from '../workspace';
 
 export interface ShellRailProps {
   variant: 'column' | 'drawer';
@@ -59,6 +60,7 @@ export function ShellRail({
   inboxCountId,
   searchInputRef,
 }: ShellRailProps) {
+  const workspaceState = useWorkspaceState();
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => filterConversations(conversations, query), [conversations, query]);
   const groups = useMemo(() => groupConversationsByRecency(filtered, Date.now()), [filtered]);
@@ -143,6 +145,14 @@ export function ShellRail({
           </span>
           <span>Brook</span>
         </Link>
+        {workspaceState.workspace ? (
+          <span
+            className="shell-workspace-badge"
+            title={`Current workspace: ${workspaceState.workspace.name}`}
+          >
+            {workspaceState.workspace.name}
+          </span>
+        ) : null}
         {variant === 'column' ? (
           <button
             type="button"

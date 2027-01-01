@@ -1,8 +1,8 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import type { ContextPath, ContextUpdate, ContextView } from '@brook/contracts';
-import { AppError, type ProductService } from '@brook/core';
+import { AppError, assertContextPathAllowed, type ProductService } from '@brook/core';
 
-function normalizePaths(input: ContextPath[]): ContextPath[] {
+function normalizePaths(input: ContextPath[], appDataDir?: string): ContextPath[] {
   const out: ContextPath[] = [];
   const seen = new Set<string>();
   for (const entry of input) {
@@ -44,6 +44,9 @@ function normalizePaths(input: ContextPath[]): ContextPath[] {
       );
     }
     const physical = realpathSync(raw);
+    // A context path must never expose the deployment root or another
+    // workspace's directory to a model.
+    if (appDataDir) assertContextPathAllowed(appDataDir, physical);
     if (seen.has(physical)) continue;
     seen.add(physical);
     out.push({ path: physical, access: entry.access, desc: entry.desc.trim() });
@@ -58,9 +61,12 @@ export function buildContext(service: ProductService): Promise<ContextView> {
 export async function updateContext(
   service: ProductService,
   input: ContextUpdate,
+  appDataDir?: string,
 ): Promise<ContextView> {
   const update: ContextUpdate = {};
   if (input.prompt !== undefined) update.prompt = input.prompt;
-  if (input.paths !== undefined) update.paths = normalizePaths(input.paths);
+  if (input.paths !== undefined) {
+    update.paths = normalizePaths(input.paths, appDataDir ?? service.systemInfo().appDataDir);
+  }
   return service.updateContext(update);
 }

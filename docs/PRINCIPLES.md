@@ -116,7 +116,7 @@
   projects.json            # 项目注册表：id、name、path、来源、时间
   projects/<project-id>/   # 各项目
   locks/service.lock       # 单实例锁
-  notifications/           # 可选外部通知（默认关闭；首次启用产生记录时创建）
+  notifications/           # 可选外部通知（默认关闭；首次启用产生记录时创建）；多工作区下位于 <app-data>/workspaces/<id>/
     deliveries.jsonl       # 投递记录（追加式，仅元数据，不含通知正文/凭证）
     state.json             # 运行期状态（首次观察时间、对账时间）
 ```

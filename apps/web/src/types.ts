@@ -127,6 +127,15 @@ export interface AgentDetail {
     lastDecision: CoordinatorDecisionRecord | null;
     lastError: { code: string; message: string; at: string; attempt_id?: string } | null;
   } | null;
+  gate: {
+    enabled: boolean;
+    returns: number;
+    maxReturns: number;
+    consultations: number;
+    role: 'requester' | 'target' | null;
+    peerAgentId: string | null;
+    blockedReason: string | null;
+  } | null;
   retryNote: string | null;
 }
 
@@ -224,6 +233,9 @@ export interface SystemInfo {
   aiConcurrency: number;
   server: { host: string; port: number };
   appDataLocation: AppDataLocationInfo;
+  currentWorkspace?: { id: string; name: string; dir: string };
+  workspaces?: number;
+  workspaceBoundary?: { denied: number };
 }
 
 export interface FileReadResult {

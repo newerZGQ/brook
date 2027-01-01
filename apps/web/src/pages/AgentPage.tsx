@@ -26,7 +26,10 @@ type AgentAction =
   | 'retry'
   | 'coordinator'
   | 'stop-agent'
-  | 'cancel-waiting';
+  | 'cancel-waiting'
+  | 'accept-gate'
+  | 'reopen-gate'
+  | 'stop-gate';
 
 interface ActionVariables {
   action: AgentAction;
@@ -326,6 +329,22 @@ function statusBanner(detail: AgentDetail) {
   if (state.status === 'running' && state.phase === 'awaiting_review') {
     return <InfoBanner>Ready for your review.</InfoBanner>;
   }
+  if (state.status === 'running' && state.phase === 'awaiting_gate') {
+    if (detail.gate?.blockedReason) {
+      return (
+        <InfoBanner>
+          Coordinator gate is waiting for your decision ({humanizeToken(detail.gate.blockedReason)}).
+          Accept the completion, grant one more return, or stop the agent below.
+        </InfoBanner>
+      );
+    }
+    return (
+      <InfoBanner>
+        Round {state.round} completed; waiting for the coordinator to allow the workflow to
+        continue.
+      </InfoBanner>
+    );
+  }
   if (state.status === 'failed') {
     return (
       <div className="banner error">
@@ -462,7 +481,11 @@ export function AgentPage() {
   const showSubmitPanel =
     definition.pass_method === 'owner_submit' && state.status === 'running';
   const hasOwnerActions =
-    can('cancel-waiting') || showReviewPanel || showSubmitPanel || can('retry');
+    can('cancel-waiting') ||
+    can('accept-gate') ||
+    showReviewPanel ||
+    showSubmitPanel ||
+    can('retry');
 
   const runAction = (actionName: AgentAction, body: Record<string, unknown>) => {
     setLocalError(null);
@@ -1000,8 +1023,10 @@ export function AgentPage() {
                 </span>
               </div>
               <p className="muted small">
-                Runs automatically when this agent fails. It can retry one eligible agent in this
-                workflow segment or take no action; it cannot edit the workflow.
+                Runs automatically when this agent fails, and after an automated agent completes
+                when the coordinator gate is enabled in this workflow. It can retry one eligible
+                agent in this workflow segment, let a completed node proceed, or take no action;
+                it cannot edit the workflow.
               </p>
               <dl className="kv">
                 <dt>Calls</dt>
@@ -1032,9 +1057,14 @@ export function AgentPage() {
                     <strong>
                       {agent.coordinator.lastDecision.action === 'retry'
                         ? `Retry ${agent.coordinator.lastDecision.target_agent_id ? agentTitle(agent.coordinator.lastDecision.target_agent_id) : ''}`
-                        : 'No action'}
+                        : agent.coordinator.lastDecision.action === 'proceed'
+                          ? 'Proceed'
+                          : 'No action'}
                     </strong>{' '}
                     · {formatDateTime(agent.coordinator.lastDecision.at)}
+                    {agent.coordinator.lastDecision.applied === false && (
+                      <> · not applied</>
+                    )}
                   </div>
                   <p>{agent.coordinator.lastDecision.reason}</p>
                 </div>
@@ -1060,6 +1090,71 @@ export function AgentPage() {
                   >
                     Ask coordinator
                   </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {agent.gate && (agent.gate.enabled || state.phase === 'awaiting_gate' || state.gate) && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Coordinator gate</h2>
+                <span className="muted small">
+                  {agent.gate.enabled
+                    ? `Returns ${agent.gate.returns} / ${agent.gate.maxReturns} · Consultations ${agent.gate.consultations}`
+                    : 'Gate disabled'}
+                </span>
+              </div>
+              <dl className="kv">
+                <dt>Phase</dt>
+                <dd>{state.phase ? phaseLabels[state.phase] : '—'}</dd>
+                <dt>Gate role</dt>
+                <dd>
+                  {agent.gate.role === 'requester'
+                    ? `Requested upstream change${agent.gate.peerAgentId ? ` · waiting for ${agentTitle(agent.gate.peerAgentId)}` : ''}`
+                    : agent.gate.role === 'target'
+                      ? `Returned to re-run · ${agent.gate.returns} / ${agent.gate.maxReturns}`
+                      : '—'}
+                </dd>
+                <dt>Blocked reason</dt>
+                <dd>
+                  {agent.gate.blockedReason
+                    ? humanizeToken(agent.gate.blockedReason)
+                    : '—'}
+                </dd>
+              </dl>
+              {(can('accept-gate') || can('reopen-gate') || can('stop-gate')) && (
+                <div className="button-row">
+                  {can('accept-gate') && (
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={action.isPending}
+                      onClick={() => runAction('accept-gate', {})}
+                    >
+                      Accept &amp; continue
+                    </button>
+                  )}
+                  {can('reopen-gate') && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={action.isPending}
+                      onClick={() => runAction('reopen-gate', {})}
+                    >
+                      Give one more return
+                    </button>
+                  )}
+                  {can('stop-gate') && (
+                    <button
+                      type="button"
+                      className="button danger"
+                      disabled={action.isPending}
+                      onClick={() => runAction('stop-gate', {})}
+                    >
+                      Stop
+                    </button>
+                  )}
                 </div>
               )}
             </div>

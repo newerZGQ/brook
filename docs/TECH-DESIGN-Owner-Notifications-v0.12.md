@@ -17,6 +17,8 @@
 
 ---
 
+> **多工作区适配（2027-01-01 合并 main）**：main 引入多工作区后，`config.yaml` 拆成部署级 `app-config/v2` 与工作区级 `workspace-config/v1`。本功能的通知设置（`config.yaml` 的 `notifications` 段，含通道与掩码凭证）与投递记录（`notifications/deliveries.jsonl`、`notifications/state.json`）随 **当前工作区** 存放：`workspaces/<workspaceId>/config.yaml` 与 `workspaces/<workspaceId>/notifications/`；旧单工作区（`app-config/v1`）布局下等价于原来的 `<app-data>/`。下文出现的 `<workspace-root>/notifications/` 均按此理解。
+
 ## 1. 概述
 
 ### 1.1 背景（当前代码现状，均有代码依据）
@@ -53,7 +55,7 @@ Brook 是单 owner、文件存储、workflow-first 的应用。当前「需要 o
 | D-4 | 通道 SPI（`validate` / `send` / `test` / `capabilities`）+ `NotificationChannelProvider` 描述符（config/credentials schema、显式 secret 字段、字段自描述）+ 按 `kind` 注册表；核心不含任何 provider 专有概念 | §5.5 |
 | D-5 | 错误四分类 `retryable` / `fatal_config` / `fatal_recipient` / `unknown`；仅 `retryable` 自动重试（默认最多 3 次重试，指数退避 + jitter） | §5.8、§5.11 |
 | D-6 | `unknown`（超时/中断）与重启时残留的 `sending` → 不自动重发、记 `duplicate_risk`（宁少发不多发） | §5.8、§5.9 |
-| D-7 | 投递记录放应用级 `<app-data>/notifications/`（`deliveries.jsonl` 追加式 + `state.json`），不写项目 `progress/` 与 `events.jsonl` | §5.7 |
+| D-7 | 投递记录放应用级 `<workspace-root>/notifications/`（`deliveries.jsonl` 追加式 + `state.json`），不写项目 `progress/` 与 `events.jsonl` | §5.7 |
 | D-8 | 默认关闭；`notifications.enabled` 与 `channels[].enabled` 双开关；关闭时零副作用 | §5.3、§8 |
 | D-9 | 凭证放通道 `credentials`；掩码用 provider 显式 `secretFields`（不依赖 `isSecretKey` 正则）；永不进 `environment` | §5.10、§9.1 |
 | D-10 | `qq-email` provider 放 server 层（依赖 `nodemailer`），core 不引入邮件依赖；测试用 `fake` provider（生产不注册） | §5.11、§10 |
@@ -232,8 +234,8 @@ NotificationService（ProductService 的新成员；仅 coordinator 进程）
   ├─ NotificationDispatcher（异步、独立于 ProjectActor）
   │     · deliveryKey = `${itemId}:${channelId}`
   │     · 去重 / 有上限退避重试 / 启动对账 / 解决标记 / 去抖 / 不阻塞
-  │     · 投递记录 → <app-data>/notifications/deliveries.jsonl（元数据）
-  │     · 运行期状态 → <app-data>/notifications/state.json（可重建）
+  │     · 投递记录 → <workspace-root>/notifications/deliveries.jsonl（元数据）
+  │     · 运行期状态 → <workspace-root>/notifications/state.json（可重建）
   └─ NotificationDeliveryStore（追加 + fold + 查询尾部）
         │  OutboundNotification（已最小化、已截断、可选深链）
         ▼
@@ -297,8 +299,8 @@ HTTP API（4 条）→ Settings「Notifications」卡片（启用/配置/测试/
 | 数据 | 位置 | 性质 | 可重建 |
 |---|---|---|---|
 | 通知设置 | `<app-data>/config.yaml` 的 `notifications` 段 | 事实（owner 输入） | 否（重新填） |
-| 投递记录 | `<app-data>/notifications/deliveries.jsonl` | 事实（投递历史，追加式） | 部分（删除后从当前 attention 重建，最坏重复一次） |
-| 运行期状态 | `<app-data>/notifications/state.json` | 缓存（首次观察时间、对账时间） | 是 |
+| 投递记录 | `<workspace-root>/notifications/deliveries.jsonl` | 事实（投递历史，追加式） | 部分（删除后从当前 attention 重建，最坏重复一次） |
+| 运行期状态 | `<workspace-root>/notifications/state.json` | 缓存（首次观察时间、对账时间） | 是 |
 | 项目事实 | `progress/*`、`events.jsonl` | **不变**，通知层只读 | — |
 
 ---
@@ -827,7 +829,7 @@ export function buildOutboundNotification(input: {
 
 ### 5.7 投递记录与运行状态文件
 
-#### 5.7.1 `<app-data>/notifications/deliveries.jsonl`（追加式，仅元数据）
+#### 5.7.1 `<workspace-root>/notifications/deliveries.jsonl`（追加式，仅元数据）
 
 每行一个 JSON（`schema: 'notification-delivery/v1'`），**每次状态迁移追加一行**，不从中间改写文件：
 
@@ -842,7 +844,7 @@ export function buildOutboundNotification(input: {
 - `projectName` / `agentTitle` 属可进通知的白名单字段（元数据，非正文）；落盘是为了项目删除/改名后「最近投递」仍可读 **[确认 Q-5]**。
 - 折叠：同一 `deliveryKey` 以**最后一行为准**（`fold()`）；`sent` 次数可由行数验证为 1（AC-25/AC-29）。
 
-#### 5.7.2 `<app-data>/notifications/state.json`
+#### 5.7.2 `<workspace-root>/notifications/state.json`
 
 ```json
 { "schema": "notification-state/v1", "observedAt": { "prj1:intake:waiting:2": "2027-01-01T00:00:00.000Z" }, "lastReconciledAt": "2027-01-01T00:00:01.000Z" }
@@ -1545,7 +1547,7 @@ export function useTestNotification(): UseMutationResult<NotificationTestResult,
 
 ### 8.2 迁移
 
-- 无数据迁移。`<app-data>/notifications/` 目录与文件在**首次启用并产生记录**时创建。
+- 无数据迁移。`<workspace-root>/notifications/` 目录与文件在**首次启用并产生记录**时创建。
 - 通知设置初始为空（`channels: []`）；owner 在 Settings 里添加 QQ 邮箱通道并显式打开两级开关。
 - 已通过旧版本跑的仓库不需要改动任何项目文件。
 
@@ -1574,7 +1576,7 @@ export function useTestNotification(): UseMutationResult<NotificationTestResult,
 - **代码回滚**：
   1. 关闭开关（优先）。
   2. 回退代码版本：`notifications` 段与 `notifications/` 目录对旧版本无影响（旧 `appConfigSchema.parse` 会忽略未知字段，不报错；旧版本不读该目录）。
-  3. 可选：从 `config.yaml` 手工删除 `notifications` 段（含授权码，敏感）；可选删除 `<app-data>/notifications/`（**注意**：删除会导致下次启用时对当前仍成立的事项重新投递一次 —— 最坏重复一次，不丢项目事实）。
+  3. 可选：从 `config.yaml` 手工删除 `notifications` 段（含授权码，敏感）；可选删除 `<workspace-root>/notifications/`（**注意**：删除会导致下次启用时对当前仍成立的事项重新投递一次 —— 最坏重复一次，不丢项目事实）。
   4. 移除 `nodemailer` 依赖并更新 lockfile。
 - **数据不可逆点**：无（通知文件可删、可重建；配置可重新填）。
 
@@ -1610,7 +1612,7 @@ export function useTestNotification(): UseMutationResult<NotificationTestResult,
 - **Settings 视图**：`enabled`、`active`、每通道 `problems`、`lastReconciledAt`、`policy`、`providers`。
 - **最近投递**（`GET /api/notifications/deliveries`）：时间 / 通道 / 事项（`kind` + 项目名 + 节点标题 + round）/ 结果 / 错误分类 / 尝试次数 / 失败原因（截断）/ `duplicateRisk`；不返回正文。
 - **服务日志**（元数据，不含正文/凭证）：`notifications reconciled { pending, sent, skipped, resolved, interruptedSending }`、`notification sent { deliveryKey, attempt, externalId }`、`notification failed { deliveryKey, attempt, errorClass }`、`notification settings saved { channelCount }`、`notification test { channelId, ok, errorClass }`、`notifications delivered lines skipped { count }`。
-- **文件可直接查看**：`<app-data>/notifications/deliveries.jsonl`（每行一条 JSON，可读）、`state.json`。
+- **文件可直接查看**：`<workspace-root>/notifications/deliveries.jsonl`（每行一条 JSON，可读）、`state.json`。
 - 符合 `docs/PRINCIPLES.md` §2（所有内容对用户可见）：没有只有内部才能解释的隐藏状态；凭证是「明确的例外」（§2.3），掩码显示。
 
 ### 9.4 测试策略（禁止真实外发）

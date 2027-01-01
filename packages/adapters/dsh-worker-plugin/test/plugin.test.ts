@@ -157,3 +157,42 @@ describe('Brook DSH worker plugin owner questions', () => {
     });
   });
 });
+
+describe('Brook DSH worker plugin coordinator gate decisions', () => {
+  it('accepts proceed and still rejects unknown actions', async () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    process.env.BROOK_COORDINATOR = '1';
+    process.env.BROOK_TOOL_API_BASE = 'http://127.0.0.1:9';
+    process.env.BROOK_ATTEMPT_ID = 'att_gate';
+    process.env.BROOK_ATTEMPT_TOKEN = 'tok_gate';
+    process.env.BROOK_PROTOCOL_VERSION = '1';
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: true, result: { recorded: true } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { ctx, tools } = createContext();
+    apply(ctx as never);
+    const tool = tools.get('workflow_coordinator_decide')!;
+    const result = await tool.execute(
+      { action: 'proceed', reason: 'Review passed.' },
+      { signal: new AbortController().signal },
+    );
+    expect(result).toEqual({ text: JSON.stringify({ recorded: true }) });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      { body: string },
+    ];
+    expect(url).toBe('http://127.0.0.1:9/internal/attempts/att_gate/tool');
+    expect(JSON.parse(init.body)).toEqual({
+      tool: 'coordinatorDecide',
+      args: { action: 'proceed', reason: 'Review passed.' },
+    });
+    await expect(
+      tool.execute({ action: 'accept', reason: 'Not a valid action.' }),
+    ).rejects.toThrow('"action" must be "retry", "noop" or "proceed"');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -150,14 +150,15 @@ async function handle(message: JsonRpcMessage): Promise<void> {
       tools.push({
         name: 'workflow_coordinator_decide',
         description:
-          'Submit the coordinator decision for the current failed workflow agent. Call exactly once with action "retry" and a target_agent_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+          'Submit the coordinator decision for the current failed workflow agent or gate consultation. Call exactly once with action "retry" and a target_agent_id, action "noop" to leave the decision to the owner, or action "proceed" to let a completed node pass. The reason is required and is recorded with the decision.',
         inputSchema: {
           type: 'object',
           properties: {
             action: {
               type: 'string',
-              enum: ['retry', 'noop'],
-              description: 'Whether to retry one workflow agent or take no action.',
+              enum: ['retry', 'noop', 'proceed'],
+              description:
+                'Whether to retry one workflow agent, take no action, or let a completed node proceed.',
             },
             target_agent_id: {
               type: 'string',
@@ -190,11 +191,11 @@ async function handle(message: JsonRpcMessage): Promise<void> {
     if (name === 'workflow_coordinator_decide' && coordinatorEnabled) {
       const action = args.action;
       const reason = args.reason;
-      if (action !== 'retry' && action !== 'noop') {
+      if (action !== 'retry' && action !== 'noop' && action !== 'proceed') {
         send({
           jsonrpc: '2.0',
           id,
-          result: toolResult('"action" must be "retry" or "noop"', true),
+          result: toolResult('"action" must be "retry", "noop" or "proceed"', true),
         });
         return;
       }
@@ -216,6 +217,23 @@ async function handle(message: JsonRpcMessage): Promise<void> {
           id,
           result: toolResult('"target_agent_id" is required when action is "retry"', true),
         });
+        return;
+      }
+      if (action === 'proceed') {
+        try {
+          const result = await callBridge(
+            'coordinatorDecide',
+            { action, reason: reason.trim() },
+            new AbortController().signal,
+          );
+          send({ jsonrpc: '2.0', id, result: toolResult(result || 'recorded') });
+        } catch (error) {
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: toolResult(String((error as Error).message ?? error), true),
+          });
+        }
         return;
       }
       try {

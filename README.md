@@ -149,8 +149,10 @@ pnpm build
 pnpm start
 ```
 
-Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
-`./app-data/projects.json`. The built-in workflow selects the `fake` agent runtime and
+Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml`,
+`./app-data/workspaces-index.yaml` and the default workspace
+`./app-data/workspaces/ws_default/` (its `workspace.yaml`, `config.yaml`, libraries and
+empty `projects.json`). The built-in workflow selects the `fake` agent runtime and
 model directly, so the whole flow works without a model provider. The generated config also
 provides `dsh` and `codex` runtime entries; each workflow agent or reusable agent selects its agent runtime
 and model directly, and each workflow coordinator does the same. Legacy `agentProfiles` entries remain only as a fallback for older
@@ -160,7 +162,8 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow/agent/blueprint/skill/MCP libraries, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
+| `BROOK_APP_DATA` | `./app-data` | Launch directory for deployment-level data (config, workspace registry, deployment locks); a locator file in this directory can redirect to another data directory |
+| `BROOK_WORKSPACE_ID` | required in worker mode | Workspace a worker process is bound to (for example `ws_default`); the worker only reads that workspace's config and data |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -168,6 +171,58 @@ Useful environment variables:
 | `BROOK_WORKER_NAME` | required in worker mode | Execution target name; multiple workers may share a name; `local` is reserved |
 | `BROOK_COORDINATOR_URL` | required in worker mode | Coordinator URL the worker connects to |
 | `BROOK_WORKER_CONCURRENCY` | `1` | Maximum attempts a worker executes concurrently |
+
+## Workspaces (one deployment, many isolated workspaces)
+
+A deployment (`app-data` root) can host several **workspaces**. Each workspace is a
+self-contained directory `workspaces/<workspaceId>/` that owns its configuration
+(`context`, `environment`, `assistant`, `ai.concurrency`, `paths`, optional
+`notifications`), its asset libraries
+(`skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/ worker-presets.json`),
+its projects (`projects.json`, `projects/<prj_id>/`), its conversations, its DSH profile
+home (`dsh-home/`), its optional `notifications/` delivery log and its `locks/`.
+
+```text
+<app-data>/                        # deployment level
+  config.yaml                      # app-config/v2: server, agentRuntimes, agentProfiles
+  workspaces-index.yaml            # workspace-registry/v1: defaultWorkspace, current, workspaces[]
+  locks/                           # migration + registry locks
+  workspaces/
+    ws_default/                    # default workspace (created on first start / migration)
+      workspace.yaml               # workspace/v1: id, name, createdAt, copiedFrom?
+      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, agentRuntimes(overrides), notifications
+      skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/
+      worker-presets.json
+      projects.json                # projects-registry/v1 (existing "projects")
+      projects/<prj_id>/           # workspace/ + progress/ (unchanged layout)
+      notifications/               # optional external notifications (created only once enabled)
+      conversations/
+      dsh-home/
+      locks/
+```
+
+Notes:
+
+- Existing "projects" (`projects.json`, `projects/<prj_id>/`, `/api/projects/*`, `prj_*`)
+  keep their names and semantics; they simply live inside the current workspace.
+- Every data API resolves the **current workspace** on the server
+  (`/api/deployment/current-workspace`); workspace ids are never read from request
+  bodies, query parameters, tool arguments or model output.
+- The current workspace is persisted in `workspaces-index.yaml`. Switching workspaces never
+  interrupts attempts or conversation turns that already run: those stay bound to the
+  workspace recorded on them.
+- A legacy single-workspace `app-data` directory is migrated automatically on first start:
+  a back-up copy is written to `<launch-dir>/app-data-backup-<timestamp>/`, all data
+  directories move into `workspaces/ws_default/`, absolute `paths.*` values become
+  workspace-relative, and the root `config.yaml` becomes `app-config/v2`. The migration
+  only moves files; it never executes workspace configuration.
+- A workspace `config.yaml` may override `agentRuntimes.<id>.options` (credentials, model
+  routing, `profileHome`). The deployment `agentRuntimes` stay the default; `home`
+  (the deployment `DSH_HOME`) cannot be overridden per workspace, and a workspace
+  `profileHome` must stay inside that workspace. Workspace config files are written with
+  mode `0600` and workspace directories with `0700`.
+- Deploying/relocating the app-data directory (`PUT /api/system/app-data`) also rewrites
+  the per-workspace `config.yaml` and `projects.json` paths.
 
 ## Coordinator and execution workers
 
@@ -617,6 +672,58 @@ The v0.9 model removes Request changes, Reopen, generic rework, impact tokens, c
 requests, max rounds, per-agent retry settings, and automatic agent attempt retries. Existing
 projects are not migrated.
 
+### Coordinator completion gate (optional, off by default)
+
+The coordinator's job can be extended from "answer failures" to "decide whether a completed
+agent may continue". A workflow enables this with `coordinator.gate`:
+
+```yaml
+coordinator:
+  agent: dsh
+  prompt: |-
+    …judge whether this node may continue…
+  gate:
+    enabled: true
+    max_returns: 3   # default 3, hard limit 20
+```
+
+The gate is **off by default**: workflows without `gate` keep the event stream, rounds,
+prompts, and failure-path coordinator behavior unchanged, and existing projects are not
+migrated. When enabled, every automated (`ai`, `script`, `push`, `pull`) agent with
+`pass_method: ai_ready` that finishes and produced its declared outputs does not pass
+immediately. It enters `phase: awaiting_gate` (status stays `running`) and a gate
+consultation asks that segment's coordinator whether the workflow may continue. Human gates
+(`pass_method: review` / `owner_submit`), failed agents, and missing-outputs failures never
+enter the gate.
+
+In a gate consultation the coordinator submits one decision:
+
+| Decision | Effect |
+| --- | --- |
+| `{"action":"proceed","reason":"…"}` | The node passes (`agent.passed` with `by: "gate"`) and its downstream unlocks. |
+| `{"action":"retry","target_agent_id":"…","reason":"…"}` | Sends an upstream AI agent back: `applyRetry` resets that target and every reachable downstream (including the asking node), starts a new round, and injects the reason into the target's next prompt (`## Recovery instruction`). |
+| `{"action":"noop","reason":"…"}` | No automatic action: the node stays `awaiting_gate` and waits for the owner. |
+
+Returns are bounded per workflow segment by `gate.max_returns` (persisted as `returns` in
+`progress/loops.yaml`, with `gate_consultations` counting consultations). A retry target
+must be an upstream ancestor of the asking node in the same segment, have an AI worker, have
+already run, not be running, and not be blocked by a human Reject/Stop/Cancel lock. Once the
+return limit is reached, a retry is not applied: the node stays `awaiting_gate` with
+`agent.gate.blocked_reason`, a `gate_blocked` Inbox item appears, and the owner chooses one of
+three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return and consult
+again), or `stop-gate` (fail the node as `aborted_by_owner`; it and its ancestors become human
+locked). A coordinator that fails, times out, makes no decision, or picks an invalid target
+also stops the gate and waits for the owner instead of silently passing. The same applies
+after a service restart that interrupts a consultation.
+
+Gate consultations count toward `loop.coordinator_calls` / `loop.coordinator_tokens` (the
+loop-wide budget) but not toward the per-agent failure episode `coordinator.calls`. Entering
+the next `loop` iteration resets `returns`, `gate_consultations`, and the reopen bonus.
+Events `agent.gate.requested` / `returned` / `proceeded` / `blocked` keep only references and
+a short reason excerpt (`reason_excerpt` ≤ 200 characters). The project page shows each
+enabled gate's returns, consultations, and blocked nodes with the three owner buttons; the
+workflow editor exposes the gate switch and return limit.
+
 ## Workflow-level loops
 
 A workflow definition may set `loop: { count, budget? }`. `count` is a positive integer
@@ -642,7 +749,9 @@ loop is workflow-level and immediate: active attempts and coordinator attempts i
 segment are aborted, running agents fail with `loop_stopped`, open questions are closed, no
 further iteration starts, and handoffs stay held. An owner retry in that segment clears the
 stop and resumes the current iteration. Loop state is stored in `progress/loops.yaml`;
-existing projects without a loop state file are treated as `count = 1`.
+existing projects without a loop state file are treated as `count = 1`. A workflow's
+coordinator gate counters (`returns`, `gate_consultations`, `return_bonus`) are reset when
+the loop advances to its next iteration.
 
 ## Agent questions (v0.5 extension)
 
@@ -1052,8 +1161,9 @@ progress/
 ```
 
 There is no `runs/`, no artifact versions, no participant/role/reviewer list, and no @mention
-subsystem. Optional external notifications live in the application data directory
-(`notifications/deliveries.jsonl` and `notifications/state.json`), not inside a project.
+subsystem. Optional external notifications live in the current workspace's data directory
+(`notifications/deliveries.jsonl` and `notifications/state.json`) — the `app-data` root in a
+legacy single-workspace layout — and never inside a project.
 
 ## API overview
 
@@ -1083,8 +1193,9 @@ Main endpoints (all JSON except SSE):
 - Worker presets: `GET/POST /api/worker-presets` and `DELETE /api/worker-presets/:name`
   manage the predefined worker names available to workflows.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
-- Context: `GET/PUT /api/context` — the instance prompt, accessible paths, and the active
-  application data directory.
+- Context: `GET/PUT /api/context` — the current workspace's prompt and accessible paths.
+  Context paths must not point into `<app-data>/workspaces/`, at `<app-data>` itself or at
+  one of its ancestors (`400`).
 - Environment: `GET/PUT /api/environment` — shared non-secret environment variables;
   secret-looking values are masked in responses.
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
@@ -1096,16 +1207,26 @@ Main endpoints (all JSON except SSE):
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
   `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`. Conversation
   files hold only the session pointer and a UI message mirror; see Agent conversations above.
-- System: `GET /api/system` includes the active app data directory and pending location
-  information; `PUT /api/system/app-data` with `{ appDataDir, copy? }` stores the directory
-  for the next start
+- Workspaces (deployment level): `GET /api/deployment/workspaces` (metadata only: id,
+  name, status, createdAt, current), `POST /api/deployment/workspaces` with
+  `{ name, copyAssetsFrom? }` (creates and switches to a new workspace; `copyAssetsFrom`
+  copies only the asset libraries), `GET /api/deployment/current-workspace`, and
+  `POST /api/deployment/current-workspace` with `{ workspaceId }` to switch. Names are
+  trimmed and must be 1–60 characters; duplicate names are allowed; the current workspace
+  can only be switched between active workspaces.
+- System: `GET /api/system` includes the deployment app data directory, the
+  `currentWorkspace` (`id`, `name`, `dir`), the workspace count, `workspaceBoundary.denied`
+  and pending location information; the library directories and `configFile` fields refer
+  to the **current workspace**. `PUT /api/system/app-data` with `{ appDataDir, copy? }`
+  stores the directory for the next start
 - Projects: `GET/POST /api/projects`, `GET /api/projects/:id`,
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`. Project creation accepts either `workflowId` or
   `blueprintId`.
 - Project agents: `GET /api/projects/:id/agents/:agentId`, plus `submit`, `approve`,
   `reject`, `retry` (optional `note`), `coordinator` (ask the workflow coordinator about a
-  failed agent), `stop-agent`, `cancel-waiting`, `comments`, and
+  failed agent), `stop-agent`, `cancel-waiting`, `accept-gate`, `reopen-gate`, `stop-gate`
+  (owner decisions on a coordinator gate blocked on the owner), `comments`, and
   `POST /api/projects/:id/agents/:agentId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
@@ -1121,8 +1242,10 @@ Main endpoints (all JSON except SSE):
 - Internal Conversation Tool API: `GET /internal/conversations/:id/tools` and
   `POST /internal/conversations/:id/tool` with the active turn's bearer token, protocol header,
   and matching turnId. It is the only path from the conversation MCP bridge to Brook tools.
-- Internal worker protocol: registration, heartbeat, long-poll job fetch, attempt status,
-  and completion under `/internal/workers/*`. Workers connect out to the coordinator.
+- Internal worker protocol (v5): registration (must carry the worker's `workspaceId`),
+  heartbeat, long-poll job fetch, attempt status, and completion under
+  `/internal/workers/*`. Workers connect out to the coordinator, carry
+  `X-Brook-Workspace-Id`, and reject jobs addressed to another workspace.
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 

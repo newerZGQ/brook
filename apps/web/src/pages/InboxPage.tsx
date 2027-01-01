@@ -12,6 +12,7 @@ const kindLabels: Record<InboxItem['kind'], string> = {
   agent_question: 'Agent question',
   draft_ready: 'AI draft ready',
   agent_failed: 'Agent failed',
+  gate_blocked: 'Gate waiting for owner',
 };
 
 function InboxQuestionItem({
@@ -175,6 +176,11 @@ export function InboxPage() {
                               {item.questionPreview.length > 240
                                 ? `${item.questionPreview.slice(0, 240)}…`
                                 : item.questionPreview}
+                            </div>
+                          )}
+                          {item.kind === 'gate_blocked' && (
+                            <div className="muted small">
+                              The coordinator gate stopped and waits for your decision.
                             </div>
                           )}
                         </div>

@@ -13,6 +13,8 @@
 
 ---
 
+> **多工作区适配（2027-01-01 合并 main）**：main 引入多工作区后，`config.yaml` 拆成部署级 `app-config/v2` 与工作区级 `workspace-config/v1`。本功能的通知设置（`config.yaml` 的 `notifications` 段，含通道与掩码凭证）与投递记录（`notifications/deliveries.jsonl`、`notifications/state.json`）随 **当前工作区** 存放：`workspaces/<workspaceId>/config.yaml` 与 `workspaces/<workspaceId>/notifications/`；旧单工作区（`app-config/v1`）布局下等价于原来的 `<app-data>/`。下文出现的 `<workspace-root>/notifications/` 均按此理解。
+
 ## 1. 概述
 
 ### 1.1 背景（当前代码现状）
@@ -278,7 +280,7 @@ Brook 是单 owner、文件存储、workflow-first 的应用。当前「需要 o
 - **解决标记**：当项目状态变化导致事项不再成立（问题被回答/关闭、评审已决定、已提交、节点重试/通过、节点/项目被删除）时：若尚未发送 → 置 `skipped` 且不发送；若已发送 → 标 resolved。邮件通道 `supportsUpdate=false`，因此**不追发「已解决」邮件**（避免噪声）。
 - **不阻塞**：投递必须发生在项目状态提交**之后**的独立异步路径中；`ProjectActor` 的串行命令（`runCommand`，每个项目一个 actor 顺序执行）不得等待任何通道调用；通道的失败、超时、重试、重试耗尽都不得改变项目状态、不写项目事件、不影响 `awaiting_answer` / `awaiting_review` 的行为与 owner 动作的响应时延。
 - **运行位置**：只在 coordinator 进程运行（`apps/server/src/main.ts`：`BROOK_ROLE=worker` 时直接 `runWorker()` 并 return，不创建 `ProductService`）；同一 app-data 仅允许一个 coordinator 实例（仓库已有 `locks/service.lock` 单实例锁，无需新增机制）。
-- **存储**（建议，最终由技术方案定）：`<app-data>/notifications/deliveries.jsonl` 追加式写投递记录（只记元数据：时间、`deliveryKey`、`itemId`、`channelId`、`kind`、`projectId`、`agentId`、`round`、结果、错误分类、错误消息（截断）、尝试次数、外部消息 id、resolved 标记）；运行期临时状态（首次观察时间、下次重试时间）可放 `<app-data>/notifications/state.json` 或同等文件。**不写通知正文/摘要原文/凭证**。不写入项目 `progress/` 或 `workspace/`（通知是应用级运行状态，不是项目内容；项目复制/搬到其它机器不应带走别人的通知状态）。文件可删除后从当前 attention 重建（最坏重复，不丢项目事实）。
+- **存储**（建议，最终由技术方案定）：`<workspace-root>/notifications/deliveries.jsonl` 追加式写投递记录（只记元数据：时间、`deliveryKey`、`itemId`、`channelId`、`kind`、`projectId`、`agentId`、`round`、结果、错误分类、错误消息（截断）、尝试次数、外部消息 id、resolved 标记）；运行期临时状态（首次观察时间、下次重试时间）可放 `<workspace-root>/notifications/state.json` 或同等文件。**不写通知正文/摘要原文/凭证**。不写入项目 `progress/` 或 `workspace/`（通知是应用级运行状态，不是项目内容；项目复制/搬到其它机器不应带走别人的通知状态）。文件可删除后从当前 attention 重建（最坏重复，不丢项目事实）。
 - **项目事件**：不把通知投递写进 `progress/events.jsonl`（保持项目事件只记录项目动作与状态的事实语义）；投递事实在应用级投递记录里可查。
 
 **验收标准**
@@ -501,7 +503,7 @@ Attention 派生（纯函数；5 类 kind，稳定 itemId = 复用 Inbox id）
 NotificationDispatcher（独立于 ProjectActor；仅 coordinator 进程）
         · deliveryKey = `${itemId}:${channelId}`
         · 去重 / 有上限退避重试 / 启动对账 / 已解决标记 / 不阻塞
-        · 投递记录 → <app-data>/notifications/deliveries.jsonl（元数据，不存正文）
+        · 投递记录 → <workspace-root>/notifications/deliveries.jsonl（元数据，不存正文）
         │
         ▼
 NotificationChannel SPI（validate / send / test / capabilities；错误可分类）
@@ -529,7 +531,7 @@ Settings（启用状态 / 通道配置（掩码）/ 测试通知 / 最近投递�
 | D4 | 通道 SPI + 按 `kind` 注册 provider；配置即数据 | 业主明确要求「可扩展、新增通道不改核心」（FR-4） |
 | D5 | 错误必须可分类 | 重试策略依赖分类（`retryable` / `fatal_config` / `fatal_recipient` / `unknown`） |
 | D6 | `unknown` 不自动重发、记录 `duplicate_risk` | SMTP 语义不确定，宁少发不多发（TR-1） |
-| D7 | 投递记录放应用级 `<app-data>/notifications/`，不写项目 `progress/` 与 `events.jsonl` | 通知是应用级运行状态，不是项目事实；项目可独立携带/复制（`PRINCIPLES.md` §4.9） |
+| D7 | 投递记录放应用级 `<workspace-root>/notifications/`，不写项目 `progress/` 与 `events.jsonl` | 通知是应用级运行状态，不是项目事实；项目可独立携带/复制（`PRINCIPLES.md` §4.9） |
 | D8 | 默认关闭；未配置零副作用 | 显式范围变更，未配置时行为与现状一致（FR-3 / FR-10） |
 | D9 | 凭证在通道的 `credentials`；掩码用显式字段 | `environment` 会外流到 prompt/script（§5.2-7）；`isSecretKey` 不匹配 `authCode`（§5.2-9） |
 | D10 | 邮件 `supportsUpdate=false` → 已解决只在投递记录标 resolved，不追发 | 避免「已解决」噪声邮件 |
@@ -587,9 +589,9 @@ notifications:
 
 | 路径 | 类型 | 内容 |
 |---|---|---|
-| `<app-data>/notifications/deliveries.jsonl` | 新增，追加式 | 每条：时间、`deliveryKey`、`itemId`、`channelId`、`kind`、`projectId`、`agentId`、`round`、结果（pending/sent/failed/skipped）、错误分类、错误消息（截断）、尝试次数、外部消息 id、resolved 标记/时间。**不含通知正文/摘要/凭证**。 |
-| `<app-data>/notifications/state.json`（建议） | 新增 | 运行期状态：首次观察时间（用于去抖）、下次重试时间等。可缺失，缺失时按无记录处理。 |
-| `<app-data>/notifications/` 目录 | 新增 | 首次启用时创建；全部关闭时不创建（AC-10）。 |
+| `<workspace-root>/notifications/deliveries.jsonl` | 新增，追加式 | 每条：时间、`deliveryKey`、`itemId`、`channelId`、`kind`、`projectId`、`agentId`、`round`、结果（pending/sent/failed/skipped）、错误分类、错误消息（截断）、尝试次数、外部消息 id、resolved 标记/时间。**不含通知正文/摘要/凭证**。 |
+| `<workspace-root>/notifications/state.json`（建议） | 新增 | 运行期状态：首次观察时间（用于去抖）、下次重试时间等。可缺失，缺失时按无记录处理。 |
+| `<workspace-root>/notifications/` 目录 | 新增 | 首次启用时创建；全部关闭时不创建（AC-10）。 |
 
 - 不进入项目目录，不随项目复制/迁移；删除后可从当前 attention 重建（最坏重复一次，不丢项目事实）。
 
@@ -665,7 +667,7 @@ notifications:
 | A-5 | **凭证**放 `config.yaml` 通道的 `credentials` 字段；掩码返回；不进 `environment`（该段会进 prompt/script）；`isSecretKey` 正则不适用 `authCode`，用显式字段掩码 | `inputs/prd-request.md` 待确认第 5 条；代码事实 §5.2-7/8/9 |
 | A-6 | **「稳定通知到」口径**：成功提交给 SMTP 记为 `sent` + 失败可分类重试 + 重启不丢不重 + 投递可见；**不承诺**进入收件箱；同一 `itemId+channelId` 终身只成功投递一次、P0 不做 reminder/升级 | 分析 §6.2-7 的能力上限；业主「能稳定通知到就行」的合理可测化 |
 | A-7 | **多通道扇出**：每启用通道各发一条（`deliveryKey = itemId:channelId`）；多通道同时开 = owner 会收到多条通知 | 与 A2A 的 per-task notification config 类似（外部参考）；`inputs` 未要求合并；合并摘要列入 P2 |
-| A-8 | 投递记录放 `<app-data>/notifications/`（应用级），不写项目 `progress/`，**不写 `events.jsonl`** | `PRINCIPLES.md` §4.9 项目可独立移动；通知不是项目事实 |
+| A-8 | 投递记录放 `<workspace-root>/notifications/`（应用级），不写项目 `progress/`，**不写 `events.jsonl`** | `PRINCIPLES.md` §4.9 项目可独立移动；通知不是项目事实 |
 | A-9 | `unknown` 结果（超时/中断）**不自动重发**，记录 `duplicate_risk`；`sending` 中断按 `unknown` 处理 | SMTP 语义（外部参考 [31]）；宁少发不多发 |
 | A-10 | 投递只在 **coordinator 进程**运行；同一 app-data 单实例（已有 `locks/service.lock`） | `main.ts` L20–27 现状；`PRINCIPLES.md` §3.1 |
 | A-11 | **投递记录不自动清理**（追加式文件）；Settings 只显示最近 50 条；清理/轮转列 P2 | 文件小、追加式；可读可审计（§2 可见性） |

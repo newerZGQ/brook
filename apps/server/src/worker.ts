@@ -31,8 +31,15 @@ import {
   transferManifest,
   type TransferManifest,
 } from '@brook/core';
-import { loadAppConfig, resolveAppDataLocation } from '@brook/core';
-import type { AppConfig } from '@brook/contracts';
+import {
+  ensureDeploymentLayout,
+  loadDeploymentConfig,
+  loadWorkspaceConfig,
+  mergeWorkspaceRuntimeConfig,
+  resolveAppDataLocation,
+  workspacePaths,
+} from '@brook/core';
+import { WORKSPACE_ID_RE, type AppConfig } from '@brook/contracts';
 import { agentAdapterCatalog } from './agent-adapters.js';
 
 const log = (message: string, details?: Record<string, unknown>) => {
@@ -52,6 +59,15 @@ function workerName(): string {
     throw new Error('BROOK_WORKER_NAME must be at most 80 characters and match ^[a-z0-9][a-z0-9-]*$');
   }
   return name;
+}
+
+function workspaceIdFromEnv(): string {
+  const workspaceId = process.env.BROOK_WORKSPACE_ID?.trim() ?? '';
+  if (!workspaceId) throw new Error('BROOK_WORKSPACE_ID is required when BROOK_ROLE=worker');
+  if (!WORKSPACE_ID_RE.test(workspaceId)) {
+    throw new Error(`invalid BROOK_WORKSPACE_ID: ${workspaceId}`);
+  }
+  return workspaceId;
 }
 
 function coordinatorUrl(): string {
@@ -432,6 +448,7 @@ async function runPullTransfer(
 
 export async function runWorker(): Promise<void> {
   const name = workerName();
+  const workspaceId = workspaceIdFromEnv();
   const instanceId = randomUUID();
   const coordinator = coordinatorUrl();
   const concurrency = workerConcurrency();
@@ -445,11 +462,36 @@ export async function runWorker(): Promise<void> {
     );
   }
   const appDataDir = location.appDataDir;
-  const config = await loadAppConfig(appDataDir);
-  const projectsRoot = path.resolve(
-    config.paths.projects ?? path.join(appDataDir, 'projects'),
-  );
+  // A worker is bound to exactly one workspace; it only reads that workspace's
+  // config and data (no deployment-wide context or credentials).
+  await ensureDeploymentLayout({ appDataDir, launchDir, log });
+  const layout = workspacePaths(appDataDir, workspaceId);
+  const workspaceMetaExists = await fs
+    .access(layout.metaFile)
+    .then(() => true)
+    .catch(() => false);
+  if (!workspaceMetaExists) {
+    throw new Error(
+      `workspace ${workspaceId} does not exist under ${appDataDir}; create it on the coordinator first`,
+    );
+  }
+  const workspaceRoot = layout.root;
+  const deployment = await loadDeploymentConfig(appDataDir);
+  const workspaceConfig = await loadWorkspaceConfig(workspaceRoot);
+  const config = mergeWorkspaceRuntimeConfig({
+    appDataDir,
+    workspaceId,
+    workspaceRoot,
+    deployment,
+    workspace: workspaceConfig,
+    log,
+  });
+  const projectsRoot = path.resolve(config.paths.projects);
   const runtimes = await createRuntimes(config);
+  const workspaceHeaders = (extra: Record<string, string> = {}) => ({
+    ...extra,
+    'x-brook-workspace-id': workspaceId,
+  });
   const runtimeIds = [...new Set([...runtimes.ids(), TRANSFER_RUNTIME_ID])];
   let stopping = false;
 
@@ -537,7 +579,7 @@ export async function runWorker(): Promise<void> {
   const register = async (): Promise<void> => {
     const response = await fetch(`${coordinator}/internal/workers/register`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: workspaceHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({
         instanceId,
         name,
@@ -545,6 +587,7 @@ export async function runWorker(): Promise<void> {
         version: '0.7.0',
         runtimes: runtimeIds,
         concurrency,
+        workspaceId,
       }),
     });
     if (!response.ok) {
@@ -583,7 +626,7 @@ export async function runWorker(): Promise<void> {
   const pollJob = async (): Promise<WorkerJobPayload | null> => {
     const response = await fetch(
       `${coordinator}/internal/workers/${encodeURIComponent(name)}/jobs?wait=25000`,
-      { headers: { 'x-brook-worker-id': instanceId } },
+      { headers: workspaceHeaders({ 'x-brook-worker-id': instanceId }) },
     );
     if (response.status === 404) {
       registered = false;
@@ -601,10 +644,10 @@ export async function runWorker(): Promise<void> {
           job.attemptId,
         )}/status`,
         {
-          headers: {
+          headers: workspaceHeaders({
             authorization: `Bearer ${bearer(job.token)}`,
             'x-brook-worker-id': instanceId,
-          },
+          }),
         },
       );
       if (response.status === 404) {
@@ -620,6 +663,17 @@ export async function runWorker(): Promise<void> {
   };
 
   const runJob = async (job: WorkerJobPayload): Promise<void> => {
+    // A job for another workspace is rejected before any file is written.
+    if (job.request.workspaceId !== workspaceId) {
+      log('worker workspace mismatch', {
+        workerWorkspaceId: workspaceId,
+        jobWorkspaceId: job.request.workspaceId ?? '',
+        attemptId: job.attemptId,
+      });
+      throw new Error(
+        `workspace mismatch: job rejected (worker ${workspaceId}, job ${job.request.workspaceId ?? 'unknown'})`,
+      );
+    }
     const attemptDir = await fs.mkdtemp(path.join(os.tmpdir(), 'brook-worker-'));
     const inputsDir = path.join(attemptDir, 'inputs');
     const currentDir = path.join(attemptDir, 'current');
@@ -661,7 +715,7 @@ export async function runWorker(): Promise<void> {
         ...(config.context.prompt.trim().length > 0
           ? { contextPrompt: config.context.prompt }
           : {}),
-        appDataDir,
+        appDataDir: workspaceRoot,
         materials: {
           attemptDir,
           inputsDir,
@@ -826,10 +880,10 @@ export async function runWorker(): Promise<void> {
         )}/complete`,
         {
           method: 'POST',
-          headers: {
+          headers: workspaceHeaders({
             'content-type': 'application/json',
             'x-brook-worker-id': instanceId,
-          },
+          }),
           body: JSON.stringify(payload),
         },
       )
@@ -892,10 +946,10 @@ export async function runWorker(): Promise<void> {
     if (!registered) return;
     void fetch(`${coordinator}/internal/workers/${encodeURIComponent(name)}/heartbeat`, {
       method: 'POST',
-      headers: {
+      headers: workspaceHeaders({
         'content-type': 'application/json',
         'x-brook-worker-id': instanceId,
-      },
+      }),
       body: '{}',
     })
       .then((response) => {

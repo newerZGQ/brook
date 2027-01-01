@@ -150,6 +150,29 @@ export const DEFAULT_COORDINATOR_MAX_CALLS = 3;
 /** Hard upper bound for a workflow-level loop count. */
 export const MAX_LOOP_COUNT = 1000;
 
+/** Default number of gate returns (send-backs) allowed in one segment. */
+export const DEFAULT_GATE_MAX_RETURNS = 3;
+
+/** Hard upper bound for the coordinator gate return budget. */
+export const MAX_GATE_RETURNS = 20;
+
+/**
+ * Coordinator gate: when enabled, automated agents that finish with
+ * `pass_method: ai_ready` do not pass straight away. They enter `awaiting_gate`
+ * and consult the segment coordinator, which may let the workflow proceed or
+ * send an upstream agent back. Disabled by default (legacy workflows unchanged).
+ */
+export const coordinatorGateSchema = z.object({
+  enabled: z.boolean().default(false),
+  /**
+   * Maximum number of accepted returns in this segment. Only the number shape
+   * is parsed here; the allowed range is checked by
+   * `validateWorkflowDefinition()` so violations report `gate_max_returns_invalid`.
+   */
+  max_returns: z.number().default(DEFAULT_GATE_MAX_RETURNS),
+});
+export type CoordinatorGate = z.infer<typeof coordinatorGateSchema>;
+
 export const loopBudgetSchema = z.object({
   /** Optional total coordinator calls allowed across every iteration. */
   max_calls: z.number().int().positive().optional(),
@@ -191,6 +214,8 @@ export const coordinatorSpecSchema = z.object({
   timeout_seconds: z.number().int().positive().optional(),
   /** Per-agent failure episode budget; omitted uses the default. */
   budget: coordinatorBudgetSchema.optional(),
+  /** Optional completion gate; omitted means the gate is off. */
+  gate: coordinatorGateSchema.optional(),
 });
 export type CoordinatorSpec = z.infer<typeof coordinatorSpecSchema>;
 
