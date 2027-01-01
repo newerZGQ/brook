@@ -29,13 +29,21 @@ weeks at a time.
   retries and no round limit.
 - **Multi-machine workers.** Automated agents can be dispatched to registered workers; remote
   attempts keep their files worker-local, and transfer agents move them where they are needed.
-- **Agent conversations.** A built-in conversation assistant authors and edits the libraries and
-  operates projects through Brook tools, with the same validation and state machine as the UI.
+- **Agent conversations.** A built-in conversation assistant authors and edits the libraries,
+  manages the workspace's Triggers and operates projects through Brook tools, with the same
+  validation and state machine as the UI. Its Trigger tools are `brook_trigger_list`,
+  `brook_trigger_get`, `brook_trigger_create`, `brook_trigger_update`, `brook_trigger_delete`,
+  `brook_trigger_set_enabled`, `brook_trigger_run_now` and `brook_trigger_activity`; they only
+  reach the conversation's own workspace and share the `/api/triggers` schemas, revisions and
+  error semantics. The tools have no built-in confirmation step: a delete or pause applies in
+  one call and cannot be undone, so the assistant asks the owner in the conversation first.
 - **Owner attention in one place.** An Inbox lists everything that needs the owner, and optional
   external notifications (off by default, e.g. QQ email) send one-way alerts with a deep link
   back to Brook.
 - **Triggers.** A schedule (cron + time zone) or GitHub event can fire a Workflow or Blueprint,
-  creating and starting a project through the same path as a manual start.
+  creating and starting a project through the same path as a manual start. Triggers can also be
+  listed, created, edited, paused or resumed, run now, inspected and deleted from an agent
+  conversation.
 - **Many isolated workspaces per deployment.** Each workspace owns its configuration, asset
   libraries, projects, conversations and runtime profiles.
 

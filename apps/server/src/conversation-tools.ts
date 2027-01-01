@@ -2,9 +2,17 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   createProjectSchema,
+  TRIGGER_ID_PATTERN,
+  triggerActivityOrderSchema,
+  triggerActivityViewSchema,
+  triggerCreateSchema,
+  triggerUpdateSchema,
   type ConversationRecommendation,
   type ConversationTarget,
   type ConversationTargetKind,
+  type TriggerActivityOrder,
+  type TriggerActivityViewFilter,
+  type TriggerDetailView,
 } from '@brook/contracts';
 import {
   AppError,
@@ -96,6 +104,23 @@ const VALUE = {
   additionalProperties: true,
 };
 
+const TRIGGER_ID = {
+  type: 'string',
+  description: 'Trigger id (lowercase letters, digits and hyphens), as returned by brook_trigger_list / brook_trigger_get.',
+};
+const TRIGGER_REVISION = {
+  type: 'integer',
+  minimum: 1,
+  description:
+    'Trigger revision returned by brook_trigger_get / brook_trigger_list / brook_trigger_create.',
+};
+const TRIGGER_VALUE = {
+  type: 'object',
+  description:
+    'The complete trigger request body, same shape as /api/triggers (not a partial patch). For create: { name, description?, kind, kind_config, target, enabled? }. For update: { name, description?, kind, kind_config, target } — enabled is not changed by update.',
+  additionalProperties: true,
+};
+
 const EMPTY_SCHEMA = {
   type: 'object',
   properties: {},
@@ -118,7 +143,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_overview',
     description:
-      'List Brook library objects, projects and available runtime ids in one compact overview. Start here when you do not know an id.',
+      'List Brook library objects, projects, Triggers and available runtime ids in one compact overview. Start here when you do not know an id.',
     inputSchema: EMPTY_SCHEMA,
   },
   {
@@ -450,6 +475,81 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'brook_trigger_list',
+    description:
+      'List every Trigger in this workspace (same data as GET /api/triggers): id, name, kind, target, enabled, revision, next_fire_at, schedule summary and last activity. Read-only; use brook_trigger_get to read one Trigger in full before changing it.',
+    inputSchema: EMPTY_SCHEMA,
+  },
+  {
+    name: 'brook_trigger_get',
+    description:
+      'Read one Trigger in this workspace, including its kind_config, target, enabled state, revision, next_fire_at and last activity. Use the returned revision for brook_trigger_update, brook_trigger_set_enabled, brook_trigger_run_now and brook_trigger_delete.',
+    inputSchema: schema({ id: TRIGGER_ID }, ['id']),
+  },
+  {
+    name: 'brook_trigger_create',
+    description:
+      'Create a Trigger in this workspace from the same request body as POST /api/triggers: { name, description?, kind, kind_config, target, enabled? }. Validation, target checks, id generation and next_fire_at are computed by ProductService exactly like the Triggers page. Returns the created Trigger with its id, revision and next_fire_at.',
+    inputSchema: schema({ value: TRIGGER_VALUE }, ['value']),
+  },
+  {
+    name: 'brook_trigger_update',
+    description:
+      'Replace a Trigger definition with the same request body as PUT /api/triggers/:id: { name, description?, kind, kind_config, target }. Pass the revision you read with brook_trigger_get: if the Trigger changed in the meantime the call fails with revision_conflict — read it again with brook_trigger_get and retry with the current revision instead of guessing. enabled is not changed here (use brook_trigger_set_enabled). Returns the updated Trigger with its new revision and next_fire_at.',
+    inputSchema: schema(
+      { id: TRIGGER_ID, revision: TRIGGER_REVISION, value: TRIGGER_VALUE },
+      ['id', 'revision', 'value'],
+    ),
+  },
+  {
+    name: 'brook_trigger_delete',
+    description:
+      'Delete a Trigger in this workspace. Deletion takes effect immediately and cannot be undone: the Trigger will never fire again and its activity history is removed. This tool has no built-in confirmation step (the call applies right away), so follow the core rule and ask the owner in the conversation before deleting. The revision must be the one you read with brook_trigger_get; a stale revision fails with revision_conflict (read the Trigger again).',
+    inputSchema: schema({ id: TRIGGER_ID, revision: TRIGGER_REVISION }, ['id', 'revision']),
+  },
+  {
+    name: 'brook_trigger_set_enabled',
+    description:
+      'Pause (enabled=false) or resume (enabled=true) a Trigger in this workspace, same effect as POST /api/triggers/:id/pause and /resume. A paused Trigger will not fire (schedule runs stop and next_fire_at is cleared) until it is enabled again; both directions take effect immediately and this tool has no built-in confirmation step (the call applies right away), so follow the core rule and ask the owner in the conversation before pausing. The revision must be the one you read with brook_trigger_get; a stale revision fails with revision_conflict (read the Trigger again). Returns the updated Trigger with its new revision and next_fire_at.',
+    inputSchema: schema(
+      {
+        id: TRIGGER_ID,
+        revision: TRIGGER_REVISION,
+        enabled: {
+          type: 'boolean',
+          description: 'true to enable/resume the Trigger; false to pause/disable it.',
+        },
+      },
+      ['id', 'revision', 'enabled'],
+    ),
+  },
+  {
+    name: 'brook_trigger_run_now',
+    description:
+      'Run a Trigger immediately outside its schedule or events, same path as POST /api/triggers/:id/run-now: creates and starts a project from the Trigger target. The enabled state and next_fire_at are unchanged. The revision must be the one you read with brook_trigger_get; a stale revision fails with revision_conflict (read the Trigger again). Returns { project_id, activity }.',
+    inputSchema: schema({ id: TRIGGER_ID, revision: TRIGGER_REVISION }, ['id', 'revision']),
+  },
+  {
+    name: 'brook_trigger_activity',
+    description:
+      'Read the activity log of one Trigger in this workspace (what ran, what was skipped and why), same filters as GET /api/triggers/:id/activity. view: all, created or not_run; order: desc (default) or asc; limit defaults to 50; offset defaults to 0.',
+    inputSchema: schema(
+      {
+        id: TRIGGER_ID,
+        view: { type: 'string', enum: ['all', 'created', 'not_run'] },
+        order: { type: 'string', enum: ['asc', 'desc'] },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 500,
+          description: 'Maximum rows to return. Default 50.',
+        },
+        offset: { type: 'integer', minimum: 0, description: 'Rows to skip. Default 0.' },
+      },
+      ['id'],
+    ),
+  },
 ];
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -492,6 +592,33 @@ function requiredObject(args: JsonRecord, key: string): JsonRecord {
     throw new AppError('bad_request', `${key} must be an object`);
   }
   return value;
+}
+
+function requiredBoolean(args: JsonRecord, key: string): boolean {
+  const value = args[key];
+  if (typeof value !== 'boolean') {
+    throw new AppError('bad_request', `${key} must be a boolean`);
+  }
+  return value;
+}
+
+function optionalInteger(args: JsonRecord, key: string): number | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+    throw new AppError('bad_request', `${key} must be an integer`);
+  }
+  return value;
+}
+
+function requiredTriggerId(args: JsonRecord): string {
+  const id = requiredString(args, 'id');
+  // Same guard as the /api/triggers/:id routes: ids outside the alphabet are
+  // rejected before any service call or path is built.
+  if (!TRIGGER_ID_PATTERN.test(id)) {
+    throw new AppError('bad_request', 'invalid trigger id', undefined, 400);
+  }
+  return id;
 }
 
 function requireKind(args: JsonRecord, key: string, kinds: readonly string[]): string {
@@ -564,13 +691,14 @@ export class ConversationToolbox {
   }
 
   async overview(): Promise<JsonRecord> {
-    const [skills, agents, workflows, blueprints, projects, mcpServers] = await Promise.all([
+    const [skills, agents, workflows, blueprints, projects, mcpServers, triggers] = await Promise.all([
       this.service.listSkills(),
       this.service.listAgents(),
       this.service.listWorkflows(),
       this.service.listBlueprints(),
       this.service.listProjects(),
       this.service.listMcpServers(),
+      this.service.listTriggers(),
     ]);
     const config = this.service.getConfig();
     const runtimeInfos = await this.service.runtimeInfos();
@@ -619,6 +747,7 @@ export class ConversationToolbox {
         blueprints: blueprints.length,
         projects: projects.length,
         mcpServers: mcpServers.length,
+        triggers: triggers.length,
       },
       skills: skills.map((skill) => ({ ...compact(skill), usedByAgents: skill.usedByAgents })),
       agents: agents.map((agent) => ({
@@ -642,6 +771,15 @@ export class ConversationToolbox {
         revision: server.revision,
         transport: server.transport,
         usedByAgents: server.usedByAgents,
+      })),
+      triggers: triggers.map((trigger) => ({
+        id: trigger.id,
+        name: trigger.name,
+        revision: trigger.revision,
+        kind: trigger.kind,
+        target: trigger.target,
+        enabled: trigger.enabled,
+        next_fire_at: trigger.next_fire_at,
       })),
       projects: projects.map((project) => ({
         id: project.id,
@@ -920,8 +1058,138 @@ export class ConversationToolbox {
         return this.recommendWorkflow(args, context);
       case 'brook_bind_target':
         return this.bindTarget(args, context);
+      case 'brook_trigger_list':
+        return this.triggerList();
+      case 'brook_trigger_get':
+        return this.service.getTrigger(requiredTriggerId(args));
+      case 'brook_trigger_create':
+        return this.createTrigger(requiredObject(args, 'value'));
+      case 'brook_trigger_update':
+        return this.updateTrigger(
+          requiredTriggerId(args),
+          requiredInteger(args, 'revision'),
+          requiredObject(args, 'value'),
+        );
+      case 'brook_trigger_delete':
+        return this.deleteTrigger(requiredTriggerId(args), requiredInteger(args, 'revision'));
+      case 'brook_trigger_set_enabled':
+        return this.setTriggerEnabled(
+          requiredTriggerId(args),
+          requiredInteger(args, 'revision'),
+          requiredBoolean(args, 'enabled'),
+        );
+      case 'brook_trigger_run_now':
+        return this.runTriggerNow(requiredTriggerId(args), requiredInteger(args, 'revision'));
+      case 'brook_trigger_activity':
+        return this.triggerActivity(args);
       default:
         throw new AppError('bad_request', `unknown Brook tool: ${name}`);
+    }
+  }
+
+  private async triggerList(): Promise<unknown> {
+    const triggers = await this.service.listTriggers();
+    return { triggers, meta: this.service.triggerListMeta() };
+  }
+
+  private async createTrigger(value: JsonRecord): Promise<TriggerDetailView> {
+    const parsed = triggerCreateSchema.safeParse(value);
+    if (!parsed.success) {
+      // Mirror the /api/triggers route error shape for the same schema.
+      throw new AppError('bad_request', 'request validation failed', {
+        issues: parsed.error.issues,
+      });
+    }
+    return this.service.createTrigger(parsed.data);
+  }
+
+  private async updateTrigger(
+    id: string,
+    revision: number,
+    value: JsonRecord,
+  ): Promise<TriggerDetailView> {
+    const parsed = triggerUpdateSchema.safeParse(value);
+    if (!parsed.success) {
+      throw new AppError('bad_request', 'request validation failed', {
+        issues: parsed.error.issues,
+      });
+    }
+    return this.withTriggerRevisionHint(() =>
+      this.service.updateTrigger(id, parsed.data, revision),
+    );
+  }
+
+  private async deleteTrigger(
+    id: string,
+    revision: number,
+  ): Promise<{ deleted: true; id: string }> {
+    await this.withTriggerRevisionHint(() => this.service.deleteTrigger(id, revision));
+    return { deleted: true, id };
+  }
+
+  private async setTriggerEnabled(
+    id: string,
+    revision: number,
+    enabled: boolean,
+  ): Promise<TriggerDetailView> {
+    return this.withTriggerRevisionHint(() =>
+      this.service.setTriggerEnabled(id, enabled, revision),
+    );
+  }
+
+  private async runTriggerNow(id: string, revision: number): Promise<unknown> {
+    return this.withTriggerRevisionHint(() => this.service.runTriggerNow(id, revision));
+  }
+
+  private async triggerActivity(args: JsonRecord): Promise<unknown> {
+    const id = requiredTriggerId(args);
+    let view: TriggerActivityViewFilter | undefined;
+    if (args.view !== undefined) {
+      const parsed = triggerActivityViewSchema.safeParse(args.view);
+      if (!parsed.success) {
+        throw new AppError('bad_request', 'view must be one of all, created, not_run', undefined, 400);
+      }
+      view = parsed.data;
+    }
+    let order: TriggerActivityOrder | undefined;
+    if (args.order !== undefined) {
+      const parsed = triggerActivityOrderSchema.safeParse(args.order);
+      if (!parsed.success) {
+        throw new AppError('bad_request', 'order must be asc or desc', undefined, 400);
+      }
+      order = parsed.data;
+    }
+    const limit = optionalInteger(args, 'limit');
+    const offset = optionalInteger(args, 'offset');
+    return this.service.listTriggerActivity(id, {
+      ...(view !== undefined ? { view } : {}),
+      ...(order !== undefined ? { order } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    });
+  }
+
+  /**
+   * ProductService raises the same revision_conflict as /api/triggers; add a
+   * re-read hint for the conversation agent without changing the error code,
+   * message, details or status.
+   */
+  private async withTriggerRevisionHint<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'revision_conflict') {
+        throw new AppError(
+          error.code,
+          error.message,
+          {
+            ...(error.details ?? {}),
+            hint: 'The trigger changed since it was read. Call brook_trigger_get for the current revision and retry.',
+          },
+          error.httpStatus,
+        );
+      }
+      throw error;
     }
   }
 
