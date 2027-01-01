@@ -37,13 +37,16 @@ export interface FakeAgentOptions {
    */
   coordinatorDecisions?: FakeCoordinatorDecision[];
   coordinatorDecision?: FakeCoordinatorDecision;
+  /** Test helper: finish the coordinator attempt without submitting a decision. */
+  omitCoordinatorDecision?: boolean;
   /** Optional reported usage for coordinator attempts. */
   usage?: AttemptUsage;
 }
 
 export type FakeCoordinatorDecision =
   | { action: 'retry'; target_agent_id: string; reason?: string }
-  | { action: 'noop'; target_agent_id?: string | null; reason?: string };
+  | { action: 'noop'; target_agent_id?: string | null; reason?: string }
+  | { action: 'proceed'; reason?: string };
 
 function renderOutput(
   request: AttemptRequest,
@@ -262,11 +265,24 @@ export class FakeAgentRuntime implements AgentRuntime {
       const decision = this.coordinatorDecisionFor(options);
       const decide = host.tools.coordinatorDecide;
       if (!decide) throw new Error('coordinator decision tool is not available');
+      if (options.omitCoordinatorDecision) {
+        return {
+          status: 'succeeded',
+          summary: 'Fake coordinator finished without a decision',
+          sessionRef: `fake-session:${request.attemptId}`,
+          ...(options.usage ? { usage: options.usage } : {}),
+        };
+      }
       if (decision.action === 'retry') {
         await decide({
           action: 'retry',
           target_agent_id: decision.target_agent_id,
           reason: decision.reason?.trim() || 'Retry requested by the coordinator.',
+        });
+      } else if (decision.action === 'proceed') {
+        await decide({
+          action: 'proceed',
+          reason: decision.reason?.trim() || 'Proceed requested by the coordinator.',
         });
       } else {
         await decide({
@@ -280,7 +296,9 @@ export class FakeAgentRuntime implements AgentRuntime {
         summary:
           decision.action === 'retry'
             ? `Fake coordinator requested retry of ${decision.target_agent_id}`
-            : 'Fake coordinator chose no action',
+            : decision.action === 'proceed'
+              ? 'Fake coordinator chose proceed'
+              : 'Fake coordinator chose no action',
         sessionRef: `fake-session:${request.attemptId}`,
         ...(options.usage ? { usage: options.usage } : {}),
       };

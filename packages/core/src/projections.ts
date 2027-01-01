@@ -14,8 +14,9 @@ import type { ProjectSnapshot } from './project-actor.js';
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
   review_due: 1,
-  draft_ready: 2,
-  agent_failed: 3,
+  gate_blocked: 2,
+  draft_ready: 3,
+  agent_failed: 4,
 };
 
 export function deriveProjectStatus(
@@ -37,7 +38,8 @@ export type OwnerPendingKind =
   | 'review_due'
   | 'question_open'
   | 'waiting_for_worker'
-  | 'agent_failed';
+  | 'agent_failed'
+  | 'gate_blocked';
 
 export interface OwnerPendingItem {
   kind: OwnerPendingKind;
@@ -49,6 +51,7 @@ export interface OwnerPendingItem {
   question_preview?: string;
   failure_reason?: string;
   waiting_reason?: string;
+  blocked_reason?: string;
 }
 
 const ownerPendingOrder: Record<OwnerPendingKind, number> = {
@@ -57,6 +60,7 @@ const ownerPendingOrder: Record<OwnerPendingKind, number> = {
   question_open: 2,
   waiting_for_worker: 3,
   agent_failed: 4,
+  gate_blocked: 5,
 };
 
 /**
@@ -84,6 +88,17 @@ export function deriveOwnerPending(snapshot: ProjectSnapshot): OwnerPendingItem[
         kind: 'waiting_for_worker',
         ...base,
         ...(agent.waiting_reason ? { waiting_reason: agent.waiting_reason } : {}),
+      });
+    }
+    if (
+      agent.status === 'running' &&
+      agent.phase === 'awaiting_gate' &&
+      agent.gate?.blocked_reason
+    ) {
+      items.push({
+        kind: 'gate_blocked',
+        ...base,
+        blocked_reason: agent.gate.blocked_reason,
       });
     }
     if (agent.status === 'failed') {
@@ -143,6 +158,14 @@ export function buildInbox(
       continue;
     }
     if (agent.status !== 'running') continue;
+    if (agent.phase === 'awaiting_gate' && agent.gate?.blocked_reason) {
+      items.push({
+        ...base,
+        id: `${project.id}:${def.id}:gate:${agent.round}`,
+        kind: 'gate_blocked',
+        round: agent.round,
+      });
+    }
     for (const question of questions?.get(def.id) ?? []) {
       if (question.status !== 'open') continue;
       items.push({

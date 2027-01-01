@@ -69,6 +69,12 @@ export const loopSegmentStateSchema = z.object({
   failure_reason: z.string().nullable().default(null),
   coordinator_calls: z.number().int().nonnegative().default(0),
   coordinator_tokens: z.number().int().nonnegative().default(0),
+  /** Coordinator gate: accepted send-backs in the current iteration (authoritative). */
+  returns: z.number().int().nonnegative().default(0),
+  /** Coordinator gate: gate consultations started in the current iteration. */
+  gate_consultations: z.number().int().nonnegative().default(0),
+  /** Coordinator gate: extra returns granted by owner `reopen-gate`. */
+  return_bonus: z.number().int().nonnegative().default(0),
   updated_at: z.string(),
 });
 export type LoopSegmentState = z.infer<typeof loopSegmentStateSchema>;
@@ -95,6 +101,7 @@ export const inboxItemKindSchema = z.enum([
   'agent_question',
   'draft_ready',
   'agent_failed',
+  'gate_blocked',
 ]);
 export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
 

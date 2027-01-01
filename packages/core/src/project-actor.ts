@@ -30,6 +30,7 @@ import {
   type CoordinatorDecision,
   type EventActor,
   type EventType,
+  type GateBlockedReason,
   type InboxFile,
   type WorkflowAgent,
   type AgentState,
@@ -77,6 +78,8 @@ import {
 import {
   applyRetry,
   advanceLoops,
+  blockGate,
+  enterGate,
   failAgent,
   agentDef,
   passAgent,
@@ -90,6 +93,8 @@ import {
   coordinatorRetryBlockedBy,
   coordinatorTimeoutMs,
   coordinatorTokenLimit,
+  gateForAgent,
+  gateMaxReturns,
   segmentOfAgent,
 } from './coordinator.js';
 import {
@@ -113,6 +118,7 @@ import {
   PAUSED_ABORT_MESSAGE,
   type AttemptEnqueuer,
   type AttemptJob,
+  type CoordinatorTrigger,
 } from './scheduler.js';
 import type { AttemptRegistry } from './attempt-registry.js';
 import { QuestionBroker } from './question-broker.js';
@@ -121,6 +127,7 @@ import { SCRIPT_ADAPTER_VERSION, SCRIPT_RUNTIME_ID } from './script-runtime.js';
 import { TRANSFER_ADAPTER_VERSION, TRANSFER_RUNTIME_ID } from './transfer.js';
 import {
   automatedWorker,
+  hasAutomatedWorker,
   renderEnvironmentValues,
   renderParameterValues,
   workerTimeoutSeconds,
@@ -246,6 +253,7 @@ export class ProjectActor {
   private serial: Promise<void> = Promise.resolve();
   private readonly questionBroker = new QuestionBroker();
   private readonly coordinatorDecisions = new Map<string, CoordinatorDecision>();
+  private readonly coordinatorTriggers = new Map<string, CoordinatorTrigger>();
 
   constructor(private readonly options: ProjectActorOptions) {
     this.dir = options.dir;
@@ -255,6 +263,11 @@ export class ProjectActor {
 
   private now(): string {
     return this.options.now ? this.options.now() : new Date().toISOString();
+  }
+
+  /** Gate events keep only a short excerpt; full reasons stay in the decision record. */
+  private reasonExcerpt(reason: string): string {
+    return reason.length > 200 ? `${reason.slice(0, 199)}…` : reason;
   }
 
   private enqueueSerial<T>(fn: () => Promise<T>): Promise<T> {
@@ -281,6 +294,19 @@ export class ProjectActor {
       throw new Error(`path escapes workspace: ${rel}`);
     }
     return abs;
+  }
+
+  /** Describe whether one declared output currently exists in the workspace. */
+  private outputStatus(rel: string): string {
+    try {
+      const abs = this.resolveWorkspace(rel);
+      const st = statSync(abs);
+      if (rel.endsWith('/')) return st.isDirectory() ? 'exists (directory)' : 'MISSING';
+      if (!st.isFile()) return 'MISSING';
+      return `exists (${st.size} bytes)`;
+    } catch {
+      return 'MISSING';
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -428,7 +454,13 @@ export class ProjectActor {
       const activeCoordinators = [...state.agents.values()].filter(
         (n) => n.coordinator.active_attempt_id,
       );
-      if (activeAgents.length > 0 || activeCoordinators.length > 0) {
+      const staleGate = [...state.agents.values()].some(
+        (n) =>
+          n.status === 'running' &&
+          n.phase === 'awaiting_gate' &&
+          !n.gate?.blocked_reason,
+      );
+      if (activeAgents.length > 0 || activeCoordinators.length > 0 || staleGate) {
         await this.runCommand(
           (c) => {
             for (const def of state.workflow.agents) {
@@ -481,6 +513,16 @@ export class ProjectActor {
                   },
                   agent.round,
                 );
+              }
+              if (
+                agent.status === 'running' &&
+                agent.phase === 'awaiting_gate' &&
+                !agent.gate?.blocked_reason &&
+                !agent.coordinator.active_attempt_id
+              ) {
+                blockGate(c.engine, agent, 'coordinator_unavailable', {
+                  detail: 'coordinator_lost_on_restart',
+                });
               }
             }
           },
@@ -832,6 +874,33 @@ export class ProjectActor {
           },
           agent.round,
         );
+        if (phase === 'awaiting_gate' && !agent.gate?.blocked_reason) {
+          const def = agentDef(c.engine, agent.agent_id);
+          const loop = c.draft.loops.get(segmentOfAgent(def));
+          const coordinator = coordinatorForAgent(c.engine.workflow, def);
+          const budgetExhausted =
+            loop?.status === 'failed' ||
+            (loop?.budget?.max_calls !== undefined &&
+              loop.coordinator_calls >= loop.budget.max_calls) ||
+            (loop?.budget?.max_tokens !== undefined &&
+              loop.coordinator_tokens >= loop.budget.max_tokens);
+          if (!coordinator || coordinator.gate?.enabled !== true || budgetExhausted) {
+            blockGate(c.engine, agent, 'coordinator_unavailable', {
+              detail: budgetExhausted ? 'loop_budget_exhausted' : 'gate_not_enabled',
+            });
+          } else {
+            c.emit(
+              'agent.gate.requested',
+              agent.agent_id,
+              {
+                by: 'resume',
+                returns: loop?.returns ?? 0,
+                max_returns: gateMaxReturns(coordinator, loop),
+              },
+              agent.round,
+            );
+          }
+        }
       }
     });
   }
@@ -1446,7 +1515,10 @@ export class ProjectActor {
     sse({ type: 'inbox.changed', projectId });
     if (
       info.events.some(
-        (e) => e.type.startsWith('agent.ai.') || e.type.startsWith('coordinator.'),
+        (e) =>
+          e.type.startsWith('agent.ai.') ||
+          e.type.startsWith('agent.gate.') ||
+          e.type.startsWith('coordinator.'),
       )
     ) {
       sse({ type: 'attempt.changed', projectId });
@@ -1473,8 +1545,12 @@ export class ProjectActor {
 
   private enqueueCoordinatorsForEvents(events: ProjectEvent[]): void {
     for (const event of events) {
-      if (event.type !== 'agent.failed' || !event.agentId) continue;
-      this.enqueueCoordinatorIfEligible(event.agentId);
+      if (!event.agentId) continue;
+      if (event.type === 'agent.failed') {
+        this.enqueueCoordinatorIfEligible(event.agentId);
+      } else if (event.type === 'agent.gate.requested') {
+        this.enqueueGateCoordinatorIfEligible(event.agentId);
+      }
     }
   }
 
@@ -1506,6 +1582,23 @@ export class ProjectActor {
     const tokenLimit = coordinatorTokenLimit(coordinator);
     if (tokenLimit !== undefined && agent.coordinator.tokens >= tokenLimit) return;
     this.options.scheduler.enqueueCoordinator(state.meta.id, agentId);
+  }
+
+  private enqueueGateCoordinatorIfEligible(agentId: string): void {
+    const state = this.state;
+    if (!state || state.corrupt) return;
+    if (state.meta.paused_at) return;
+    const agent = state.agents.get(agentId);
+    const def = state.workflow.agents.find((candidate) => candidate.id === agentId);
+    if (!agent || !def) return;
+    if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') return;
+    if (agent.gate?.blocked_reason) return;
+    if (agent.coordinator.active_attempt_id) return;
+    const gate = gateForAgent(state.workflow, def);
+    if (!gate?.enabled) return;
+    const loop = state.loops.get(segmentOfAgent(def));
+    if (loop?.status === 'failed') return;
+    this.options.scheduler.enqueueCoordinator(state.meta.id, agentId, 'gate');
   }
 
   // ---------------------------------------------------------------------------
@@ -2309,6 +2402,128 @@ export class ProjectActor {
     this.options.scheduler.abortAttempt?.(result.attemptId);
   }
 
+  private requireBlockedGate(
+    c: CommandContext,
+    agentId: string,
+    expectedRevision: number,
+    action: string,
+  ): AgentState {
+    const agent = this.requireAgent(c, agentId);
+    this.assertAgentRevision(agent, expectedRevision);
+    this.assertProjectNotPaused(c, action);
+    if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') {
+      throw stateConflict('this action requires an agent waiting at the coordinator gate', {
+        status: agent.status,
+        phase: agent.phase,
+      });
+    }
+    if (!agent.gate?.blocked_reason) {
+      throw stateConflict('the coordinator gate is not waiting for the owner', {
+        blocked_reason: null,
+      });
+    }
+    return agent;
+  }
+
+  /** Owner accepts the node's completion: it passes and its downstream unlocks. */
+  async acceptGate(agentId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      const agent = this.requireBlockedGate(
+        c,
+        agentId,
+        expectedRevision,
+        'accepting the coordinator gate',
+      );
+      const def = agentDef(c.engine, agent.agent_id);
+      const loop = c.draft.loops.get(segmentOfAgent(def));
+      const coordinator = coordinatorForAgent(c.engine.workflow, def);
+      const maxReturns = coordinator
+        ? gateMaxReturns(coordinator, loop)
+        : agent.gate?.max_returns ?? null;
+      const returns = loop?.returns ?? agent.gate?.returns ?? 0;
+      c.emit(
+        'agent.gate.proceeded',
+        agent.agent_id,
+        { by: 'owner', returns, max_returns: maxReturns },
+        agent.round,
+      );
+      passAgent(c.engine, agent, 'owner', { gate: 'accept' });
+    });
+  }
+
+  /** Owner grants one more return and asks the coordinator again. */
+  async reopenGate(agentId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      const agent = this.requireBlockedGate(
+        c,
+        agentId,
+        expectedRevision,
+        'reopening the coordinator gate',
+      );
+      const def = agentDef(c.engine, agent.agent_id);
+      const segment = segmentOfAgent(def);
+      const loop = c.draft.loops.get(segment);
+      if (!loop) throw stateConflict('workflow segment loop state not found', { segment });
+      const coordinator = coordinatorForAgent(c.engine.workflow, def);
+      if (!coordinator) throw stateConflict('this workflow has no coordinator');
+      loop.return_bonus += 1;
+      loop.updated_at = c.now;
+      const maxReturns = gateMaxReturns(coordinator, loop);
+      agent.gate = {
+        role: agent.gate?.role ?? null,
+        peer_agent_id: agent.gate?.peer_agent_id ?? null,
+        returns: loop.returns,
+        max_returns: maxReturns,
+        blocked_reason: null,
+      };
+      agent.updated_at = c.now;
+      c.emit(
+        'agent.gate.requested',
+        agent.agent_id,
+        { by: 'owner', returns: loop.returns, max_returns: maxReturns },
+        agent.round,
+      );
+    });
+  }
+
+  /** Owner stops a blocked gate: the node fails with the owner-abort lock. */
+  async stopGate(agentId: string, expectedRevision: number): Promise<void> {
+    await this.runCommand((c) => {
+      const agent = this.requireBlockedGate(
+        c,
+        agentId,
+        expectedRevision,
+        'stopping the coordinator gate',
+      );
+      const def = agentDef(c.engine, agent.agent_id);
+      const loop = c.draft.loops.get(segmentOfAgent(def));
+      const coordinator = coordinatorForAgent(c.engine.workflow, def);
+      const maxReturns = coordinator
+        ? gateMaxReturns(coordinator, loop)
+        : agent.gate?.max_returns ?? null;
+      const returns = loop?.returns ?? agent.gate?.returns ?? 0;
+      c.emit(
+        'agent.gate.blocked',
+        agent.agent_id,
+        {
+          blocked_reason: 'owner_stopped',
+          by: 'owner',
+          returns,
+          max_returns: maxReturns,
+        },
+        agent.round,
+      );
+      failAgent(c.engine, agent, 'aborted_by_owner');
+      agent.gate = {
+        role: null,
+        peer_agent_id: null,
+        returns,
+        max_returns: maxReturns,
+        blocked_reason: 'owner_stopped',
+      };
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // AI attempt preparation and completion
   // ---------------------------------------------------------------------------
@@ -2427,6 +2642,18 @@ export class ProjectActor {
         const parts = [base];
         const note = agent.retry_note?.trim();
         if (note) parts.push(`## Recovery instruction\n${note}`);
+        if (gateForAgent(c.engine.workflow, def)?.enabled) {
+          parts.push(
+            [
+              '## Completion statement (gate enabled workflow)',
+              'When you finish, your final summary must state, in this order:',
+              '1. what you produced and where (workspace paths);',
+              '2. whether the workflow may continue to the next agent (yes / no);',
+              '3. if an upstream agent must change something: which agent and what exactly',
+              '   (for example: "code-implementer must fix I-1..I-3 in artifacts/code-review.md").',
+            ].join('\n'),
+          );
+        }
         if (agent.resume_session_ref) {
           parts.push(
             [
@@ -2641,7 +2868,7 @@ export class ProjectActor {
         const token = randomToken();
         agent.ai.attempt = attemptNumber;
         agent.ai.active_attempt_id = attemptId;
-        if (def.ai && agent.retry_note) agent.retry_note = null;
+        if (agent.retry_note) agent.retry_note = null;
         const transferContext =
           worker.kind === 'push' || worker.kind === 'pull'
             ? {
@@ -2759,6 +2986,7 @@ export class ProjectActor {
       ReturnType<typeof coordinatorForAgent>
     >,
     call: number,
+    trigger: CoordinatorTrigger = 'failure',
   ): Promise<TaskPackage> {
     const segment = segmentOfAgent(def);
     const segmentAgents = c.engine.workflow.agents.filter(
@@ -2790,24 +3018,75 @@ export class ProjectActor {
         );
       }
     }
-    lines.push(`Coordinator call: ${call} of ${coordinatorMaxCalls(coordinator)} for trigger agent "${triggerAgentId}"`);
+    if (trigger === 'gate') {
+      // The return counters are listed once below, inside the gate section.
+      lines.push(`Gate consultation: ${call} for trigger agent "${triggerAgentId}"`);
+    } else {
+      lines.push(`Coordinator call: ${call} of ${coordinatorMaxCalls(coordinator)} for trigger agent "${triggerAgentId}"`);
+    }
     lines.push('');
     lines.push('## Coordinator instructions');
     lines.push('');
     lines.push(coordinator.prompt.trim());
     lines.push('');
-    lines.push('## Triggering failure');
-    lines.push('');
-    lines.push(`- Agent: ${agent.agent_id} — ${def.title}`);
-    lines.push(`- Round: ${agent.round}`);
-    lines.push(`- Failure reason: ${agent.failure_reason ?? '(unknown)'}`);
-    lines.push(`- Coordinator calls used for this failure: ${agent.coordinator.calls}`);
-    if (coordinatorTokenLimit(coordinator) !== undefined) {
-      lines.push(
-        `- Coordinator tokens used for this failure: ${agent.coordinator.tokens} of ${coordinatorTokenLimit(coordinator)}`,
-      );
-    }
     const manifests = await this.readAgentAttemptManifests(triggerAgentId);
+    if (trigger === 'gate') {
+      lines.push('## Gate consultation (node completed — this is NOT a failure)');
+      lines.push('');
+      lines.push(`- Agent: ${agent.agent_id} — ${def.title}`);
+      lines.push(`- Round: ${agent.round} · Attempt: ${agent.ai.attempt}`);
+      lines.push("- Completion statement (the agent's summary):");
+      const latestWithSummary =
+        manifests.find(
+          (manifest) =>
+            manifest.status === 'succeeded' &&
+            typeof manifest.summary === 'string' &&
+            String(manifest.summary).trim().length > 0,
+        ) ??
+        manifests.find(
+          (manifest) =>
+            typeof manifest.summary === 'string' &&
+            String(manifest.summary).trim().length > 0,
+        );
+      const summaryText = latestWithSummary
+        ? String(latestWithSummary.summary)
+        : '(no summary recorded)';
+      const boundedSummary =
+        summaryText.length > 4000 ? `${summaryText.slice(0, 3999)}…` : summaryText;
+      for (const line of boundedSummary.split('\n')) lines.push(`  ${line}`);
+      lines.push('- Declared outputs:');
+      if (def.outputs.length === 0) {
+        lines.push('  - (none declared)');
+      } else {
+        for (const output of def.outputs) {
+          lines.push(`  - \`${output.path}\` — ${this.outputStatus(output.path)}`);
+        }
+      }
+      lines.push(
+        `- Gate returns used in this segment: ${loop?.returns ?? 0} of ${gateMaxReturns(coordinator, loop)}`,
+      );
+      if ((loop?.returns ?? 0) >= gateMaxReturns(coordinator, loop)) {
+        lines.push('- No returns remain: retry will not be applied; choose proceed or noop.');
+      }
+      lines.push(
+        `- Gate consultations in this segment so far: ${loop?.gate_consultations ?? call}`,
+      );
+      if (loop && loop.count > 1) {
+        lines.push(`- Workflow loop: iteration ${loop.iteration} of ${loop.count}`);
+      }
+    } else {
+      lines.push('## Triggering failure');
+      lines.push('');
+      lines.push(`- Agent: ${agent.agent_id} — ${def.title}`);
+      lines.push(`- Round: ${agent.round}`);
+      lines.push(`- Failure reason: ${agent.failure_reason ?? '(unknown)'}`);
+      lines.push(`- Coordinator calls used for this failure: ${agent.coordinator.calls}`);
+      if (coordinatorTokenLimit(coordinator) !== undefined) {
+        lines.push(
+          `- Coordinator tokens used for this failure: ${agent.coordinator.tokens} of ${coordinatorTokenLimit(coordinator)}`,
+        );
+      }
+    }
     if (manifests.length > 0) {
       lines.push('');
       lines.push('### Recent attempts for the triggering agent');
@@ -2955,6 +3234,12 @@ export class ProjectActor {
       .filter((candidate) => {
         const state = c.draft.agents.get(candidate.id);
         if (!state || (state.status !== 'passed' && state.status !== 'failed')) return false;
+        if (trigger === 'gate') {
+          if (candidate.id === triggerAgentId) return false;
+          const ancestors = c.engine.graph.ancestors.get(triggerAgentId) ?? [];
+          if (!ancestors.includes(candidate.id)) return false;
+          if (!candidate.ai) return false;
+        }
         return (
           coordinatorRetryBlockedBy(c.engine.graph, c.draft.agents, candidate.id) === null
         );
@@ -2963,36 +3248,74 @@ export class ProjectActor {
     lines.push('');
     lines.push('## Eligible retry targets');
     lines.push('');
-    lines.push(
-      eligible.length > 0
-        ? eligible.join(', ')
-        : '(none — take no action or ask the owner to resolve the failure)',
-    );
+    if (trigger === 'gate') {
+      lines.push(eligible.length > 0 ? eligible.join(', ') : '(none — choose proceed or noop)');
+    } else {
+      lines.push(
+        eligible.length > 0
+          ? eligible.join(', ')
+          : '(none — take no action or ask the owner to resolve the failure)',
+      );
+    }
     lines.push('');
     lines.push('## Decision rules');
     lines.push('');
-    lines.push(
-      '- Retrying a target resets that target and every reachable downstream agent (including passed review gates) and re-executes them in dependency order.',
-    );
-    lines.push(
-      '- A target must be an agent in this workflow segment that has already run and is not running.',
-    );
-    lines.push(
-      '- A target is ineligible when it, or any descendant that would be rerun with it, has a human Reject/Stop/Cancel lock. Those locks must be cleared by an owner retry.',
-    );
-    lines.push(
-      '- The retry reason is injected into the target agent prompt for its next attempt. It does not modify the workflow definition.',
-    );
-    lines.push(
-      '- You may read workspace files, but you must not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
-    );
-    lines.push(
-      '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"retry","target_agent_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
-    );
-    lines.push('');
-    lines.push(
-      'Choose "noop" when the failure cannot be addressed by rerunning an agent in this segment.',
-    );
+    if (trigger === 'gate') {
+      const maxReturns = gateMaxReturns(coordinator, loop);
+      lines.push(
+        '- This node has COMPLETED. Decide whether the workflow may continue to its downstream agents.',
+      );
+      lines.push(
+        '- {"action":"proceed","reason":"..."} lets this node pass and unlocks its downstream agents.',
+      );
+      lines.push(
+        '- {"action":"retry","target_agent_id":"<id>","reason":"..."} sends an upstream agent back: it resets that agent and every reachable downstream agent (including the node asking now) and re-executes them; your reason is injected into the target\'s next prompt.',
+      );
+      lines.push(
+        `- Returns are limited: ${loop?.returns ?? 0} of ${maxReturns} used. When the limit is reached a retry is not applied and the owner decides.`,
+      );
+      lines.push(
+        '- {"action":"noop","reason":"..."} hands the decision to the owner; the node stays waiting.',
+      );
+      lines.push(
+        '- A retry target must be an upstream (ancestor) agent of the asking node in this segment that has already run, has an AI worker, is not running now, and is not blocked by a human Reject/Stop/Cancel lock.',
+      );
+      lines.push(
+        '- You may read workspace files, but you must not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
+      );
+      lines.push(
+        '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"proceed","reason":"..."}, {"action":"retry","target_agent_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
+      );
+    } else {
+      lines.push(
+        '- Retrying a target resets that target and every reachable downstream agent (including passed review gates) and re-executes them in dependency order.',
+      );
+      lines.push(
+        '- A target must be an agent in this workflow segment that has already run and is not running.',
+      );
+      lines.push(
+        '- A target is ineligible when it, or any descendant that would be rerun with it, has a human Reject/Stop/Cancel lock. Those locks must be cleared by an owner retry.',
+      );
+      lines.push(
+        '- The retry reason is injected into the target agent prompt for its next attempt. It does not modify the workflow definition.',
+      );
+      lines.push(
+        '- You may read workspace files, but you must not create, modify, or delete workspace files, workflow definitions, prompts, or parameters.',
+      );
+      lines.push(
+        '- Submit exactly one decision with the workflow_coordinator_decide tool: {"action":"retry","target_agent_id":"<id>","reason":"..."} or {"action":"noop","reason":"..."}.',
+      );
+      lines.push('');
+      lines.push(
+        'Choose "noop" when the failure cannot be addressed by rerunning an agent in this segment.',
+      );
+    }
+    if (trigger === 'gate') {
+      lines.push('');
+      lines.push(
+        'Choose "noop" when the decision needs the owner; the node stays waiting until the owner acts.',
+      );
+    }
     const prompt = lines.join('\n');
     return {
       role: 'coordinator',
@@ -3022,34 +3345,62 @@ export class ProjectActor {
     };
   }
 
-  async prepareCoordinatorAttempt(triggerAgentId: string): Promise<AttemptJob | null> {
+  async prepareCoordinatorAttempt(
+    triggerAgentId: string,
+    trigger: CoordinatorTrigger = 'failure',
+  ): Promise<AttemptJob | null> {
     return this.runCommand(
       async (c) => {
         const agent = c.draft.agents.get(triggerAgentId);
-        if (!agent || agent.status !== 'failed') return null;
+        if (!agent) return null;
+        if (trigger === 'gate') {
+          if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') return null;
+          if (agent.gate?.blocked_reason) return null;
+        } else if (agent.status !== 'failed') {
+          return null;
+        }
         if (agent.coordinator.active_attempt_id) return null;
         const def = agentDef(c.engine, triggerAgentId);
         const coordinator = coordinatorForAgent(c.engine.workflow, def);
-        if (!coordinator) return null;
-        const loop = c.draft.loops.get(segmentOfAgent(def));
-        if (loop?.status === 'failed') return null;
-        if (
-          loop?.budget?.max_calls !== undefined &&
-          loop.coordinator_calls >= loop.budget.max_calls
-        ) {
+        if (!coordinator) {
+          if (trigger === 'gate') {
+            blockGate(c.engine, agent, 'coordinator_unavailable', {
+              detail: 'coordinator_missing',
+            });
+          }
           return null;
         }
-        if (
-          loop?.budget?.max_tokens !== undefined &&
-          loop.coordinator_tokens >= loop.budget.max_tokens
-        ) {
+        if (trigger === 'gate' && coordinator.gate?.enabled !== true) return null;
+        const loop = c.draft.loops.get(segmentOfAgent(def));
+        if (loop?.status === 'failed') {
+          if (trigger === 'gate') {
+            blockGate(c.engine, agent, 'coordinator_unavailable', { detail: 'loop_stopped' });
+          }
+          return null;
+        }
+        const budgetExhausted =
+          (loop?.budget?.max_calls !== undefined &&
+            loop.coordinator_calls >= loop.budget.max_calls) ||
+          (loop?.budget?.max_tokens !== undefined &&
+            loop.coordinator_tokens >= loop.budget.max_tokens);
+        if (budgetExhausted) {
+          if (trigger === 'gate') {
+            blockGate(c.engine, agent, 'coordinator_unavailable', {
+              detail: 'loop_budget_exhausted',
+            });
+          }
           return null;
         }
         const maxCalls = coordinatorMaxCalls(coordinator);
-        if (agent.coordinator.calls >= maxCalls) return null;
-        const maxTokens = coordinatorTokenLimit(coordinator);
-        if (maxTokens !== undefined && agent.coordinator.tokens >= maxTokens) return null;
-        const call = agent.coordinator.calls + 1;
+        let call: number;
+        if (trigger === 'gate') {
+          call = (loop?.gate_consultations ?? 0) + 1;
+        } else {
+          if (agent.coordinator.calls >= maxCalls) return null;
+          const maxTokens = coordinatorTokenLimit(coordinator);
+          if (maxTokens !== undefined && agent.coordinator.tokens >= maxTokens) return null;
+          call = agent.coordinator.calls + 1;
+        }
         const attemptId = randomId('att');
         const coordinatorAi: AiSpec = {
           agent: coordinator.agent,
@@ -3067,10 +3418,18 @@ export class ProjectActor {
         try {
           profile = this.options.resolveAgent(coordinatorAi);
         } catch (err) {
-          agent.coordinator.calls = call;
-          if (loop) {
-            loop.coordinator_calls += 1;
-            loop.updated_at = c.now;
+          if (trigger === 'gate') {
+            if (loop) {
+              loop.gate_consultations += 1;
+              loop.coordinator_calls += 1;
+              loop.updated_at = c.now;
+            }
+          } else {
+            agent.coordinator.calls = call;
+            if (loop) {
+              loop.coordinator_calls += 1;
+              loop.updated_at = c.now;
+            }
           }
           const message = String((err as Error).message ?? err);
           agent.coordinator.last_error = {
@@ -3088,9 +3447,15 @@ export class ProjectActor {
               call,
               code: 'agent_unavailable',
               message,
+              ...(trigger === 'gate' ? { trigger: 'gate' as const } : {}),
             },
             agent.round,
           );
+          if (trigger === 'gate') {
+            blockGate(c.engine, agent, 'coordinator_unavailable', {
+              detail: 'coordinator_unavailable',
+            });
+          }
           return null;
         }
         const attemptDir = path.join(this.progressDir, 'runtime', 'attempts', attemptId);
@@ -3098,10 +3463,18 @@ export class ProjectActor {
           attemptDir,
           workspaceDir: this.workspaceDir,
         });
-        agent.coordinator.calls = call;
-        if (loop) {
-          loop.coordinator_calls += 1;
-          loop.updated_at = c.now;
+        if (trigger === 'gate') {
+          if (loop) {
+            loop.gate_consultations += 1;
+            loop.coordinator_calls += 1;
+            loop.updated_at = c.now;
+          }
+        } else {
+          agent.coordinator.calls = call;
+          if (loop) {
+            loop.coordinator_calls += 1;
+            loop.updated_at = c.now;
+          }
         }
         const task = await this.buildCoordinatorTask(
           c,
@@ -3110,8 +3483,10 @@ export class ProjectActor {
           def,
           coordinator,
           call,
+          trigger,
         );
         agent.coordinator.active_attempt_id = attemptId;
+        this.coordinatorTriggers.set(attemptId, trigger);
         const modelRoute: Record<string, unknown> = {};
         for (const key of ['provider', 'model', 'reasoningEffort', 'maxTokens']) {
           if (profile.options[key] !== undefined) modelRoute[key] = profile.options[key];
@@ -3132,6 +3507,14 @@ export class ProjectActor {
           model_route: modelRoute,
           call,
           max_calls: maxCalls,
+          ...(trigger === 'gate'
+            ? {
+                trigger: 'gate' as const,
+                gate_consultations: loop?.gate_consultations ?? call,
+                returns: loop?.returns ?? 0,
+                max_returns: gateMaxReturns(coordinator, loop),
+              }
+            : {}),
           status: 'running',
           started_at: c.now,
         };
@@ -3150,6 +3533,7 @@ export class ProjectActor {
           projectId: c.draft.meta.id,
           agentId: triggerAgentId,
           round: agent.round,
+          ...(trigger === 'gate' ? { coordinatorTrigger: 'gate' as const } : {}),
           token,
           tools,
           active: true,
@@ -3166,6 +3550,13 @@ export class ProjectActor {
             max_calls: maxCalls,
             runtime_id: profile.runtimeId,
             profile_id: profile.id,
+            ...(trigger === 'gate'
+              ? {
+                  trigger: 'gate' as const,
+                  returns: loop?.returns ?? 0,
+                  max_returns: gateMaxReturns(coordinator, loop),
+                }
+              : {}),
           },
           agent.round,
         );
@@ -3215,6 +3606,7 @@ export class ProjectActor {
             (candidate) => candidate.coordinator.active_attempt_id === attemptId,
           );
           if (!agent) return null;
+          const trigger = this.coordinatorTriggers.get(attemptId) ?? 'failure';
           agent.coordinator.active_attempt_id = null;
           const def = agentDef(c.engine, agent.agent_id);
           const loop = c.draft.loops.get(segmentOfAgent(def));
@@ -3224,7 +3616,7 @@ export class ProjectActor {
               usage.totalTokens ??
               (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
             if (total > 0) {
-              agent.coordinator.tokens += total;
+              if (trigger !== 'gate') agent.coordinator.tokens += total;
               if (loop) {
                 loop.coordinator_tokens += total;
                 loop.updated_at = c.now;
@@ -3232,6 +3624,281 @@ export class ProjectActor {
             }
           }
           const decision = this.coordinatorDecisions.get(attemptId);
+          if (trigger === 'gate') {
+            // A pause or a stopped loop can remove the gate while the
+            // coordinator attempt is in flight: never write gate state then.
+            if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') {
+              if (result.status === 'failed' || result.status === 'aborted') {
+                agent.coordinator.last_error = {
+                  code:
+                    result.status === 'failed'
+                      ? result.code || 'coordinator_failed'
+                      : 'aborted',
+                  message:
+                    result.message ??
+                    (result.status === 'failed'
+                      ? 'coordinator attempt failed'
+                      : 'coordinator attempt was aborted'),
+                  at: c.now,
+                  attempt_id: attemptId,
+                };
+              }
+              return null;
+            }
+            const gateCoordinator = coordinatorForAgent(c.engine.workflow, def);
+            const maxReturns = gateCoordinator
+              ? gateMaxReturns(gateCoordinator, loop)
+              : agent.gate?.max_returns ?? 0;
+            const returns = loop?.returns ?? 0;
+            const recordGateFailure = (code: string, message: string) => {
+              agent.coordinator.last_error = {
+                code,
+                message,
+                at: c.now,
+                attempt_id: attemptId,
+              };
+              c.emit(
+                'coordinator.failed',
+                agent.agent_id,
+                {
+                  trigger_agent_id: agent.agent_id,
+                  attempt_id: attemptId,
+                  call: loop?.gate_consultations ?? 0,
+                  trigger: 'gate' as const,
+                  code,
+                  message,
+                  ...(result.status === 'failed' && result.code
+                    ? { attempt_code: result.code }
+                    : {}),
+                },
+                agent.round,
+              );
+            };
+            if (!decision) {
+              if (result.status === 'succeeded') {
+                recordGateFailure(
+                  'no_decision',
+                  'coordinator attempt finished without a decision',
+                );
+                blockGate(c.engine, agent, 'coordinator_no_decision');
+              } else {
+                const message =
+                  result.status === 'failed'
+                    ? result.message
+                    : result.message ?? 'coordinator attempt was aborted';
+                recordGateFailure(result.status === 'failed' ? result.code : 'aborted', message);
+                blockGate(c.engine, agent, 'coordinator_unavailable');
+              }
+              return null;
+            }
+            if (decision.action === 'noop') {
+              agent.coordinator.last_decision = {
+                action: 'noop',
+                target_agent_id: null,
+                reason: decision.reason,
+                at: c.now,
+                attempt_id: attemptId,
+              };
+              agent.coordinator.last_error = null;
+              c.emit(
+                'coordinator.decided',
+                agent.agent_id,
+                {
+                  trigger_agent_id: agent.agent_id,
+                  attempt_id: attemptId,
+                  call: loop?.gate_consultations ?? 0,
+                  trigger: 'gate' as const,
+                  action: 'noop',
+                  reason: decision.reason,
+                  applied: false,
+                  returns,
+                  max_returns: maxReturns,
+                },
+                agent.round,
+              );
+              blockGate(c.engine, agent, 'coordinator_noop');
+              return null;
+            }
+            if (decision.action === 'proceed') {
+              agent.coordinator.last_decision = {
+                action: 'proceed',
+                target_agent_id: null,
+                reason: decision.reason,
+                at: c.now,
+                attempt_id: attemptId,
+              };
+              agent.coordinator.last_error = null;
+              const excerpt = this.reasonExcerpt(decision.reason);
+              c.emit(
+                'coordinator.decided',
+                agent.agent_id,
+                {
+                  trigger_agent_id: agent.agent_id,
+                  attempt_id: attemptId,
+                  call: loop?.gate_consultations ?? 0,
+                  trigger: 'gate' as const,
+                  action: 'proceed',
+                  reason: decision.reason,
+                  applied: true,
+                  returns,
+                  max_returns: maxReturns,
+                },
+                agent.round,
+              );
+              c.emit(
+                'agent.gate.proceeded',
+                agent.agent_id,
+                {
+                  by: 'coordinator',
+                  returns,
+                  max_returns: maxReturns,
+                  reason_excerpt: excerpt,
+                },
+                agent.round,
+              );
+              passAgent(c.engine, agent, 'gate', {
+                gate: 'coordinator',
+                reason_excerpt: excerpt,
+              });
+              return null;
+            }
+            const targetId = decision.target_agent_id;
+            const target = c.draft.agents.get(targetId);
+            const targetDef = c.engine.workflow.agents.find(
+              (candidate) => candidate.id === targetId,
+            );
+            const invalidTarget = (code: string, message: string) => {
+              recordGateFailure(code, message);
+              blockGate(c.engine, agent, 'invalid_target', { detail: code });
+              return null;
+            };
+            if (!target || !targetDef) {
+              return invalidTarget('target_missing', `retry target not found: ${targetId}`);
+            }
+            if (segmentOfAgent(targetDef) !== segmentOfAgent(def)) {
+              return invalidTarget(
+                'target_outside_segment',
+                `retry target ${targetId} is outside this coordinator's workflow segment`,
+              );
+            }
+            if (target.status === 'not_run' || target.status === 'running') {
+              return invalidTarget(
+                'target_not_retryable',
+                `retry target ${targetId} is ${target.status}; only passed or failed agents can be retried`,
+              );
+            }
+            const ancestors = c.engine.graph.ancestors.get(agent.agent_id) ?? [];
+            if (targetId === agent.agent_id || !ancestors.includes(targetId)) {
+              return invalidTarget(
+                'target_not_ancestor',
+                `retry target ${targetId} is not an upstream agent of ${agent.agent_id}`,
+              );
+            }
+            if (!targetDef.ai) {
+              return invalidTarget(
+                'target_not_ai',
+                `retry target ${targetId} has no AI worker to receive the reason`,
+              );
+            }
+            const blockedBy = coordinatorRetryBlockedBy(
+              c.engine.graph,
+              c.draft.agents,
+              targetId,
+            );
+            if (blockedBy) {
+              return invalidTarget(
+                'target_blocked_by_human_decision',
+                `retry target ${targetId} would rerun human-locked agent ${blockedBy}`,
+              );
+            }
+            if (returns >= maxReturns) {
+              agent.coordinator.last_decision = {
+                action: 'retry',
+                target_agent_id: targetId,
+                reason: decision.reason,
+                at: c.now,
+                attempt_id: attemptId,
+                applied: false,
+              };
+              agent.coordinator.last_error = null;
+              c.emit(
+                'coordinator.decided',
+                agent.agent_id,
+                {
+                  trigger_agent_id: agent.agent_id,
+                  attempt_id: attemptId,
+                  call: loop?.gate_consultations ?? 0,
+                  trigger: 'gate' as const,
+                  action: 'retry',
+                  target_agent_id: targetId,
+                  reason: decision.reason,
+                  applied: false,
+                  returns,
+                  max_returns: maxReturns,
+                },
+                agent.round,
+              );
+              blockGate(c.engine, agent, 'max_returns_reached');
+              return null;
+            }
+            const nextReturns = returns + 1;
+            if (loop) {
+              loop.returns = nextReturns;
+              loop.updated_at = c.now;
+            }
+            agent.coordinator.last_decision = {
+              action: 'retry',
+              target_agent_id: targetId,
+              reason: decision.reason,
+              at: c.now,
+              attempt_id: attemptId,
+              applied: true,
+            };
+            agent.coordinator.last_error = null;
+            const excerpt = this.reasonExcerpt(decision.reason);
+            c.emit(
+              'coordinator.decided',
+              agent.agent_id,
+              {
+                trigger_agent_id: agent.agent_id,
+                attempt_id: attemptId,
+                call: loop?.gate_consultations ?? 0,
+                trigger: 'gate' as const,
+                action: 'retry',
+                target_agent_id: targetId,
+                reason: decision.reason,
+                applied: true,
+                returns: nextReturns,
+                max_returns: maxReturns,
+              },
+              agent.round,
+            );
+            c.emit(
+              'agent.gate.returned',
+              agent.agent_id,
+              {
+                requester: agent.agent_id,
+                target: targetId,
+                returns: nextReturns,
+                max_returns: maxReturns,
+                reason_excerpt: excerpt,
+              },
+              agent.round,
+            );
+            const affected = c.engine.graph.downstream.get(targetId) ?? [targetId];
+            const abort = this.detachRetryAttempts(c, affected);
+            applyRetry(c.engine, targetId, {
+              by: 'coordinator',
+              note: decision.reason,
+              resetCoordinatorBudget: false,
+              gateReturn: {
+                requesterId: agent.agent_id,
+                returns: nextReturns,
+                maxReturns,
+              },
+            });
+            return abort;
+          }
           const recordFailure = (code: string, message: string) => {
             agent.coordinator.last_error = {
               code,
@@ -3294,6 +3961,12 @@ export class ProjectActor {
               agent.round,
             );
             return null;
+          }
+          if (decision.action !== 'retry') {
+            return recordFailure(
+              'invalid_decision',
+              `action "${decision.action}" is only valid in a gate consultation`,
+            );
           }
           const targetId = decision.target_agent_id;
           const target = c.draft.agents.get(targetId);
@@ -3365,6 +4038,7 @@ export class ProjectActor {
       );
     } finally {
       this.coordinatorDecisions.delete(attemptId);
+      this.coordinatorTriggers.delete(attemptId);
       await this.updateManifestAfterFinish(attemptId, result).catch(() => undefined);
       await cleanupAttemptMaterials(attemptDir).catch(() => undefined);
       this.options.attempts.remove(attemptId);
@@ -3475,7 +4149,17 @@ export class ProjectActor {
               agent.round,
             );
             if (def.pass_method === 'ai_ready') {
-              passAgent(c.engine, agent, 'ai_ready', { attempt: attemptNumber });
+              const gate = gateForAgent(c.engine.workflow, def);
+              if (gate?.enabled && hasAutomatedWorker(def)) {
+                enterGate(
+                  c.engine,
+                  agent,
+                  gateMaxReturns(gate.coordinator, c.draft.loops.get(segmentOfAgent(def))),
+                  { attempt: attemptNumber },
+                );
+              } else {
+                passAgent(c.engine, agent, 'ai_ready', { attempt: attemptNumber });
+              }
             } else if (def.pass_method === 'review') {
               setAgentPhase(c.engine, agent, 'awaiting_review', null);
             } else {

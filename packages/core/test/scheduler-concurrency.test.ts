@@ -203,4 +203,31 @@ describe('AttemptScheduler live concurrency', () => {
       await harness.close();
     }
   });
+
+  it('passes the coordinator trigger type through the queue', async () => {
+    const seen: Array<[string, string | undefined]> = [];
+    const actor = {
+      prepareCoordinatorAttempt: async (agentId: string, trigger?: string) => {
+        seen.push([agentId, trigger]);
+        return null;
+      },
+    } as unknown as ProjectActor;
+    const scheduler = new AttemptScheduler({
+      concurrency: 1,
+      getActor: () => actor,
+      runtimes: new AgentRuntimeRegistry(),
+      toolApiBase: 'http://127.0.0.1:1',
+      graceMs: 20,
+    });
+    try {
+      scheduler.enqueueCoordinator('p1', 'reviewer', 'gate');
+      await waitFor(() => seen.length === 1);
+      expect(seen[0]).toEqual(['reviewer', 'gate']);
+      scheduler.enqueueCoordinator('p1', 'implementer');
+      await waitFor(() => seen.length === 2);
+      expect(seen[1]).toEqual(['implementer', 'failure']);
+    } finally {
+      await scheduler.stop();
+    }
+  });
 });

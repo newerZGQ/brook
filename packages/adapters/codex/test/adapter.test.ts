@@ -554,6 +554,34 @@ describe('CodexAgentRuntime', () => {
       tool: 'coordinatorDecide',
       args: { action: 'retry', target_agent_id: 'draft', reason: 'Retry through MCP.' },
     });
+
+    const proceeded = await rpc({
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'workflow_coordinator_decide',
+        arguments: { action: 'proceed', reason: 'Review passed.' },
+      },
+    });
+    const proceedContent = proceeded.result?.content as Array<{ type: string; text: string }>;
+    expect(proceedContent).toEqual([{ type: 'text', text: '{"recorded":true}' }]);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.body).toEqual({
+      tool: 'coordinatorDecide',
+      args: { action: 'proceed', reason: 'Review passed.' },
+    });
+
+    const rejected = await rpc({
+      id: 5,
+      method: 'tools/call',
+      params: {
+        name: 'workflow_coordinator_decide',
+        arguments: { action: 'accept', reason: 'Not a valid action.' },
+      },
+    });
+    const rejectedContent = rejected.result?.content as Array<{ text: string }>;
+    expect(rejectedContent[0]?.text).toBe('"action" must be "retry", "noop" or "proceed"');
+    expect(requests).toHaveLength(2);
   });
 
   it('runs and resumes a conversation with the Brook MCP tool server and operator guide', async () => {

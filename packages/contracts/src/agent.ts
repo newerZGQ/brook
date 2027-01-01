@@ -9,6 +9,7 @@ export const agentPhaseSchema = z.enum([
   'awaiting_answer',
   'human_work',
   'awaiting_review',
+  'awaiting_gate',
 ]);
 export type AgentPhase = z.infer<typeof agentPhaseSchema>;
 
@@ -81,15 +82,21 @@ export const coordinatorDecisionSchema = z.discriminatedUnion('action', [
     target_agent_id: z.string().nullable().optional(),
     reason: z.string().trim().min(1),
   }),
+  z.object({
+    action: z.literal('proceed'),
+    reason: z.string().trim().min(1),
+  }),
 ]);
 export type CoordinatorDecision = z.infer<typeof coordinatorDecisionSchema>;
 
 export const coordinatorDecisionRecordSchema = z.object({
-  action: z.enum(['retry', 'noop']),
+  action: z.enum(['retry', 'noop', 'proceed']),
   target_agent_id: z.string().min(1).nullable().default(null),
   reason: z.string(),
   at: z.string(),
   attempt_id: z.string().optional(),
+  /** False when a gate retry was refused (for example because the return limit was reached). */
+  applied: z.boolean().optional(),
 });
 export type CoordinatorDecisionRecord = z.infer<typeof coordinatorDecisionRecordSchema>;
 
@@ -112,6 +119,34 @@ export const coordinatorAgentStateSchema = z.object({
 });
 export type CoordinatorAgentState = z.infer<typeof coordinatorAgentStateSchema>;
 
+export const gateBlockedReasonSchema = z.enum([
+  'max_returns_reached',
+  'coordinator_unavailable',
+  'coordinator_no_decision',
+  'coordinator_noop',
+  'invalid_target',
+  'owner_stopped',
+]);
+export type GateBlockedReason = z.infer<typeof gateBlockedReasonSchema>;
+
+export const gateRoleSchema = z.enum(['requester', 'target']);
+export type GateRole = z.infer<typeof gateRoleSchema>;
+
+/**
+ * Coordinator gate state for one agent. Only agents that took part in a gate
+ * carry this block; legacy and gate-off agents keep no `gate` field at all.
+ */
+export const agentGateStateSchema = z.object({
+  role: gateRoleSchema.nullable().default(null),
+  peer_agent_id: z.string().nullable().default(null),
+  /** Snapshot of accepted returns in this segment (authoritative value is loops.yaml). */
+  returns: z.number().int().nonnegative().default(0),
+  /** Effective limit for this segment (`gate.max_returns` + reopen bonus). */
+  max_returns: z.number().int().positive().nullable().default(null),
+  blocked_reason: gateBlockedReasonSchema.nullable().default(null),
+});
+export type AgentGateState = z.infer<typeof agentGateStateSchema>;
+
 export const agentStateSchema = z.object({
   schema: z.literal('agent-state/v1'),
   agent_id: z.string(),
@@ -133,6 +168,8 @@ export const agentStateSchema = z.object({
    */
   resume_session_ref: z.string().nullable().default(null),
   last_decision: lastDecisionSchema.nullable().optional(),
+  /** Coordinator gate state; optional with no default so legacy files do not gain the field. */
+  gate: agentGateStateSchema.optional(),
   updated_at: z.string(),
 });
 export type AgentState = z.infer<typeof agentStateSchema>;
@@ -151,6 +188,7 @@ export const phaseLabels: Record<AgentPhase, string> = {
   awaiting_answer: 'Awaiting answer',
   human_work: 'Human work',
   awaiting_review: 'Awaiting review',
+  awaiting_gate: 'Awaiting coordinator',
 };
 
 export function formatAgentStatus(agent: Pick<AgentState, 'status' | 'round' | 'phase'>): string {

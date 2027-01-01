@@ -164,14 +164,15 @@ export function registerTools(ctx: PluginContext): void {
     register(ctx, {
       name: 'workflow_coordinator_decide',
       description:
-        'Submit the coordinator decision for the current failed workflow agent. Call exactly once with action "retry" and a target_agent_id, or action "noop" to leave the workflow unchanged. The reason is required and is recorded with the decision.',
+        'Submit the coordinator decision for the current failed workflow agent or gate consultation. Call exactly once with action "retry" and a target_agent_id, action "noop" to leave the decision to the owner, or action "proceed" to let a completed node pass. The reason is required and is recorded with the decision.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['retry', 'noop'],
-            description: 'Whether to retry one workflow agent or take no action.',
+            enum: ['retry', 'noop', 'proceed'],
+            description:
+              'Whether to retry one workflow agent, take no action, or let a completed node proceed.',
           },
           target_agent_id: {
             type: 'string',
@@ -189,8 +190,8 @@ export function registerTools(ctx: PluginContext): void {
       output: output(),
       async execute(args, exec) {
         const action = stringArg(args, 'action');
-        if (action !== 'retry' && action !== 'noop') {
-          throw new Error('"action" must be "retry" or "noop"');
+        if (action !== 'retry' && action !== 'noop' && action !== 'proceed') {
+          throw new Error('"action" must be "retry", "noop" or "proceed"');
         }
         const reason = stringArg(args, 'reason');
         const target =
@@ -204,7 +205,9 @@ export function registerTools(ctx: PluginContext): void {
         }
         const result = await callBridge(
           'coordinatorDecide',
-          { action, target_agent_id: target, reason },
+          action === 'proceed'
+            ? { action, reason }
+            : { action, target_agent_id: target, reason },
           exec?.signal,
         );
         return { text: JSON.stringify(result) };
