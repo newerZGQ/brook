@@ -273,8 +273,11 @@ test('the More panel filters destinations and does not track recent visits', asy
   await expect(mcpDialog.getByRole('heading', { name: 'Recent' })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('brook.shell.more.recent'))).toBeNull();
 
-  await mcpDialog.getByRole('button', { name: 'Reset layout' }).click();
-  await expect(mcpDialog).toBeVisible();
+  // Reset layout was replaced by the workspace switcher in the panel footer.
+  await expect(mcpDialog.getByRole('button', { name: 'Reset layout' })).toHaveCount(0);
+  await expect(
+    mcpDialog.getByRole('button', { name: /Current workspace/ }),
+  ).toBeVisible();
   await expect(mcpDialog.getByRole('link', { name: 'MCP', exact: true })).toBeVisible();
 });
 
@@ -627,24 +630,72 @@ test('keyboard shortcuts focus search and toggle the rails, but not while typing
   await expect(composer).toBeFocused();
 });
 
-test('Reset layout clears the stored layout keys and returns to breakpoint defaults', async ({
+test('the workspace switcher at the bottom of More switches workspaces and manages them', async ({
   page,
-  request,
 }) => {
-  const conversation = await createConversationViaApi(request);
-  await page.goto(`/conversations/${conversation.id}`);
-  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
-  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
-  expect(
-    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
-  ).toBe('1');
-
+  await page.goto('/conversations');
   const dialog = await openMore(page);
-  await dialog.getByRole('button', { name: 'Reset layout' }).click();
-  expect(
-    await page.evaluate(() => localStorage.getItem('brook.conversations.sidebar.collapsed')),
-  ).toBeNull();
-  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
+  const trigger = dialog.getByRole('button', { name: /Current workspace/ });
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(trigger).toHaveAttribute('aria-controls', 'shell-workspace-list');
+  // Reset layout no longer exists.
+  await expect(dialog.getByRole('button', { name: 'Reset layout' })).toHaveCount(0);
+
+  await trigger.click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  const list = dialog.locator('#shell-workspace-list');
+  await expect(list).toBeVisible();
+  // The current workspace is marked Current and is not clickable.
+  await expect(list.locator('.shell-workspace-current-badge')).toHaveText('Current');
+  // The last item opens the workspace management page.
+  await list.getByRole('button', { name: 'Manage workspaces…' }).click();
+  await expect(page).toHaveURL(/\/workspaces$/);
+  await expect(page.getByRole('heading', { name: 'Workspaces', level: 1 })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'More' })).toHaveCount(0);
+
+  // Create a workspace on the management page; it becomes the current workspace.
+  const createButton = page.getByRole('button', { name: 'Create workspace' });
+  await expect(createButton).toBeDisabled();
+  await page.getByPlaceholder('Workspace name').fill('   ');
+  await expect(page.getByRole('alert')).toContainText('Name must be 1–60 characters');
+  await expect(createButton).toBeDisabled();
+  await page.getByPlaceholder('Workspace name').fill('E2E extra workspace');
+  await expect(createButton).toBeEnabled();
+  await createButton.click();
+  await expect(page.getByText('Created workspace E2E extra workspace.')).toBeVisible();
+  await expect(page.getByText('It is now the current workspace.')).toBeVisible();
+
+  // Switch back to the default workspace from the More panel list.
+  const afterCreateDialog = await openMore(page);
+  const afterCreateTrigger = afterCreateDialog.getByRole('button', {
+    name: /Current workspace/,
+  });
+  await expect(afterCreateTrigger).toContainText('E2E extra workspace');
+  await expect(afterCreateTrigger).toContainText('(2)');
+  await afterCreateTrigger.click();
+  const afterCreateList = afterCreateDialog.locator('#shell-workspace-list');
+  await afterCreateList.getByRole('button', { name: '默认工作区' }).click();
+  await expect(page).toHaveURL(/\/conversations$/);
+  await expect(afterCreateDialog).toHaveCount(0);
+  await expect(page.locator('.shell-workspace-badge')).toContainText('默认工作区');
+
+  // Delete the extra workspace from the management page (it is not current now).
+  const manageDialog = await openMore(page);
+  await manageDialog.getByRole('button', { name: /Current workspace/ }).click();
+  await manageDialog.getByRole('button', { name: 'Manage workspaces…' }).click();
+  await expect(page).toHaveURL(/\/workspaces$/);
+  await expect(page.getByRole('button', { name: 'Delete workspace 默认工作区' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Delete workspace E2E extra workspace' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete workspace' });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText('E2E extra workspace');
+  await confirm.getByRole('button', { name: 'Delete workspace', exact: true }).click();
+  await expect(page.getByText('Deleted workspace E2E extra workspace')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Delete workspace E2E extra workspace' }),
+  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Delete workspace 默认工作区' })).toBeVisible();
 });
 
 test('unavailable or invalid storage falls back to the breakpoint defaults', async ({

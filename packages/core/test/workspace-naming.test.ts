@@ -56,11 +56,15 @@ describe('workspace naming boundary (AC-56)', () => {
     expect(nav).toContain("label: 'Workspace'");
     expect(nav).toContain("label: 'Library'");
     expect(nav).toContain("label: 'System'");
-    // The new workspace switcher avoids a bare "Workspace" heading.
+    // The workspace switcher at the bottom of the More panel avoids a bare
+    // "Workspace" heading; creating workspaces lives on the management page.
     const switcher = await source('apps/web/src/shell/workspaceSwitcher.tsx');
     expect(switcher).toContain('Current workspace');
-    expect(switcher).toContain('Switch workspace…');
-    expect(switcher).toContain('New workspace…');
+    expect(switcher).toContain('Manage workspaces…');
+    expect(switcher).not.toContain('New workspace…');
     expect(switcher).not.toContain('>Workspace<');
+    const workspacesPage = await source('apps/web/src/pages/WorkspacesPage.tsx');
+    expect(workspacesPage).toContain('Create workspace');
+    expect(workspacesPage).toContain('Delete workspace');
   });
 });

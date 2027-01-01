@@ -3,20 +3,23 @@ import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MoreMenu } from '../src/shell/MoreMenu';
 
+function renderMenu(): string {
+  return renderToStaticMarkup(
+    <StaticRouter location="/conversations">
+      <MoreMenu
+        open
+        modal={false}
+        inboxCount={0}
+        onClose={() => undefined}
+        triggerRef={{ current: null }}
+      />
+    </StaticRouter>,
+  );
+}
+
 describe('MoreMenu', () => {
   it('renders the destination groups without a Recent section', () => {
-    const html = renderToStaticMarkup(
-      <StaticRouter location="/conversations">
-        <MoreMenu
-          open
-          modal={false}
-          inboxCount={0}
-          onClose={() => undefined}
-          onResetLayout={() => undefined}
-          triggerRef={{ current: null }}
-        />
-      </StaticRouter>,
-    );
+    const html = renderMenu();
     expect(html).not.toContain('Recent');
     expect(html).not.toContain('shell-more-recent');
     expect(html).toContain('Workspace');
@@ -35,5 +38,12 @@ describe('MoreMenu', () => {
       '/context',
       '/settings',
     ]);
+  });
+
+  it('keeps the footer border but drops the Reset layout button', () => {
+    const html = renderMenu();
+    expect(html).toContain('shell-more-footer');
+    expect(html).not.toContain('Reset layout');
+    expect(html).not.toContain('onResetLayout');
   });
 });

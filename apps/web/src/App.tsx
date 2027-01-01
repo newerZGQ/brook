@@ -16,6 +16,7 @@ import { BlueprintsPage } from './pages/BlueprintsPage';
 import { BlueprintEditorPage } from './pages/BlueprintEditorPage';
 import { WorkersPage } from './pages/WorkersPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ConversationsPage } from './pages/conversations/ConversationsPage';
 import { EmptyState } from './components';
 import { AppShell } from './shell/AppShell';
@@ -51,6 +52,7 @@ export default function App() {
         <Route path="/mcp" element={<McpPage />} />
         <Route path="/workers" element={<WorkersPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/workspaces" element={<WorkspacesPage />} />
         <Route
           path="*"
           element={

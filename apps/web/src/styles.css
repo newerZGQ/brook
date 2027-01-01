@@ -399,7 +399,13 @@ p:last-child {
   padding-top: 10px;
   border-top: 1px solid var(--border);
   display: flex;
+  align-items: stretch;
   justify-content: flex-start;
+}
+
+.shell-more-footer .shell-workspace-switcher {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .shell-middle {
@@ -3429,21 +3435,55 @@ textarea:focus {
   }
 }
 
-/* Workspace switcher inside the More menu and the shell badge */
+/* Workspace switcher at the bottom of the More menu and the shell badge */
 .shell-workspace-switcher {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+  width: 100%;
+  min-width: 0;
 }
-.shell-workspace-current {
-  margin: 0;
+.shell-workspace-trigger {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.35rem 0.45rem;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+.shell-workspace-trigger:hover,
+.shell-workspace-trigger[aria-expanded='true'] {
+  background: rgba(127, 127, 127, 0.12);
+}
+.shell-workspace-label {
+  color: var(--muted);
+}
+.shell-workspace-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell-workspace-count {
+  color: var(--muted);
+}
+.shell-workspace-chevron {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.shell-workspace-list-panel[hidden] {
+  display: none;
 }
 .shell-workspace-list {
   list-style: none;
-  margin: 0;
+  margin: 0.35rem 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -3457,26 +3497,26 @@ textarea:focus {
   gap: 0.5rem;
   background: transparent;
   border: none;
-  padding: 0.3rem 0.4rem;
+  padding: 0.35rem 0.45rem;
   border-radius: 6px;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
   text-align: left;
 }
 .shell-workspace-option:hover:not(:disabled) {
   background: rgba(127, 127, 127, 0.12);
 }
-.shell-workspace-create {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  margin-top: 0.35rem;
+.shell-workspace-option:disabled {
+  cursor: default;
+}
+.shell-workspace-manage {
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+  font-weight: 600;
 }
 .shell-workspace-error {
   color: #b42318;
-  font-size: 0.8rem;
-  margin: 0;
-}
-.shell-workspace-status {
   font-size: 0.8rem;
   margin: 0;
 }
@@ -3484,6 +3524,11 @@ textarea:focus {
   font-size: 0.75rem;
   opacity: 0.75;
   padding: 0.15rem 0.4rem;
+}
+.workspace-manage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .settings-options-source {
   margin: 0 0 0.5rem;

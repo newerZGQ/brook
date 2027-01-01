@@ -230,6 +230,31 @@ export class WorkspaceRegistry {
     await this.save();
   }
 
+  /**
+   * Remove a workspace entry from the registry. The current workspace and the
+   * last remaining workspace cannot be removed; removing the default workspace
+   * moves the default pointer to the current workspace so the index stays valid.
+   * The workspace data directory is deleted by the deployment manager.
+   */
+  async remove(id: string): Promise<WorkspaceEntry> {
+    const entry = this.entry(id);
+    if (!entry) throw new Error(`workspace not found: ${id}`);
+    if (this.data.current === id) {
+      throw new Error(`cannot remove the current workspace: ${id}`);
+    }
+    if (this.data.workspaces.length <= 1) {
+      throw new Error('cannot remove the last workspace');
+    }
+    const remaining = this.data.workspaces.filter((item) => item.id !== id);
+    this.data.workspaces = remaining;
+    if (this.data.defaultWorkspace === id) {
+      const current = remaining.find((item) => item.id === this.data.current);
+      this.data.defaultWorkspace = current?.id ?? remaining[0]!.id;
+    }
+    await this.save();
+    return { ...entry };
+  }
+
   /** Persist the registry under the deployment-level registry lock. */
   async save(): Promise<void> {
     await ensureDir(this.appDataDir);

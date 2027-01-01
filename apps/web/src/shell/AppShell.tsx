@@ -147,10 +147,6 @@ export function AppShell() {
 
   useShellShortcuts({ focusSearch, toggleLeft, toggleRight });
 
-  const resetLayout = useCallback(() => {
-    prefs.resetLayout();
-  }, [prefs]);
-
   const conversations = conversationsQuery.data ?? [];
   // The narrow toolbar centers the open conversation title instead of repeating
   // it in the panel head, so it is read from the already loaded feed.
@@ -289,7 +285,6 @@ export function AppShell() {
         modal={breakpoint === 'narrow'}
         inboxCount={inboxCount}
         onClose={closeOverlay}
-        onResetLayout={resetLayout}
         triggerRef={breakpoint === 'narrow' ? moreToolbarButtonRef : moreRailButtonRef}
       />
     </div>

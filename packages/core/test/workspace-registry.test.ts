@@ -123,4 +123,41 @@ describe('WorkspaceRegistry', () => {
     const appDataDir = await tempDir('brook-registry-missing-');
     await expect(WorkspaceRegistry.load(appDataDir)).rejects.toThrow(/registry missing/);
   });
+
+  it('removes a non-current workspace and moves the default pointer when the default is removed', async () => {
+    const appDataDir = await tempDir('brook-registry-remove-');
+    await seedWorkspace(appDataDir, DEFAULT_WORKSPACE_ID, '默认工作区');
+    await seedWorkspace(appDataDir, 'ws_other', 'Other');
+    await writeFile(
+      workspacesIndexPath(appDataDir),
+      YAML.stringify({
+        schema: 'workspace-registry/v1',
+        defaultWorkspace: DEFAULT_WORKSPACE_ID,
+        current: 'ws_other',
+        workspaces: [
+          { id: DEFAULT_WORKSPACE_ID, name: '默认工作区', createdAt: '2027-01-01T00:00:00.000Z', status: 'active' },
+          { id: 'ws_other', name: 'Other', createdAt: '2027-01-02T00:00:00.000Z', status: 'active' },
+        ],
+      }),
+    );
+    const registry = await WorkspaceRegistry.load(appDataDir);
+    await expect(registry.remove('ws_other')).rejects.toThrow(/current workspace/);
+    await expect(registry.remove('ws_missing')).rejects.toThrow(/not found/);
+
+    await registry.remove(DEFAULT_WORKSPACE_ID);
+    expect(registry.list().map((entry) => entry.id)).toEqual(['ws_other']);
+    expect(registry.defaultId()).toBe('ws_other');
+    expect(registry.currentId()).toBe('ws_other');
+    const onDisk = YAML.parse(await readFile(workspacesIndexPath(appDataDir), 'utf8')) as {
+      defaultWorkspace: string;
+      current: string;
+      workspaces: Array<{ id: string }>;
+    };
+    expect(onDisk.defaultWorkspace).toBe('ws_other');
+    expect(onDisk.current).toBe('ws_other');
+    expect(onDisk.workspaces.map((entry) => entry.id)).toEqual(['ws_other']);
+
+    // The last remaining workspace cannot be removed.
+    await expect(registry.remove('ws_other')).rejects.toThrow(/current workspace|last workspace/);
+  });
 });

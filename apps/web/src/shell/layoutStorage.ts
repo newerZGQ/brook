@@ -38,14 +38,3 @@ export function writeStoredFlag(key: string, value: StoredFlag): void {
     // ignore storage failures: the layout still works for the current session.
   }
 }
-
-/** Removes only the layout keys defined here (never localStorage.clear()). */
-export function clearLayoutKeys(): void {
-  for (const key of Object.values(LAYOUT_KEYS)) {
-    try {
-      window.localStorage.removeItem(key);
-    } catch {
-      // ignore storage failures.
-    }
-  }
-}

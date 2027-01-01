@@ -238,6 +238,117 @@ describe('workspace deployment API', () => {
     expect(schema.schema).toBe('workspace-config/v1');
   });
 
+  it('FR-13 / AC-43: deletes a non-current workspace, its runtime and its directory', async () => {
+    const { app, appDataDir, manager } = await setup();
+    const b = await createWorkspace(app, 'Delete me');
+    // The new workspace is current; switch back so it becomes deletable.
+    await switchTo(app, 'ws_default');
+    const bRoot = path.join(appDataDir, 'workspaces', b.id);
+    await expect(stat(path.join(bRoot, 'workspace.yaml'))).resolves.toBeTruthy();
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/deployment/workspaces/${b.id}`,
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      current: string;
+      workspaces: Array<{ id: string; current: boolean }>;
+    };
+    expect(body.current).toBe('ws_default');
+    expect(body.workspaces.map((item) => item.id)).toEqual(['ws_default']);
+    expect(body.workspaces[0]?.current).toBe(true);
+
+    // A second delete of the same id is a 404, never a 500.
+    const repeated = await app.inject({
+      method: 'DELETE',
+      url: `/api/deployment/workspaces/${b.id}`,
+      payload: {},
+    });
+    expect(repeated.statusCode).toBe(404);
+
+    // The workspace directory is gone and the registry no longer lists it.
+    await expect(stat(bRoot)).rejects.toThrow();
+    const index = YAML.parse(
+      await readFile(path.join(appDataDir, 'workspaces-index.yaml'), 'utf8'),
+    ) as { current: string; workspaces: Array<{ id: string }> };
+    expect(index.current).toBe('ws_default');
+    expect(index.workspaces.map((entry) => entry.id)).toEqual(['ws_default']);
+    // The resident runtime was unloaded and the id cannot be addressed anymore.
+    expect(manager.loaded().map((runtime) => runtime.workspaceId)).toEqual(['ws_default']);
+    await expect(manager.get(b.id)).rejects.toThrow(/workspace not found/);
+    const switched = await app.inject({
+      method: 'POST',
+      url: '/api/deployment/current-workspace',
+      payload: { workspaceId: b.id },
+    });
+    expect(switched.statusCode).toBe(404);
+    const currentWorkspace = await app.inject({
+      method: 'GET',
+      url: '/api/deployment/current-workspace',
+    });
+    expect((currentWorkspace.json() as { workspace: { id: string } }).workspace.id).toBe(
+      'ws_default',
+    );
+  });
+
+  it('FR-13 / AC-44: refuses to delete the current workspace or an unknown workspace', async () => {
+    const { app } = await setup();
+    const current = await app.inject({
+      method: 'DELETE',
+      url: '/api/deployment/workspaces/ws_default',
+      payload: {},
+    });
+    expect(current.statusCode).toBe(400);
+    expect((current.json() as { error: { message: string } }).error.message).toMatch(
+      /current workspace/,
+    );
+
+    const missing = await app.inject({
+      method: 'DELETE',
+      url: '/api/deployment/workspaces/ws_missing',
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(404);
+
+    // Even with more workspaces the current one stays protected.
+    const b = await createWorkspace(app, 'B');
+    const stillCurrent = await app.inject({
+      method: 'DELETE',
+      url: `/api/deployment/workspaces/${b.id}`,
+      payload: {},
+    });
+    expect(stillCurrent.statusCode).toBe(400);
+    const list = await app.inject({ method: 'GET', url: '/api/deployment/workspaces' });
+    expect((list.json() as { workspaces: unknown[] }).workspaces).toHaveLength(2);
+  });
+
+  it('FR-13: deleting the default workspace moves the default pointer to the current workspace', async () => {
+    const { app, appDataDir } = await setup();
+    const b = await createWorkspace(app, 'B');
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/deployment/workspaces/ws_default',
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { current: string; workspaces: Array<{ id: string }> };
+    expect(body.current).toBe(b.id);
+    expect(body.workspaces.map((item) => item.id)).toEqual([b.id]);
+    const index = YAML.parse(
+      await readFile(path.join(appDataDir, 'workspaces-index.yaml'), 'utf8'),
+    ) as { defaultWorkspace: string; current: string; workspaces: unknown[] };
+    expect(index.defaultWorkspace).toBe(b.id);
+    expect(index.current).toBe(b.id);
+    await expect(stat(path.join(appDataDir, 'workspaces', 'ws_default'))).rejects.toThrow();
+    const listed = await app.inject({ method: 'GET', url: '/api/deployment/workspaces' });
+    expect(listed.statusCode).toBe(200);
+    expect(
+      (listed.json() as { workspaces: Array<{ id: string; current: boolean }> }).workspaces,
+    ).toEqual([expect.objectContaining({ id: b.id, current: true })]);
+  });
+
   it('AC-9: rejects context paths inside the workspaces directory or the deployment root', async () => {
     const { app, appDataDir } = await setup();
     const b = await createWorkspace(app, 'B');

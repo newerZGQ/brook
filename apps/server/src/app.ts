@@ -323,6 +323,15 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     };
   });
 
+  app.delete('/api/deployment/workspaces/:workspaceId', async (req) => {
+    const { workspaceId } = req.params as { workspaceId: string };
+    await directory.deleteWorkspace(workspaceId.trim());
+    return {
+      current: directory.currentId(),
+      workspaces: await directory.listSummaries(),
+    };
+  });
+
   // ---------------------------------------------------------------------------
   // Reusable agents, workflows, and runtime introspection
   // ---------------------------------------------------------------------------
