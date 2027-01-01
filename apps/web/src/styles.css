@@ -3551,6 +3551,30 @@ textarea:focus {
     padding: 12px 12px 0;
   }
 
+  /* An open conversation is the whole screen on a phone: the 12px page gutter
+     plus the card's border/radius/shadow read as a bubble floating in empty
+     space on both sides. Drop the gutter and the card chrome for the detail
+     state so the transcript and the composer run the full screen width; the
+     list/empty state keeps its padded card. */
+  .conversations-page.is-detail {
+    padding: 0;
+    background: var(--surface);
+  }
+
+  .conversations-page.is-detail .conversation-panel.card {
+    margin: 0;
+    padding: 10px 10px 12px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* A navigation notice is the only thing left above the panel; keep it inset
+     so its rounded border does not get clipped by the screen edge. */
+  .conversations-page.is-detail > .banner {
+    margin: 10px 10px 0;
+  }
+
   .conversation-panel .agent-messages {
     max-height: none;
   }
