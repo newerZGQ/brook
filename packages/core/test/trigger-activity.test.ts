@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -192,5 +192,33 @@ describe('TriggerActivityStore', () => {
     await writeFile(path.join(dir, 'events', 't1.jsonl'), '{not json}\n', { flag: 'a' });
     await store.append({ trigger_id: 't1', outcome: 'skipped', source: 'schedule' });
     expect((await store.list('t1')).map((row) => row.outcome)).toEqual(['created', 'skipped']);
+  });
+
+  it('rejects ids that would leave the activity directory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'brook-trigger-activity-escape-'));
+    dirs.push(root);
+    const store = new TriggerActivityStore({ dir: path.join(root, 'triggers-activity') });
+    await store.init();
+    // Paths these ids would reach if they were joined unchecked.
+    const outsideFile = path.join(root, 'outside.jsonl');
+    await writeFile(outsideFile, '{"keep":true}\n');
+    const victim = path.join(root, 'victim');
+    await mkdir(victim, { recursive: true });
+    await writeFile(path.join(victim, 'keep.txt'), 'ok');
+
+    for (const id of ['../../outside', '../../victim', 'a/b', '..%2F..%2Foutside', '']) {
+      await expect(store.list(id), id).rejects.toMatchObject({ code: 'not_found', httpStatus: 404 });
+      await expect(store.claim(id, 'key'), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+      await expect(store.pruneClaims(id), id).rejects.toMatchObject({ code: 'not_found' });
+      await expect(store.orphanClaims(id), id).rejects.toMatchObject({ code: 'not_found' });
+      await expect(store.deferredClaims(id), id).rejects.toMatchObject({ code: 'not_found' });
+      await expect(store.deleteTrigger(id), id).rejects.toMatchObject({ code: 'not_found' });
+    }
+
+    expect(await readFile(outsideFile, 'utf8')).toBe('{"keep":true}\n');
+    await expect(stat(path.join(victim, 'keep.txt'))).resolves.toBeTruthy();
   });
 });

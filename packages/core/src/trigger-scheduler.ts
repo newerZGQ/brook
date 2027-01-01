@@ -284,7 +284,6 @@ export class TriggerScheduler {
           await library.setRuntimeState(trigger.id, { pending_scheduled_at: null });
           this.options.onChanged?.(trigger.id);
           if (result.activity) this.countResult(summary, result);
-          if (result.outcome === 'created') summary.created += 0;
           return;
         }
       }

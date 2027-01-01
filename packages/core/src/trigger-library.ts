@@ -4,6 +4,7 @@ import YAML from 'yaml';
 import {
   nameKey,
   triggerSchema,
+  TRIGGER_ID_PATTERN,
   type Trigger,
   type TriggerKindConfig,
   type TriggerTarget,
@@ -11,6 +12,18 @@ import {
 import { AppError, badRequest, notFound, stateConflict } from './errors.js';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
 import { withGeneratedId } from './library-ids.js';
+
+export { TRIGGER_ID_PATTERN };
+
+/**
+ * A trigger id names a file, so anything outside `^[a-z0-9][a-z0-9-]*$` is
+ * treated as "no such trigger" — before any path is built or any fs call made.
+ */
+export function assertTriggerId(id: string): void {
+  if (typeof id !== 'string' || !TRIGGER_ID_PATTERN.test(id)) {
+    throw notFound(`trigger not found: ${id}`);
+  }
+}
 
 export interface TriggerLibraryOptions {
   dir: string;
@@ -54,6 +67,7 @@ export class TriggerLibrary {
   }
 
   private fileFor(id: string): string {
+    assertTriggerId(id);
     return path.join(this.dir, `${id}.yaml`);
   }
 
@@ -66,6 +80,7 @@ export class TriggerLibrary {
 
   /** Serialize writes for one trigger id inside this process. */
   private enqueue<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    assertTriggerId(id);
     const previous = this.queues.get(id) ?? Promise.resolve();
     const next = previous.then(fn, fn);
     const settled = next.then(
@@ -110,6 +125,7 @@ export class TriggerLibrary {
   }
 
   async get(id: string): Promise<Trigger> {
+    assertTriggerId(id);
     const raw = await fs.readFile(this.fileFor(id), 'utf8').catch(() => null);
     if (raw === null) throw notFound(`trigger not found: ${id}`);
     let data: unknown;
@@ -156,6 +172,11 @@ export class TriggerLibrary {
     })) as TriggerWriteInput;
     const id = typeof withId.id === 'string' ? withId.id.trim() : '';
     if (!id) throw badRequest('trigger id is required');
+    if (!TRIGGER_ID_PATTERN.test(id)) {
+      throw badRequest('trigger validation failed', {
+        errors: [{ code: 'invalid_string', path: ['id'], message: 'Invalid trigger id' }],
+      });
+    }
     return this.enqueue(id, async () => {
       const now = this.now();
       const trigger = this.validateForWrite({

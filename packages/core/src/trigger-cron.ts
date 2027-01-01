@@ -27,7 +27,8 @@ const FIELD_BOUNDS: Array<{ min: number; max: number; label: string }> = [
   { min: 0, max: 23, label: 'hour' },
   { min: 1, max: 31, label: 'day-of-month' },
   { min: 1, max: 12, label: 'month' },
-  { min: 0, max: 6, label: 'day-of-week' },
+  // 7 is accepted as Sunday and normalised to 0 once the field is parsed.
+  { min: 0, max: 7, label: 'day-of-week' },
 ];
 
 function parseFieldValue(raw: string, bound: { min: number; max: number; label: string }): number[] {
@@ -84,7 +85,8 @@ export function parseCron(expression: string): CronParseResult {
   } catch {
     return { ok: false, message: 'Enter a valid 5-field cron expression.' };
   }
-  // Day-of-week 7 is a common alias for Sunday in cron implementations.
+  // Day-of-week 7 is a common alias for Sunday in cron implementations; the
+  // field bound accepts 0..7 (see FIELD_BOUNDS) and 7 folds into 0 here.
   const dow = fields[4]!;
   if (dow.includes(7)) {
     const normalized = new Set(dow.filter((value) => value !== 7));

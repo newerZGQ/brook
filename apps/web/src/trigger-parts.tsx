@@ -25,7 +25,7 @@ import {
   PlayIcon,
   ScheduleIcon,
 } from './icons';
-import { errorMessage, isRevisionConflict } from './api';
+import { errorMessage } from './api';
 import { useDeleteTrigger, useRunTriggerNow, useTriggerActivity } from './hooks';
 import type { TriggerActivityPage, TriggerDetailView, TriggerSummaryView } from './types';
 
@@ -373,7 +373,7 @@ export function RunNowModal({ trigger, onClose, onDone }: TriggerModalProps) {
         },
         onError: (err) => {
           setPending(false);
-          setError(isRevisionConflict(err) ? errorMessage(err) : errorMessage(err));
+          setError(errorMessage(err));
         },
       },
     );

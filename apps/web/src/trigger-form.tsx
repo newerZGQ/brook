@@ -251,8 +251,57 @@ const FILTER_OPERATORS = [
   'matches_regex',
 ] as const;
 
+type FilterRow = GithubTriggerConfig['filters'][number];
+type FilterField = FilterRow['field'];
+
+/** `Is draft` / `Is merged` take `'true'` / `'false'`, never free text (IA-44). */
+export function isBooleanFilterField(field: FilterField): boolean {
+  return field === 'is_draft' || field === 'is_merged';
+}
+
+/**
+ * The value a row keeps when its `Field` changes, so the `Value` control and
+ * the submitted value never disagree (CR-2): boolean fields land on
+ * `'true'` / `'false'`, text fields drop a leftover boolean value.
+ */
+export function valueAfterFieldChange(field: FilterField, value: string): string {
+  if (isBooleanFilterField(field)) return value === 'true' ? 'true' : 'false';
+  return value === 'true' || value === 'false' ? '' : value;
+}
+
+export function changeFilterField(row: FilterRow, field: FilterField): FilterRow {
+  return { ...row, field, value: valueAfterFieldChange(field, row.value) };
+}
+
+/** A row as submitted: a boolean field always carries `'true'` or `'false'`. */
+export function filterRowForSubmit(row: FilterRow): FilterRow {
+  if (!isBooleanFilterField(row.field)) return row;
+  return { ...row, value: row.value === 'true' ? 'true' : 'false' };
+}
+
+export function filtersForSubmit(filters: FilterRow[]): FilterRow[] {
+  return filters.map(filterRowForSubmit);
+}
+
+/** A freshly added row: a text field starts empty, matching its input. */
+export function newFilterRow(): FilterRow {
+  return { field: 'title', operator: 'equals', value: '' };
+}
+
+const NO_MATCH_COPY: Record<GithubTriggerConfig['event'], string> = {
+  pull_request: 'Every pull request matches.',
+  issues: 'Every issue matches.',
+  release: 'Every release matches.',
+};
+
+/** Empty-list hint, varied by the selected Event (IA-41). */
+export function noFiltersCopy(event: GithubTriggerConfig['event']): string {
+  return `No filters. ${NO_MATCH_COPY[event] ?? NO_MATCH_COPY.pull_request}`;
+}
+
 export interface FiltersEditorProps {
   filters: GithubTriggerConfig['filters'];
+  event: GithubTriggerConfig['event'];
   onChange: (filters: GithubTriggerConfig['filters']) => void;
   fieldErrors: Record<string, string>;
 }
@@ -261,27 +310,33 @@ export interface FiltersEditorProps {
  * Repeatable filter rows. Removed rows are only draft state, so the control is
  * a close icon (never the object-delete trash can).
  */
-export function FiltersEditor({ filters, onChange, fieldErrors }: FiltersEditorProps) {
-  const updateRow = (index: number, patch: Partial<GithubTriggerConfig['filters'][number]>) => {
-    onChange(filters.map((filter, at) => (at === index ? { ...filter, ...patch } : filter)));
+export function FiltersEditor({ filters, event: selectedEvent, onChange, fieldErrors }: FiltersEditorProps) {
+  const updateRow = (index: number, patch: Partial<FilterRow>) => {
+    onChange(
+      filters.map((filter, at) => {
+        if (at !== index) return filter;
+        if (patch.field !== undefined && patch.field !== filter.field) {
+          return changeFilterField({ ...filter, ...patch }, patch.field);
+        }
+        return { ...filter, ...patch };
+      }),
+    );
   };
   const removeRow = (index: number) => {
     onChange(filters.filter((_, at) => at !== index));
   };
   const addRow = () => {
-    onChange([...filters, { field: 'title', operator: 'equals', value: '' }]);
+    onChange([...filters, newFilterRow()]);
   };
 
   return (
     <fieldset className="filters-fieldset">
       <legend>Filters</legend>
       <p className="field-hint">All filters must match.</p>
-      {filters.length === 0 && (
-        <p className="muted small">No filters. Every pull request matches.</p>
-      )}
+      {filters.length === 0 && <p className="muted small">{noFiltersCopy(selectedEvent)}</p>}
       {filters.map((filter, index) => {
         const position = index + 1;
-        const booleanField = filter.field === 'is_draft' || filter.field === 'is_merged';
+        const booleanField = isBooleanFilterField(filter.field);
         return (
           <div className="filter-row" key={index}>
             <div className="filter-row-controls">
@@ -290,7 +345,7 @@ export function FiltersEditor({ filters, onChange, fieldErrors }: FiltersEditorP
                 value={filter.field}
                 onChange={(event) =>
                   updateRow(index, {
-                    field: event.target.value as (typeof FILTER_FIELDS)[number],
+                    field: event.target.value as FilterField,
                   })
                 }
               >
@@ -437,6 +492,7 @@ export function GitHubEventFieldset({
 
       <FiltersEditor
         filters={value.filters}
+        event={value.event}
         onChange={(filters) => update({ filters })}
         fieldErrors={fieldErrors}
       />

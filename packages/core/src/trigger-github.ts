@@ -65,10 +65,8 @@ function matchesOperator(
   operator: GithubTriggerConfig['filters'][number]['operator'],
   actual: string,
   value: string,
-  multiValued: boolean,
 ): boolean {
-  const text = actual.slice(0, MAX_MATCH_TEXT);
-  const candidates = multiValued ? [text] : [text];
+  const candidates = [actual.slice(0, MAX_MATCH_TEXT)];
   switch (operator) {
     case 'equals':
       return candidates.some((candidate) => candidate === value);
@@ -110,7 +108,7 @@ export function evaluateGitHubFilters(
     const candidates = multiValued ? values.slice(0, MAX_LABELS) : [values[0] ?? ''];
     const matched = multiValued
       ? evaluateMulti(candidates, filter.operator, filter.value)
-      : matchesOperator(filter.operator, candidates[0] ?? '', filter.value, false);
+      : matchesOperator(filter.operator, candidates[0] ?? '', filter.value);
     if (!matched) {
       return { matched: false, failed: { index, field: filter.field, operator: filter.operator } };
     }
@@ -129,9 +127,7 @@ function evaluateMulti(
     return candidates.every((candidate) => !list.includes(candidate.slice(0, MAX_MATCH_TEXT)));
   }
   if (candidates.length === 0) return false;
-  return candidates.some((candidate) =>
-    matchesOperator(operator, candidate, value, true),
-  );
+  return candidates.some((candidate) => matchesOperator(operator, candidate, value));
 }
 
 const FILTER_FIELD_LABELS: Record<string, string> = {

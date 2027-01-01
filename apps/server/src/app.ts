@@ -44,6 +44,7 @@ import {
 } from '@brook/contracts';
 import {
   AppError,
+  TRIGGER_ID_PATTERN,
   appDataLocationInfo,
   listTransfer,
   readTransfer,
@@ -863,6 +864,19 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   // Triggers
   // ---------------------------------------------------------------------------
 
+  /**
+   * `:id` also names files under `triggers/` and `triggers-activity/`, and
+   * Fastify URI-decodes route params (`%2F` becomes `/`). Reject anything
+   * outside the trigger id alphabet before any service call.
+   */
+  const triggerIdParam = (req: FastifyRequest): string => {
+    const { id } = req.params as { id: string };
+    if (typeof id !== 'string' || !TRIGGER_ID_PATTERN.test(id)) {
+      throw new AppError('bad_request', 'invalid trigger id', undefined, 400);
+    }
+    return id;
+  };
+
   const parseTriggerActivityQuery = (req: FastifyRequest) => {
     const query = (req.query ?? {}) as Record<string, unknown>;
     const readInt = (key: string, fallback: number): number => {
@@ -905,101 +919,65 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.previewSchedule(body);
   });
 
+  // Write routes emit their SSE events from ProductService (one broadcast per
+  // mutation, timestamped by the service clock) — never also from the route.
   app.post('/api/triggers', async (req, reply) => {
-    const workspace = rt(req);
-    const { service } = workspace;
+    const { service } = rt(req);
     const body = triggerCreateSchema.parse(req.body ?? {});
     const view = await service.createTrigger(body);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: view.id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
     reply.code(201);
     return view;
   });
 
   app.get('/api/triggers/:id', async (req) => {
     const { service } = rt(req);
-    const { id } = req.params as { id: string };
+    const id = triggerIdParam(req);
     return service.getTrigger(id);
   });
 
   app.put('/api/triggers/:id', async (req) => {
-    const workspace = rt(req);
-    const { service } = workspace;
-    const { id } = req.params as { id: string };
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
     const revision = parseIfMatch(req);
     const body = triggerUpdateSchema.parse(req.body ?? {});
-    const view = await service.updateTrigger(id, body, revision);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: view.id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
-    return view;
+    return service.updateTrigger(id, body, revision);
   });
 
   app.delete('/api/triggers/:id', async (req) => {
-    const workspace = rt(req);
-    const { service } = workspace;
-    const { id } = req.params as { id: string };
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
     const revision = parseIfMatch(req);
     await service.deleteTrigger(id, revision);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
     return { ok: true };
   });
 
   app.post('/api/triggers/:id/pause', async (req) => {
-    const workspace = rt(req);
-    const { service } = workspace;
-    const { id } = req.params as { id: string };
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    const view = await service.setTriggerEnabled(id, false, revision);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
-    return view;
+    return service.setTriggerEnabled(id, false, revision);
   });
 
   app.post('/api/triggers/:id/resume', async (req) => {
-    const workspace = rt(req);
-    const { service } = workspace;
-    const { id } = req.params as { id: string };
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    const view = await service.setTriggerEnabled(id, true, revision);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
-    return view;
+    return service.setTriggerEnabled(id, true, revision);
   });
 
   app.post('/api/triggers/:id/run-now', async (req) => {
-    const workspace = rt(req);
-    const { service } = workspace;
-    const { id } = req.params as { id: string };
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
     const revision = parseIfMatch(req);
     actionBodySchema.parse(req.body ?? {});
-    const result = await service.runTriggerNow(id, revision);
-    hub.broadcast(
-      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
-    hub.broadcast(
-      { type: 'project.changed', projectId: result.project_id, at: new Date().toISOString() },
-      workspace.workspaceId,
-    );
-    return result;
+    return service.runTriggerNow(id, revision);
   });
 
   app.get('/api/triggers/:id/activity', async (req) => {
     const { service } = rt(req);
-    const { id } = req.params as { id: string };
+    const id = triggerIdParam(req);
     return service.listTriggerActivity(id, parseTriggerActivityQuery(req));
   });
 

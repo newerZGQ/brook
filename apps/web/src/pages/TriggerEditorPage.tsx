@@ -12,7 +12,12 @@ import {
   useUpdateTrigger,
   useWorkflows,
 } from '../hooks';
-import { GitHubEventFieldset, ScheduleFieldset, systemTimeZone } from '../trigger-form';
+import {
+  GitHubEventFieldset,
+  ScheduleFieldset,
+  filtersForSubmit,
+  systemTimeZone,
+} from '../trigger-form';
 import type {
   GithubTriggerConfig,
   ScheduleTriggerConfig,
@@ -53,6 +58,24 @@ function mapServerField(field: string): string {
   return field;
 }
 
+export type DraftSync = 'idle' | 'prefill' | 'mark-stale';
+
+/**
+ * What to do when the server copy of the edited trigger changes (CR-11):
+ * prefill on first load or while the draft is untouched, but never overwrite
+ * unsaved input — keep the draft and let the user click `Reload` (IA-21).
+ */
+export function syncDraftOnServerChange(input: {
+  triggerKey: string | null;
+  prefilledKey: string | null;
+  draftDirty: boolean;
+  staleKey: string | null;
+}): DraftSync {
+  if (input.triggerKey === null || input.triggerKey === input.prefilledKey) return 'idle';
+  if (!input.draftDirty) return 'prefill';
+  return input.staleKey === input.triggerKey ? 'idle' : 'mark-stale';
+}
+
 /** `/triggers/new` and `/triggers/:triggerId/edit` (IX-3 / IX-9 / IX-10). */
 export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
   const { triggerId = '' } = useParams<{ triggerId: string }>();
@@ -77,6 +100,9 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
   const [conflict, setConflict] = useState(false);
   const [dismissedLoadError, setDismissedLoadError] = useState(false);
   const [prefilledKey, setPrefilledKey] = useState<string | null>(null);
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [staleKey, setStaleKey] = useState<string | null>(null);
+  const [staleDismissed, setStaleDismissed] = useState(false);
   const [targetInitialized, setTargetInitialized] = useState(false);
 
   const workflows = workflowsQuery.data ?? [];
@@ -99,10 +125,16 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
     }
   }
 
-  // Prefill from the server value (also re-applied after a Reload on conflict).
+  // Prefill from the server value on first load and after an explicit Reload.
+  // A newer revision arriving while the draft has unsaved edits never
+  // overwrites the form: it shows the conflict banner with a `Reload` action.
   const triggerKey = editing && trigger ? `${trigger.id}:${trigger.revision}` : null;
-  if (editing && trigger && triggerKey !== prefilledKey) {
+  const draftSync = syncDraftOnServerChange({ triggerKey, prefilledKey, draftDirty, staleKey });
+  if (draftSync === 'prefill' && trigger) {
     setPrefilledKey(triggerKey);
+    setStaleKey(null);
+    setStaleDismissed(false);
+    setConflict(false);
     setName(trigger.name);
     setDescription(trigger.description);
     setTargetType(trigger.target.type);
@@ -111,7 +143,11 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
     if (trigger.kind_config.schedule) setSchedule(trigger.kind_config.schedule);
     if (trigger.kind_config.github) setGithub(trigger.kind_config.github);
     setRevision(trigger.revision);
+  } else if (draftSync === 'mark-stale') {
+    setStaleKey(triggerKey);
+    setStaleDismissed(false);
   }
+  const staleBanner = staleKey !== null && !staleDismissed;
 
   const targetsLoading = workflowsQuery.isPending || blueprintsQuery.isPending;
   const targetValid =
@@ -124,10 +160,15 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
 
   const reloadFromServer = () => {
     setConflict(false);
+    setStaleKey(null);
+    setStaleDismissed(false);
+    setDraftDirty(false);
     setSubmitError(null);
     setFieldErrors({});
     void triggerQuery.refetch();
   };
+
+  const markDraftDirty = () => setDraftDirty(true);
 
   const repositoryValid = REPOSITORY_PATTERN.test(github.repository.trim());
   const canSubmit =
@@ -160,7 +201,10 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
       name: name.trim(),
       description,
       kind,
-      kind_config: kind === 'schedule' ? { schedule } : { github },
+      kind_config:
+        kind === 'schedule'
+          ? { schedule }
+          : { github: { ...github, filters: filtersForSubmit(github.filters) } },
       target: { type: targetType, id: targetId },
     };
     const onSuccess = (view: { id: string }) => {
@@ -226,10 +270,13 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
         title={editing ? 'Edit trigger' : 'New trigger'}
       />
 
-      {conflict && (
+      {(conflict || staleBanner) && (
         <ErrorBanner
           message="This trigger changed elsewhere. Reload to get the latest version."
-          onDismiss={() => setConflict(false)}
+          onDismiss={() => {
+            setConflict(false);
+            setStaleDismissed(true);
+          }}
           action={
             <button type="button" className="link-button" onClick={reloadFromServer}>
               Reload
@@ -264,6 +311,7 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
               value={name}
               autoFocus={!editing}
               onChange={(event) => {
+                markDraftDirty();
                 setName(event.target.value);
                 if (fieldErrors.name) setFieldErrors(({ name: _drop, ...rest }) => rest);
               }}
@@ -282,7 +330,10 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
               aria-label="Description"
               rows={2}
               value={description}
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={(event) => {
+                markDraftDirty();
+                setDescription(event.target.value);
+              }}
             />
           </Field>
 
@@ -296,6 +347,7 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 checked={targetType === 'blueprint'}
                 disabled={blueprints.length === 0}
                 onChange={() => {
+                  markDraftDirty();
                   setTargetType('blueprint');
                   setTargetId(blueprints[0]?.id ?? '');
                 }}
@@ -314,6 +366,7 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 checked={targetType === 'workflow'}
                 disabled={workflows.length === 0}
                 onChange={() => {
+                  markDraftDirty();
                   setTargetType('workflow');
                   setTargetId(
                     workflows.find((workflow) => workflow.id === 'requirements-development')?.id ??
@@ -335,6 +388,7 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                   aria-label="Workflow"
                   value={targetId}
                   onChange={(event) => {
+                    markDraftDirty();
                     setTargetId(event.target.value);
                     setFieldErrors(({ target: _drop, ...rest }) => rest);
                   }}
@@ -352,6 +406,7 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                   aria-label="Blueprint"
                   value={targetId}
                   onChange={(event) => {
+                    markDraftDirty();
                     setTargetId(event.target.value);
                     setFieldErrors(({ target: _drop, ...rest }) => rest);
                   }}
@@ -379,7 +434,10 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 type="radio"
                 name="trigger-kind"
                 checked={kind === 'schedule'}
-                onChange={() => setKind('schedule')}
+                onChange={() => {
+                  markDraftDirty();
+                  setKind('schedule');
+                }}
               />
               Schedule
             </label>
@@ -388,7 +446,10 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
                 type="radio"
                 name="trigger-kind"
                 checked={kind === 'github'}
-                onChange={() => setKind('github')}
+                onChange={() => {
+                  markDraftDirty();
+                  setKind('github');
+                }}
               />
               GitHub event
             </label>
@@ -398,14 +459,20 @@ export function TriggerEditorPage({ mode }: { mode: 'new' | 'edit' }) {
           {kind === 'schedule' ? (
             <ScheduleFieldset
               value={schedule}
-              onChange={setSchedule}
+              onChange={(next) => {
+                markDraftDirty();
+                setSchedule(next);
+              }}
               preview={preview}
               fieldErrors={fieldErrors}
             />
           ) : (
             <GitHubEventFieldset
               value={github}
-              onChange={setGithub}
+              onChange={(next) => {
+                markDraftDirty();
+                setGithub(next);
+              }}
               fieldErrors={fieldErrors}
               receivesEvents={
                 editing

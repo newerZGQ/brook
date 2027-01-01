@@ -3,8 +3,18 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Routes } from 'react-router-dom';
 import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
-import { TriggerEditorPage } from '../src/pages/TriggerEditorPage';
-import { GitHubEventFieldset, ScheduleFieldset, systemTimeZone } from '../src/trigger-form';
+import { TriggerEditorPage, syncDraftOnServerChange } from '../src/pages/TriggerEditorPage';
+import {
+  GitHubEventFieldset,
+  ScheduleFieldset,
+  changeFilterField,
+  filtersForSubmit,
+  isBooleanFilterField,
+  newFilterRow,
+  noFiltersCopy,
+  systemTimeZone,
+  valueAfterFieldChange,
+} from '../src/trigger-form';
 import type {
   GithubTriggerConfig,
   ScheduleTriggerConfig,
@@ -127,6 +137,134 @@ describe('TriggerEditorPage (new)', () => {
     expect(html).toContain('Any action');
     expect(html).not.toContain('http://');
     expect(html).not.toContain('https://');
+  });
+
+  it('varies the empty-filters hint by Event (IA-41)', () => {
+    const cases = [
+      ['pull_request', 'No filters. Every pull request matches.'],
+      ['issues', 'No filters. Every issue matches.'],
+      ['release', 'No filters. Every release matches.'],
+    ] as const;
+    for (const [event, copy] of cases) {
+      const html = renderToStaticMarkup(
+        <GitHubEventFieldset
+          value={githubConfig({ event })}
+          onChange={() => undefined}
+          fieldErrors={{}}
+          receivesEvents
+        />,
+      );
+      expect(html, event).toContain(`<p class="muted small">${copy}</p>`);
+      expect(noFiltersCopy(event), event).toBe(copy);
+    }
+  });
+});
+
+describe('filter row value normalisation', () => {
+  it('gives a switched row a value the control can actually show (CR-2)', () => {
+    const row = newFilterRow();
+    expect(row).toEqual({ field: 'title', operator: 'equals', value: '' });
+
+    // addRow → switch to Is draft: the select shows `false`, so the state says `false`.
+    const draft = changeFilterField(row, 'is_draft');
+    expect(draft).toEqual({ field: 'is_draft', operator: 'equals', value: 'false' });
+    expect(['true', 'false']).toContain(draft.value);
+
+    // `true` survives a switch between the two boolean fields.
+    expect(changeFilterField({ ...draft, value: 'true' }, 'is_merged').value).toBe('true');
+    // Switching back to a text field drops the boolean value.
+    expect(changeFilterField(draft, 'title')).toMatchObject({ field: 'title', value: '' });
+    // Text the user typed is kept when moving between text fields.
+    expect(changeFilterField({ field: 'title', operator: 'equals', value: 'main' }, 'body').value).toBe(
+      'main',
+    );
+    expect(valueAfterFieldChange('is_draft', '')).toBe('false');
+    expect(valueAfterFieldChange('is_draft', 'true')).toBe('true');
+    expect(valueAfterFieldChange('labels', 'true')).toBe('');
+    expect(isBooleanFilterField('is_draft')).toBe(true);
+    expect(isBooleanFilterField('title')).toBe(false);
+  });
+
+  it('submits booleans as true/false and the select renders the same value', () => {
+    const rows = [
+      changeFilterField(newFilterRow(), 'is_draft'),
+      { field: 'is_merged' as const, operator: 'equals' as const, value: '' },
+    ];
+    const submitted = filtersForSubmit(rows);
+    expect(submitted.map((row) => row.value)).toEqual(['false', 'false']);
+    for (const row of submitted) {
+      expect(['true', 'false']).toContain(row.value);
+    }
+    // Text rows are never rewritten, even when they happen to read `true`.
+    expect(filtersForSubmit([{ field: 'title', operator: 'equals', value: 'true' }])[0]?.value).toBe(
+      'true',
+    );
+
+    const html = renderToStaticMarkup(
+      <GitHubEventFieldset
+        value={githubConfig({ repository: 'acme/payments', filters: submitted })}
+        onChange={() => undefined}
+        fieldErrors={{}}
+        receivesEvents
+      />,
+    );
+    expect(html).toContain('<option value="false" selected="">false</option>');
+  });
+});
+
+describe('draft protection on server change', () => {
+  it('prefills first load and Reload, never an unsaved draft (CR-11)', () => {
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: null,
+        prefilledKey: null,
+        draftDirty: false,
+        staleKey: null,
+      }),
+    ).toBe('idle');
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: 't:1',
+        prefilledKey: null,
+        draftDirty: false,
+        staleKey: null,
+      }),
+    ).toBe('prefill');
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: 't:1',
+        prefilledKey: 't:1',
+        draftDirty: true,
+        staleKey: null,
+      }),
+    ).toBe('idle');
+    // Another writer bumps the revision while the draft has edits: keep the draft.
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: 't:2',
+        prefilledKey: 't:1',
+        draftDirty: true,
+        staleKey: null,
+      }),
+    ).toBe('mark-stale');
+    // The same revision is flagged once, not on every render.
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: 't:2',
+        prefilledKey: 't:1',
+        draftDirty: true,
+        staleKey: 't:2',
+      }),
+    ).toBe('idle');
+    // Reload clears the draft flag, then the newer revision is prefilled.
+    expect(
+      syncDraftOnServerChange({
+        triggerKey: 't:2',
+        prefilledKey: 't:1',
+        draftDirty: false,
+        staleKey: null,
+      }),
+    ).toBe('prefill');
   });
 });
 

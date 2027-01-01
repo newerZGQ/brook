@@ -4,6 +4,7 @@ import { Route, Routes } from 'react-router-dom';
 import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TriggerDetailPage } from '../src/pages/TriggerDetailPage';
+import { nextMenuFocusIndex } from '../src/OverflowMenu';
 import type { TriggerActivityPage, TriggerDetailView } from '../src/types';
 
 const TRIGGER_ID = 'daily-review';
@@ -272,5 +273,26 @@ describe('TriggerDetailPage', () => {
     expect(html).toContain('Try again');
     expect(html).toContain('Dismiss');
     expect(html).not.toContain('Configuration');
+  });
+});
+
+describe('OverflowMenu keyboard order', () => {
+  it('skips disabled items for arrow keys and Home/End (CR-6)', () => {
+    const items = [
+      { disabled: false },
+      { disabled: true },
+      { disabled: false },
+      { disabled: true },
+    ];
+    expect(nextMenuFocusIndex(items, 0, 'next')).toBe(2);
+    expect(nextMenuFocusIndex(items, 2, 'next')).toBe(0);
+    expect(nextMenuFocusIndex(items, 0, 'prev')).toBe(2);
+    expect(nextMenuFocusIndex(items, 2, 'prev')).toBe(0);
+    expect(nextMenuFocusIndex(items, 2, 'first')).toBe(0);
+    expect(nextMenuFocusIndex(items, 0, 'last')).toBe(2);
+    // The menu opens on the first item that can actually take focus.
+    expect(nextMenuFocusIndex([{ disabled: true }, { disabled: false }], 0, 'first')).toBe(1);
+    // Nothing focusable: the current index is left alone.
+    expect(nextMenuFocusIndex([{ disabled: true }, { disabled: true }], 0, 'next')).toBe(0);
   });
 });

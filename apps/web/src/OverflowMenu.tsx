@@ -19,6 +19,36 @@ export interface OverflowMenuProps {
   align?: 'left' | 'right';
 }
 
+/** Indices of items that can actually take focus (`disabled` buttons cannot). */
+export function focusableMenuIndexes(items: Array<{ disabled?: boolean }>): number[] {
+  const indexes: number[] = [];
+  items.forEach((item, index) => {
+    if (!item.disabled) indexes.push(index);
+  });
+  return indexes;
+}
+
+/**
+ * Next item to focus for a menu key. Disabled items are skipped so the arrow
+ * keys, `Home` and `End` never land on a button that refuses focus.
+ */
+export function nextMenuFocusIndex(
+  items: Array<{ disabled?: boolean }>,
+  current: number,
+  move: 'next' | 'prev' | 'first' | 'last',
+): number {
+  const focusable = focusableMenuIndexes(items);
+  if (focusable.length === 0) return current;
+  if (move === 'first') return focusable[0]!;
+  if (move === 'last') return focusable[focusable.length - 1]!;
+  const position = focusable.indexOf(current);
+  if (position === -1) {
+    return move === 'next' ? focusable[0]! : focusable[focusable.length - 1]!;
+  }
+  const step = move === 'next' ? 1 : -1;
+  return focusable[(position + step + focusable.length) % focusable.length]!;
+}
+
 /**
  * Overflow ("⋯") menu shared by trigger cards and the detail page header.
  * Keyboard contract: Enter/Space opens, arrows/Home/End move, Escape closes and
@@ -34,7 +64,6 @@ export function OverflowMenu({ label, title, items, align = 'right' }: OverflowM
 
   // The menu node stays in the DOM (hidden while closed) so aria-controls
   // always resolves.
-  const enabledItems = items;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -60,29 +89,27 @@ export function OverflowMenu({ label, title, items, align = 'right' }: OverflowM
     buttonRef.current?.focus();
   };
 
-  const moveFocus = (nextIndex: number) => {
-    if (enabledItems.length === 0) return;
-    const wrapped = (nextIndex + enabledItems.length) % enabledItems.length;
-    setFocusIndex(wrapped);
+  const moveFocus = (move: 'next' | 'prev' | 'first' | 'last') => {
+    setFocusIndex(nextMenuFocusIndex(items, focusIndex, move));
   };
 
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault();
-        moveFocus(focusIndex + 1);
+        moveFocus('next');
         break;
       case 'ArrowUp':
         event.preventDefault();
-        moveFocus(focusIndex - 1);
+        moveFocus('prev');
         break;
       case 'Home':
         event.preventDefault();
-        setFocusIndex(0);
+        moveFocus('first');
         break;
       case 'End':
         event.preventDefault();
-        setFocusIndex(enabledItems.length - 1);
+        moveFocus('last');
         break;
       case 'Escape':
         event.preventDefault();
@@ -107,7 +134,7 @@ export function OverflowMenu({ label, title, items, align = 'right' }: OverflowM
         expanded={open}
         controls={menuId}
         onClick={() => {
-          setFocusIndex(0);
+          setFocusIndex(nextMenuFocusIndex(items, 0, 'first'));
           setOpen((current) => !current);
         }}
       >

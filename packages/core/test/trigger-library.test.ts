@@ -1,8 +1,13 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TriggerLibrary, type TriggerWriteInput } from '../src/trigger-library.js';
+import {
+  TRIGGER_ID_PATTERN,
+  TriggerLibrary,
+  assertTriggerId,
+  type TriggerWriteInput,
+} from '../src/trigger-library.js';
 
 const dirs: string[] = [];
 
@@ -132,5 +137,47 @@ describe('TriggerLibrary', () => {
     const created = await library.create(daily);
     expect((await library.findByName('Daily Review'))?.id).toBe(created.id);
     expect(await library.findByName('nope')).toBeUndefined();
+  });
+
+  it('rejects ids that cannot name a file before touching the filesystem', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'brook-triggers-escape-'));
+    dirs.push(root);
+    const dir = path.join(root, 'triggers');
+    const library = new TriggerLibrary({ dir });
+    await library.init();
+    const outside = path.join(root, 'outside.yaml');
+    await writeFile(outside, 'schema: trigger/v1\nid: outside\nname: Outside\n');
+
+    expect(TRIGGER_ID_PATTERN.test('daily-review')).toBe(true);
+    expect(TRIGGER_ID_PATTERN.test('../outside')).toBe(false);
+    expect(() => assertTriggerId('..%2Foutside')).toThrowError(/trigger not found/);
+
+    for (const id of ['../outside', '..%2Foutside', 'a/b', 'Daily Review', '']) {
+      await expect(library.get(id), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+      await expect(library.update(id, daily), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+      await expect(library.setEnabled(id, false, 1), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+      await expect(library.setRuntimeState(id, { next_fire_at: null }), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+      await expect(library.remove(id, 1), id).rejects.toMatchObject({
+        code: 'not_found',
+        httpStatus: 404,
+      });
+    }
+
+    // The file beside the library directory was never read or deleted.
+    expect(await readFile(outside, 'utf8')).toContain('name: Outside');
+    expect(await readdir(dir)).toEqual([]);
+    expect((await readdir(root)).sort()).toEqual(['outside.yaml', 'triggers']);
   });
 });

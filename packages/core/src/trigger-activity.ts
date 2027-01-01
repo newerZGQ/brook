@@ -3,13 +3,24 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   triggerActivitySchema,
+  TRIGGER_ID_PATTERN,
   type TriggerActivity,
   type TriggerActivityOutcome,
   type TriggerActivitySource,
 } from '@brook/contracts';
-import { badRequest } from './errors.js';
+import { badRequest, notFound } from './errors.js';
 import { appendLinesFsync, atomicWrite, ensureDir } from './fs.js';
 import { withFileLock } from './fs-locks.js';
+
+/**
+ * Activity and claim files are named after the trigger id, so an id outside
+ * `^[a-z0-9][a-z0-9-]*$` can never address one — reject before touching fs.
+ */
+function assertTriggerId(triggerId: string): void {
+  if (typeof triggerId !== 'string' || !TRIGGER_ID_PATTERN.test(triggerId)) {
+    throw notFound(`trigger not found: ${triggerId}`);
+  }
+}
 
 export interface TriggerActivityStoreOptions {
   /** `<workspace>/triggers-activity` */
@@ -86,10 +97,12 @@ export class TriggerActivityStore {
   }
 
   private eventFile(triggerId: string): string {
+    assertTriggerId(triggerId);
     return path.join(this.eventsDir(), `${triggerId}.jsonl`);
   }
 
   private claimDir(triggerId: string): string {
+    assertTriggerId(triggerId);
     return path.join(this.claimsDir(), triggerId);
   }
 
@@ -403,6 +416,7 @@ export class TriggerActivityStore {
   }
 
   async deleteTrigger(triggerId: string): Promise<void> {
+    assertTriggerId(triggerId);
     this.lineCounts.delete(triggerId);
     await fs.rm(this.eventFile(triggerId), { force: true });
     await fs.rm(this.claimDir(triggerId), { recursive: true, force: true });

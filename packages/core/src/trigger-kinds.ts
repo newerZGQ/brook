@@ -4,7 +4,6 @@ import {
   scheduleTriggerConfigSchema,
   type GithubTriggerConfig,
   type ScheduleTriggerConfig,
-  type Trigger,
   type TriggerKind,
 } from '@brook/contracts';
 import {
@@ -236,11 +235,4 @@ export class TriggerKindRegistry {
   list(): TriggerKindDefinition[] {
     return [...this.definitions.values()];
   }
-}
-
-/** The kind of a stored trigger; unknown kinds fall back to the schedule definition shape. */
-export function kindOf(trigger: Trigger, kinds: TriggerKindRegistry): TriggerKindDefinition {
-  const definition = kinds.get(trigger.kind);
-  if (!definition) throw new Error(`unknown trigger kind: ${trigger.kind}`);
-  return definition;
 }

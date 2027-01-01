@@ -7,6 +7,14 @@ export const TRIGGER_MAX_FILTERS = 20;
 export const TRIGGER_CRON_MAX = 256;
 export const TRIGGER_FILTER_VALUE_MAX = 200;
 
+/**
+ * Trigger ids are also file names (`<workspace>/triggers/<id>.yaml` and
+ * `<workspace>/triggers-activity/.../<id>`), so path separators, `..` and
+ * percent escapes are never valid. The same regex validates stored files and
+ * every path taken from a request.
+ */
+export const TRIGGER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
 /** Trigger sources available in this release. New sources are new kind definitions. */
 export const triggerKindSchema = z.enum(['schedule', 'github']);
 export type TriggerKind = z.infer<typeof triggerKindSchema>;
@@ -101,7 +109,7 @@ export type TriggerKindConfig = z.infer<typeof triggerKindConfigSchema>;
 export const triggerSchema = z
   .object({
     schema: z.literal('trigger/v1'),
-    id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+    id: z.string().regex(TRIGGER_ID_PATTERN),
     name: z.string().trim().min(1).max(TRIGGER_NAME_MAX),
     description: z.string().max(TRIGGER_DESCRIPTION_MAX).default(''),
     kind: triggerKindSchema,

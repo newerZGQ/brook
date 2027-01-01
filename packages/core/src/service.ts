@@ -2601,11 +2601,10 @@ export class ProductService {
       updated.kind === 'schedule' && updated.enabled
         ? validation.next_fire_at ?? null
         : null;
-    let trigger = await this.triggers.setRuntimeState(id, {
+    const trigger = await this.triggers.setRuntimeState(id, {
       next_fire_at: nextFireAt,
       pending_scheduled_at: null,
     });
-    trigger = await this.triggers.get(trigger.id);
     this.emitTriggerChanged(id);
     this.triggerScheduler.wake();
     return this.triggerDetail(trigger);
@@ -2622,14 +2621,20 @@ export class ProductService {
     enabled: boolean,
     expectedRevision: number,
   ): Promise<TriggerDetailView> {
-    let trigger = await this.triggers.setEnabled(id, enabled, expectedRevision);
-    if (!enabled) {
-      trigger = await this.triggers.setRuntimeState(id, {
-        next_fire_at: null,
-        pending_scheduled_at: null,
-      });
-    } else if (trigger.kind === 'schedule') {
-      const config = trigger.kind_config.schedule;
+    const current = await this.triggers.get(id);
+    if (current.revision !== expectedRevision) {
+      throw new AppError(
+        'revision_conflict',
+        'trigger revision mismatch',
+        { expected: expectedRevision, actual: current.revision },
+        412,
+      );
+    }
+    // Validate (and compute the next run) *before* writing, so a rejected
+    // resume leaves `enabled` and `revision` untouched.
+    let next: string | null = null;
+    if (enabled && current.kind === 'schedule') {
+      const config = current.kind_config.schedule;
       if (config) {
         const compiled = compileSchedule(config);
         if (!compiled.ok) {
@@ -2638,15 +2643,19 @@ export class ProductService {
             reason: compiled.reason,
           });
         }
-        const next = nextFireAt(compiled.cron, config.timezone, this.triggerNow());
+        next = nextFireAt(compiled.cron, config.timezone, this.triggerNow());
         if (next === null) {
           throw preconditionFailed('This expression never runs.', {
             field: 'kind_config.schedule.cron',
             reason: 'never_runs',
           });
         }
-        trigger = await this.triggers.setRuntimeState(id, { next_fire_at: next });
       }
+    }
+    // `setEnabled(false)` already clears `next_fire_at` / `pending_scheduled_at`.
+    let trigger = await this.triggers.setEnabled(id, enabled, expectedRevision);
+    if (enabled && next !== null) {
+      trigger = await this.triggers.setRuntimeState(id, { next_fire_at: next });
     }
     this.emitTriggerChanged(id);
     this.triggerScheduler.wake();

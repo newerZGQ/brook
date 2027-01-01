@@ -39,6 +39,17 @@ describe('parseCron', () => {
     expect(parseCron('* * * * * *').ok).toBe(false);
     expect(parseCron('0 9 * * MON').ok).toBe(false);
     expect(parseCron('0 0 32 * *').ok).toBe(false);
+    expect(parseCron('0 9 * * 8').ok).toBe(false);
+  });
+
+  it('accepts 7 as Sunday and folds it into 0', () => {
+    const sunday = parseCron('0 9 * * 7');
+    expect(sunday.ok).toBe(true);
+    if (!sunday.ok) return;
+    expect(sunday.fields.dayOfWeek).toEqual([0]);
+    const listed = parseCron('0 9 * * 7,1');
+    expect(listed.ok && listed.fields.dayOfWeek).toEqual([0, 1]);
+    expect(parseCron('0 9 * * *').ok).toBe(true);
   });
 });
 
@@ -164,6 +175,16 @@ describe('nextFireAt', () => {
     // 15th OR Monday: the first Monday after 2026-01-01 is Jan 5.
     expect(nextFireAt('0 0 15 * 1', 'UTC', '2026-01-01T00:00:00.000Z')).toBe(
       '2026-01-05T00:00:00.000Z',
+    );
+  });
+
+  it('fires on Sunday for a 7 day-of-week field', () => {
+    // 2026-01-01 is a Thursday, so the next Sunday is 2026-01-04.
+    expect(nextFireAt('0 9 * * 7', 'Asia/Shanghai', '2026-01-01T00:00:00.000Z')).toBe(
+      '2026-01-04T01:00:00.000Z',
+    );
+    expect(nextFireAt('0 9 * * 7', 'Asia/Shanghai', '2026-01-01T00:00:00.000Z')).toBe(
+      nextFireAt('0 9 * * 0', 'Asia/Shanghai', '2026-01-01T00:00:00.000Z'),
     );
   });
 });

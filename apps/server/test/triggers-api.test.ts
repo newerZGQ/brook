@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { SseEvent } from '@brook/contracts';
-import { WORKER_PROTOCOL_VERSION, loadAppConfig, type ProductService } from '@brook/core';
+import { loadAppConfig, type ProductService } from '@brook/core';
 import { buildApp } from '../src/app.js';
 import { createService } from '../src/bootstrap.js';
 import { SseHub } from '../src/sse.js';
@@ -22,6 +22,11 @@ interface Harness {
 const harnesses: Harness[] = [];
 
 const WEBHOOK_SECRET = 'shhh';
+
+const triggerChanged = (broadcasts: SseEvent[]) =>
+  broadcasts.filter((event) => event.type === 'trigger.changed');
+const projectChanged = (broadcasts: SseEvent[]) =>
+  broadcasts.filter((event) => event.type === 'project.changed');
 
 async function setup(): Promise<Harness> {
   const appDataDir = await mkdtemp(path.join(os.tmpdir(), 'brook-triggers-api-'));
@@ -133,7 +138,11 @@ describe('triggers API', () => {
     });
     expect(typeof view.next_fire_at).toBe('string');
     expect(new Date(view.next_fire_at as string).toISOString()).toBe(view.next_fire_at);
-    expect(harness.broadcasts.some((event) => event.type === 'trigger.changed')).toBe(true);
+    // Exactly one change event per mutation — never one from the service *and* one from the route.
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(1);
+    const changed = triggerChanged(harness.broadcasts)[0]!;
+    expect(changed.triggerId).toBe('daily-review');
+    expect(new Date(changed.at).toISOString()).toBe(changed.at);
 
     const detail = await harness.app.inject({ method: 'GET', url: '/api/triggers/daily-review' });
     expect(detail.statusCode).toBe(200);
@@ -155,6 +164,8 @@ describe('triggers API', () => {
     expect(removed.statusCode).toBe(200);
     expect(removed.json()).toEqual({ ok: true });
     expect((await harness.app.inject({ method: 'GET', url: '/api/triggers' })).json().triggers).toEqual([]);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(2);
+    expect(triggerChanged(harness.broadcasts)[1]).toMatchObject({ triggerId: 'daily-review' });
   });
 
   it('rejects duplicate names with 409 and a field hint', async () => {
@@ -430,7 +441,13 @@ describe('triggers API', () => {
     });
     expect(body.activity.project_status).toBeTruthy();
     expect(body.activity.reason).toBe('Manual run · Daily review');
-    expect(harness.broadcasts.some((event) => event.type === 'project.changed')).toBe(true);
+    // create + run-now, one event each; the project's own start commit adds one more.
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(2);
+    const projectEvents = projectChanged(harness.broadcasts).filter(
+      (event) => event.projectId === body.project_id,
+    );
+    expect(projectEvents).toHaveLength(2);
+    expect(projectEvents.filter((event) => event.at === body.activity.at)).toHaveLength(1);
 
     const project = await harness.app.inject({
       method: 'GET',
@@ -726,13 +743,114 @@ describe('triggers API', () => {
 
   it('exposes trigger metadata and never registers a webhook route', async () => {
     const harness = await setup();
+    const listed = await harness.app.inject({ method: 'GET', url: '/api/triggers' });
+    expect(listed.json().meta).toEqual({ receives_events: true });
     const webhook = await harness.app.inject({
       method: 'POST',
       url: ['/api/triggers/github', 'webhook'].join('/'),
       payload: {},
     });
     expect(webhook.statusCode).toBe(404);
-    expect(WORKER_PROTOCOL_VERSION).toBeTruthy();
-    await writeFile(path.join(harness.appDataDir, 'noop.txt'), 'ok');
+  });
+
+  it('emits exactly one SSE event per trigger mutation', async () => {
+    const harness = await setup();
+    await createTrigger(harness.app);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(1);
+    expect(projectChanged(harness.broadcasts)).toHaveLength(0);
+
+    const put = await harness.app.inject({
+      method: 'PUT',
+      url: '/api/triggers/daily-review',
+      headers: ifMatch(1),
+      payload: { ...dailyPayload, name: 'Daily review (edited)' },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(2);
+
+    const pause = await harness.app.inject({
+      method: 'POST',
+      url: '/api/triggers/daily-review/pause',
+      headers: ifMatch(2),
+      payload: {},
+    });
+    expect(pause.statusCode).toBe(200);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(3);
+
+    const resume = await harness.app.inject({
+      method: 'POST',
+      url: '/api/triggers/daily-review/resume',
+      headers: ifMatch(3),
+      payload: {},
+    });
+    expect(resume.statusCode).toBe(200);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(4);
+
+    const run = await harness.app.inject({
+      method: 'POST',
+      url: '/api/triggers/daily-review/run-now',
+      headers: ifMatch(4),
+      payload: {},
+    });
+    expect(run.statusCode).toBe(200);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(5);
+    // One `project.changed` from the trigger path (stamped with the run's own
+    // `at`), plus the project actor's start commit — never a second route event.
+    const projectEvents = projectChanged(harness.broadcasts);
+    expect(projectEvents).toHaveLength(2);
+    expect(projectEvents.filter((event) => event.at === run.json().activity.at)).toHaveLength(1);
+
+    const removed = await harness.app.inject({
+      method: 'DELETE',
+      url: '/api/triggers/daily-review',
+      headers: ifMatch(4),
+      payload: {},
+    });
+    expect(removed.statusCode).toBe(200);
+    expect(triggerChanged(harness.broadcasts)).toHaveLength(6);
+
+    for (const event of triggerChanged(harness.broadcasts)) {
+      expect(event.triggerId).toBe('daily-review');
+      expect(new Date(event.at).toISOString()).toBe(event.at);
+    }
+  });
+
+  it('rejects trigger ids that cannot name a trigger file (encoded path traversal)', async () => {
+    const harness = await setup();
+    await createTrigger(harness.app);
+
+    // A trigger-shaped YAML outside `triggers/` must stay unreachable.
+    const outside = path.join(harness.appDataDir, 'outside.yaml');
+    await writeFile(outside, 'schema: trigger/v1\nid: outside\nname: Outside\n');
+
+    const cases: Array<{ method: 'GET' | 'PUT' | 'DELETE' | 'POST'; url: string }> = [
+      { method: 'GET', url: '/api/triggers/..%2F..%2Fetc%2Fpasswd' },
+      { method: 'GET', url: '/api/triggers/..%2Foutside' },
+      { method: 'PUT', url: '/api/triggers/..%2Foutside' },
+      { method: 'DELETE', url: '/api/triggers/..%2Foutside' },
+      { method: 'POST', url: '/api/triggers/..%2Foutside/pause' },
+      { method: 'POST', url: '/api/triggers/..%2Foutside/resume' },
+      { method: 'POST', url: '/api/triggers/..%2Foutside/run-now' },
+      { method: 'GET', url: '/api/triggers/a%2Fb/activity' },
+    ];
+    for (const { method, url } of cases) {
+      const res = await harness.app.inject({
+        method,
+        url,
+        headers: ifMatch(1),
+        ...(method === 'GET' ? {} : { payload: method === 'PUT' ? dailyPayload : {} }),
+      });
+      expect(res.statusCode, `${method} ${url}`).toBe(400);
+      expect(res.json().error.code, `${method} ${url}`).toBe('bad_request');
+    }
+
+    // Nothing was read, deleted, created or written through the rejected ids.
+    expect(await readFile(outside, 'utf8')).toContain('name: Outside');
+    const listed = await harness.app.inject({ method: 'GET', url: '/api/triggers' });
+    expect(listed.json().triggers.map((trigger: { id: string }) => trigger.id)).toEqual([
+      'daily-review',
+    ]);
+    expect(await readdir(path.join(harness.appDataDir, 'triggers-activity', 'events'))).toEqual([]);
+    expect(await readdir(path.join(harness.appDataDir, 'triggers-activity', 'claims'))).toEqual([]);
   });
 });
