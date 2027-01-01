@@ -56,6 +56,15 @@ body,
   min-height: 100%;
 }
 
+/* The shell owns the whole viewport: the document itself never scrolls, and a
+   touch drag that runs past the end of an inner list (transcript, list) must not
+   bounce or pan the page — on phones that carries the top toolbar up with it. */
+html,
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   background: var(--bg);
   line-height: 1.5;
@@ -133,6 +142,19 @@ p:last-child {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* On a phone the visible area shrinks while the soft keyboard is open without
+   changing the layout viewport. `shell/viewportHeight.ts` mirrors
+   window.visualViewport into `--shell-viewport-h` so the shell (and the toolbar
+   at its top) stays inside what the owner can actually see. The @supports guard
+   keeps the `100vh` fallback above for browsers without dvh: an unresolved
+   `dvh` inside var() would make the whole declaration invalid. */
+@supports (height: 100dvh) {
+  .app-shell {
+    height: var(--shell-viewport-h, 100dvh);
+  }
 }
 
 .app-shell.has-right {
@@ -451,6 +473,14 @@ p:last-child {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* The shell's own scrollers keep their drag: reaching an edge never hands the
+   gesture to the page, which would carry the toolbar with it on touch devices. */
+.shell-middle,
+.agent-messages,
+.conversations-sidebar {
+  overscroll-behavior: contain;
 }
 
 .shell-outlet {
