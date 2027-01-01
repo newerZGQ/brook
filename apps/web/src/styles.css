@@ -2756,12 +2756,26 @@ textarea:focus {
     padding: 10px;
   }
 
-  .agent-list-row,
+  /* Mobile: Agent rows stack into multiple lines — the name/description block
+     takes the full width and the status badge drops to its own left-aligned line. */
+  .agent-list-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .agent-list-row > .badge,
+  .agent-list-row > .gate-badge {
+    align-self: flex-start;
+    flex-shrink: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
+
   .loop-row {
     align-items: flex-start;
   }
 
-  .agent-list-row > .badge,
   .loop-row > .button {
     flex-shrink: 0;
   }
