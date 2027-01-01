@@ -96,6 +96,8 @@ import {
   coordinatorTokenLimit,
   gateForAgent,
   gateMaxReturns,
+  gateReturnBonusForAgent,
+  gateReturnsForAgent,
   segmentOfAgent,
 } from './coordinator.js';
 import {
@@ -902,8 +904,8 @@ export class ProjectActor {
               agent.agent_id,
               {
                 by: 'resume',
-                returns: loop?.returns ?? 0,
-                max_returns: gateMaxReturns(coordinator, loop),
+                returns: gateReturnsForAgent(loop, agent.agent_id),
+                max_returns: gateMaxReturns(coordinator, agent.agent_id, loop),
               },
               agent.round,
             );
@@ -2442,9 +2444,9 @@ export class ProjectActor {
       const loop = c.draft.loops.get(segmentOfAgent(def));
       const coordinator = coordinatorForAgent(c.engine.workflow, def);
       const maxReturns = coordinator
-        ? gateMaxReturns(coordinator, loop)
+        ? gateMaxReturns(coordinator, agent.agent_id, loop)
         : agent.gate?.max_returns ?? null;
-      const returns = loop?.returns ?? agent.gate?.returns ?? 0;
+      const returns = agent.gate?.returns ?? gateReturnsForAgent(loop, agent.agent_id);
       c.emit(
         'agent.gate.proceeded',
         agent.agent_id,
@@ -2470,13 +2472,18 @@ export class ProjectActor {
       if (!loop) throw stateConflict('workflow segment loop state not found', { segment });
       const coordinator = coordinatorForAgent(c.engine.workflow, def);
       if (!coordinator) throw stateConflict('this workflow has no coordinator');
-      loop.return_bonus += 1;
+      // The owner grants one more return to this triggering agent only.
+      loop.gate_return_bonus = {
+        ...loop.gate_return_bonus,
+        [agent.agent_id]: gateReturnBonusForAgent(loop, agent.agent_id) + 1,
+      };
       loop.updated_at = c.now;
-      const maxReturns = gateMaxReturns(coordinator, loop);
+      const maxReturns = gateMaxReturns(coordinator, agent.agent_id, loop);
+      const returns = gateReturnsForAgent(loop, agent.agent_id);
       agent.gate = {
         role: agent.gate?.role ?? null,
         peer_agent_id: agent.gate?.peer_agent_id ?? null,
-        returns: loop.returns,
+        returns,
         max_returns: maxReturns,
         blocked_reason: null,
       };
@@ -2484,7 +2491,7 @@ export class ProjectActor {
       c.emit(
         'agent.gate.requested',
         agent.agent_id,
-        { by: 'owner', returns: loop.returns, max_returns: maxReturns },
+        { by: 'owner', returns, max_returns: maxReturns },
         agent.round,
       );
     });
@@ -2503,9 +2510,9 @@ export class ProjectActor {
       const loop = c.draft.loops.get(segmentOfAgent(def));
       const coordinator = coordinatorForAgent(c.engine.workflow, def);
       const maxReturns = coordinator
-        ? gateMaxReturns(coordinator, loop)
+        ? gateMaxReturns(coordinator, agent.agent_id, loop)
         : agent.gate?.max_returns ?? null;
-      const returns = loop?.returns ?? agent.gate?.returns ?? 0;
+      const returns = agent.gate?.returns ?? gateReturnsForAgent(loop, agent.agent_id);
       c.emit(
         'agent.gate.blocked',
         agent.agent_id,
@@ -3067,10 +3074,15 @@ export class ProjectActor {
           lines.push(`  - \`${output.path}\` — ${this.outputStatus(output.path)}`);
         }
       }
+      const gateReturns = gateReturnsForAgent(loop, triggerAgentId);
+      const gateMax = gateMaxReturns(coordinator, triggerAgentId, loop);
       lines.push(
-        `- Gate returns used in this segment: ${loop?.returns ?? 0} of ${gateMaxReturns(coordinator, loop)}`,
+        `- Gate returns used by this triggering agent ("${triggerAgentId}"): ${gateReturns} of ${gateMax}`,
       );
-      if ((loop?.returns ?? 0) >= gateMaxReturns(coordinator, loop)) {
+      lines.push(
+        '- Return quotas are per triggering agent: other agents in this segment keep their own returns.',
+      );
+      if (gateReturns >= gateMax) {
         lines.push('- No returns remain: retry will not be applied; choose proceed or noop.');
       }
       lines.push(
@@ -3266,7 +3278,8 @@ export class ProjectActor {
     lines.push('## Decision rules');
     lines.push('');
     if (trigger === 'gate') {
-      const maxReturns = gateMaxReturns(coordinator, loop);
+      const maxReturns = gateMaxReturns(coordinator, triggerAgentId, loop);
+      const returns = gateReturnsForAgent(loop, triggerAgentId);
       lines.push(
         '- This node has COMPLETED. Decide whether the workflow may continue to its downstream agents.',
       );
@@ -3277,7 +3290,7 @@ export class ProjectActor {
         '- {"action":"retry","target_agent_id":"<id>","reason":"..."} sends an upstream agent back: it resets that agent and every reachable downstream agent (including the node asking now) and re-executes them; your reason is injected into the target\'s next prompt.',
       );
       lines.push(
-        `- Returns are limited: ${loop?.returns ?? 0} of ${maxReturns} used. When the limit is reached a retry is not applied and the owner decides.`,
+        `- This triggering agent ("${triggerAgentId}") has its own return quota: ${returns} of ${maxReturns} used. Each agent that triggers a return has a separate quota. When this agent's limit is reached a retry is not applied and the owner decides.`,
       );
       lines.push(
         '- {"action":"noop","reason":"..."} hands the decision to the owner; the node stays waiting.',
@@ -3516,8 +3529,8 @@ export class ProjectActor {
             ? {
                 trigger: 'gate' as const,
                 gate_consultations: loop?.gate_consultations ?? call,
-                returns: loop?.returns ?? 0,
-                max_returns: gateMaxReturns(coordinator, loop),
+                returns: gateReturnsForAgent(loop, agent.agent_id),
+                max_returns: gateMaxReturns(coordinator, agent.agent_id, loop),
               }
             : {}),
           status: 'running',
@@ -3559,8 +3572,8 @@ export class ProjectActor {
             ...(trigger === 'gate'
               ? {
                   trigger: 'gate' as const,
-                  returns: loop?.returns ?? 0,
-                  max_returns: gateMaxReturns(coordinator, loop),
+                  returns: gateReturnsForAgent(loop, agent.agent_id),
+                  max_returns: gateMaxReturns(coordinator, agent.agent_id, loop),
                 }
               : {}),
           },
@@ -3653,9 +3666,9 @@ export class ProjectActor {
             }
             const gateCoordinator = coordinatorForAgent(c.engine.workflow, def);
             const maxReturns = gateCoordinator
-              ? gateMaxReturns(gateCoordinator, loop)
+              ? gateMaxReturns(gateCoordinator, agent.agent_id, loop)
               : agent.gate?.max_returns ?? 0;
-            const returns = loop?.returns ?? 0;
+            const returns = gateReturnsForAgent(loop, agent.agent_id);
             const recordGateFailure = (code: string, message: string) => {
               agent.coordinator.last_error = {
                 code,
@@ -3849,7 +3862,10 @@ export class ProjectActor {
             }
             const nextReturns = returns + 1;
             if (loop) {
-              loop.returns = nextReturns;
+              loop.gate_returns = {
+                ...loop.gate_returns,
+                [agent.agent_id]: nextReturns,
+              };
               loop.updated_at = c.now;
             }
             agent.coordinator.last_decision = {
@@ -4160,7 +4176,11 @@ export class ProjectActor {
                 enterGate(
                   c.engine,
                   agent,
-                  gateMaxReturns(gate.coordinator, c.draft.loops.get(segmentOfAgent(def))),
+                  gateMaxReturns(
+                    gate.coordinator,
+                    agent.agent_id,
+                    c.draft.loops.get(segmentOfAgent(def)),
+                  ),
                   { attempt: attemptNumber },
                 );
               } else {

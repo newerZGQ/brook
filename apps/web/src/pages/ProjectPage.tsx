@@ -13,6 +13,7 @@ import ReactFlow, {
 } from 'reactflow';
 import { formatAgentStatus, type AgentState } from '@brook/contracts';
 import { api, errorMessage } from '../api';
+import { gateAgentsForSegment, gateQuotaSummary } from '../gate-quota';
 import { useEvents, useMediaQuery, useProject } from '../hooks';
 import {
   ErrorBanner,
@@ -598,13 +599,15 @@ export function ProjectPage() {
             <h2>Coordinator gate</h2>
             <span className="muted small">
               Automated agents ask the coordinator before they pass. The coordinator may send an
-              upstream agent back; after the return limit the owner decides.
+              upstream agent back; each agent that triggers a return has its own return limit,
+              after which the owner decides.
             </span>
           </div>
           <div className="loop-list">
             {gateSegments.map(({ segment, coordinator, loop }) => {
-              const maxReturns =
-                (coordinator.gate?.max_returns ?? 0) + (loop?.return_bonus ?? 0);
+              // Only agents that can actually enter the gate (ai_ready with an
+              // automated worker, same as state-machine.ts) carry a quota.
+              const gatedAgents = gateAgentsForSegment(workflow.agents, segment);
               const blockedAgents = workflow.agents.filter((def) => {
                 if ((def.source_segment ?? 'main') !== segment) return false;
                 const state = agentStates[def.id];
@@ -617,8 +620,12 @@ export function ProjectPage() {
                       {segmentNames.get(segment) ?? segment}
                     </div>
                     <div className="muted small">
-                      Returns {loop?.returns ?? 0} / {maxReturns} · Consultations{' '}
-                      {loop?.gate_consultations ?? 0}
+                      {gatedAgents.length > 0 && (
+                        <>
+                          Returns {gateQuotaSummary(loop, coordinator, gatedAgents)} ·{' '}
+                        </>
+                      )}
+                      Consultations {loop?.gate_consultations ?? 0}
                     </div>
                     {blockedAgents.map((def) => {
                       const state = agentStates[def.id];

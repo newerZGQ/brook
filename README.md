@@ -708,25 +708,28 @@ In a gate consultation the coordinator submits one decision:
 | `{"action":"retry","target_agent_id":"…","reason":"…"}` | Sends an upstream AI agent back: `applyRetry` resets that target and every reachable downstream (including the asking node), starts a new round, and injects the reason into the target's next prompt (`## Recovery instruction`). |
 | `{"action":"noop","reason":"…"}` | No automatic action: the node stays `awaiting_gate` and waits for the owner. |
 
-Returns are bounded per workflow segment by `gate.max_returns` (persisted as `returns` in
-`progress/loops.yaml`, with `gate_consultations` counting consultations). A retry target
-must be an upstream ancestor of the asking node in the same segment, have an AI worker, have
-already run, not be running, and not be blocked by a human Reject/Stop/Cancel lock. Once the
+Returns are bounded per triggering agent by `gate.max_returns` (persisted per triggering
+agent id as `gate_returns` in `progress/loops.yaml`, with `gate_consultations` counting
+consultations). Every agent that triggers a return has its own quota, so exhausting one
+agent's returns does not block another agent's returns. A retry target must be an upstream
+ancestor of the asking node in the same segment, have an AI worker, have already run, not be
+running, and not be blocked by a human Reject/Stop/Cancel lock. Once the triggering agent's
 return limit is reached, a retry is not applied: the node stays `awaiting_gate` with
 `agent.gate.blocked_reason`, a `gate_blocked` Inbox item appears, and the owner chooses one of
-three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return and consult
-again), or `stop-gate` (fail the node as `aborted_by_owner`; it and its ancestors become human
-locked). A coordinator that fails, times out, makes no decision, or picks an invalid target
-also stops the gate and waits for the owner instead of silently passing. The same applies
-after a service restart that interrupts a consultation.
+three actions: `accept-gate` (let it pass), `reopen-gate` (grant one more return to that
+triggering agent and consult again), or `stop-gate` (fail the node as `aborted_by_owner`; it
+and its ancestors become human locked). A coordinator that fails, times out, makes no
+decision, or picks an invalid target also stops the gate and waits for the owner instead of
+silently passing. The same applies after a service restart that interrupts a consultation.
 
 Gate consultations count toward `loop.coordinator_calls` / `loop.coordinator_tokens` (the
 loop-wide budget) but not toward the per-agent failure episode `coordinator.calls`. Entering
-the next `loop` iteration resets `returns`, `gate_consultations`, and the reopen bonus.
+the next `loop` iteration resets `gate_returns`, `gate_consultations`, and
+`gate_return_bonus`.
 Events `agent.gate.requested` / `returned` / `proceeded` / `blocked` keep only references and
 a short reason excerpt (`reason_excerpt` ≤ 200 characters). The project page shows each
-enabled gate's returns, consultations, and blocked nodes with the three owner buttons; the
-workflow editor exposes the gate switch and return limit.
+enabled gate's per-agent returns, consultations, and blocked nodes with the three owner
+buttons; the workflow editor exposes the gate switch and return limit.
 
 ## Workflow-level loops
 
@@ -754,8 +757,8 @@ segment are aborted, running agents fail with `loop_stopped`, open questions are
 further iteration starts, and handoffs stay held. An owner retry in that segment clears the
 stop and resumes the current iteration. Loop state is stored in `progress/loops.yaml`;
 existing projects without a loop state file are treated as `count = 1`. A workflow's
-coordinator gate counters (`returns`, `gate_consultations`, `return_bonus`) are reset when
-the loop advances to its next iteration.
+coordinator gate counters (`gate_returns`, `gate_consultations`, `gate_return_bonus`) are
+reset when the loop advances to its next iteration.
 
 ## Agent questions (v0.5 extension)
 

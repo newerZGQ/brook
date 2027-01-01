@@ -306,9 +306,11 @@ Load this before creating or editing a Workflow.
   Agent back: it and its reachable downstream rerun, and the reason is injected into the
   target's next prompt), or \`{"action":"noop","reason":"..."}\` (hand the decision to the
   owner). A retry target must be a passed/failed AI Agent that is an ancestor of the asking
-  Agent in the same workflow segment. After \`max_returns\` accepted returns the coordinator
-  cannot send work back any more: the node waits for the owner, who can accept the gate,
-  reopen it with one more return, or stop the node. Human review/owner_submit gates and
+  Agent in the same workflow segment. Every Agent that triggers a return has its own
+  return quota of \`max_returns\` accepted returns: exhausting one Agent's quota does not
+  block another Agent's returns. After its quota is reached that Agent cannot send work
+  back any more: the node waits for the owner, who can accept the gate, reopen it with one
+  more return for that Agent, or stop the node. Human review/owner_submit gates and
   failed Agents do not go through the gate.
 - When a gate is enabled, write prompts and Skills so each Agent's final summary says:
   (1) what it produced and where; (2) whether the workflow may continue to the next Agent;
@@ -383,12 +385,14 @@ Load this before any project action or project file edit.
   agents; it cannot cross between Blueprint workflow segments.
 - When a workflow enables the coordinator completion gate, each Agent state may carry a
   \`gate\` block (\`role\`, \`peer_agent_id\`, \`returns\`, \`max_returns\`, \`blocked_reason\`),
-  its phase may be \`awaiting_gate\`, and every loop segment reports \`returns\` and
-  \`gate_consultations\` (plus \`return_bonus\` granted by reopen). A gate that stopped waiting
-  for the owner exposes three agent actions: \`accept-gate\` (let the node pass and unlock
-  downstream), \`reopen-gate\` (grant one more return and ask the coordinator again) and
-  \`stop-gate\` (fail the node as aborted_by_owner; the node and its ancestors stay locked
-  from coordinator retries). Explain these to the owner before running one.
+  its phase may be \`awaiting_gate\`, and every loop segment reports \`gate_consultations\`
+  plus the per-triggering-agent return quotas \`gate_returns\` and \`gate_return_bonus\`
+  (keyed by the Agent that triggered the return; every such Agent has its own quota). A
+  gate that stopped waiting for the owner exposes three agent actions: \`accept-gate\` (let
+  the node pass and unlock downstream), \`reopen-gate\` (grant one more return to that Agent
+  and ask the coordinator again) and \`stop-gate\` (fail the node as aborted_by_owner; the
+  node and its ancestors stay locked from coordinator retries). Explain these to the owner
+  before running one.
 - Comment with brook_comment. Files can be listed/read/written with brook_file_list,
   brook_file_read and brook_file_write through the same guarded ProjectFiles path as the UI.
   File edits never pass/fail/retry an Agent and cannot write records/.

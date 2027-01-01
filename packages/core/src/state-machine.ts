@@ -10,7 +10,7 @@ import type {
 } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
 import { segmentOfAgent } from './workflow.js';
-import { gateForAgent, gateMaxReturns } from './coordinator.js';
+import { gateForAgent, gateMaxReturns, gateReturnsForAgent } from './coordinator.js';
 import { hasAutomatedWorker } from './worker.js';
 import type { LoopSegmentRuntime } from './loops.js';
 
@@ -147,7 +147,7 @@ export function enterGate(
   agent.gate = {
     role: null,
     peer_agent_id: null,
-    returns: loop?.returns ?? 0,
+    returns: gateReturnsForAgent(loop, agent.agent_id),
     max_returns: maxReturns,
     blocked_reason: null,
   };
@@ -179,7 +179,7 @@ export function blockGate(
   if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') return;
   const loop = loopForAgent(ctx, agent.agent_id);
   const current = agent.gate;
-  const returns = loop?.returns ?? current?.returns ?? 0;
+  const returns = current?.returns ?? gateReturnsForAgent(loop, agent.agent_id);
   const maxReturns = current?.max_returns ?? null;
   agent.gate = {
     role: current?.role ?? null,
@@ -265,7 +265,11 @@ export function activateAgent(ctx: EngineContext, agent: AgentState): void {
       enterGate(
         ctx,
         agent,
-        gateMaxReturns(gate.coordinator, loopForAgent(ctx, agent.agent_id)),
+        gateMaxReturns(
+          gate.coordinator,
+          agent.agent_id,
+          loopForAgent(ctx, agent.agent_id),
+        ),
       );
     } else {
       passAgent(ctx, agent, 'ai_ready');
@@ -520,9 +524,9 @@ export function advanceLoops(ctx: EngineContext): void {
           if (agent) resetAgentForLoopIteration(ctx, agent);
         }
         loop.iteration += 1;
-        loop.returns = 0;
+        loop.gate_returns = {};
         loop.gate_consultations = 0;
-        loop.return_bonus = 0;
+        loop.gate_return_bonus = {};
         loop.updated_at = ctx.now();
         if (emitLoopEvents) {
           ctx.emit('loop.iteration.started', undefined, {

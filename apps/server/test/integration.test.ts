@@ -5083,7 +5083,7 @@ describe('coordinator gate', () => {
     expect(finished.agents.implementer.gate).toBeUndefined();
     expect(finished.agents.reviewer.gate).toBeUndefined();
     const loop = finished.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(1);
+    expect(loop.gate_returns).toEqual({ reviewer: 1 });
     expect(loop.gate_consultations).toBe(5);
     expect(finished.agents.reviewer.coordinator.calls).toBe(0);
     expect(finished.agents.reviewer.coordinator.last_decision?.action).toBe('proceed');
@@ -5175,7 +5175,7 @@ describe('coordinator gate', () => {
     expect(blocked.agents.reviewer.gate?.max_returns).toBe(1);
     expect(blocked.agents.reviewer.coordinator.calls).toBe(0);
     const loop = blocked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(1);
+    expect(loop.gate_returns).toEqual({ reviewer: 1 });
     expect(loop.gate_consultations).toBe(4);
     expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
     expect(blocked.agents.implementer.status).toBe('passed');
@@ -5218,8 +5218,8 @@ describe('coordinator gate', () => {
       15000,
     );
     const finalLoop = afterReopen.loops.find((item) => item.segment === 'main')!;
-    expect(finalLoop.return_bonus).toBe(1);
-    expect(finalLoop.returns).toBe(1);
+    expect(finalLoop.gate_return_bonus).toEqual({ reviewer: 1 });
+    expect(finalLoop.gate_returns).toEqual({ reviewer: 1 });
     expect(finalLoop.gate_consultations).toBe(5);
     const allEvents = (
       await app.inject({
@@ -5233,6 +5233,167 @@ describe('coordinator gate', () => {
           event.type === 'agent.gate.requested' &&
           event.agentId === 'reviewer' &&
           event.data?.by === 'owner' &&
+          event.data?.max_returns === 2,
+      ),
+    ).toBe(true);
+  });
+
+  it('gives every triggering agent its own return quota', async () => {
+    const perAgentAgents = [
+      gateAgents[0],
+      {
+        ...gateAgents[1],
+        id: 'tech-design-reviewer',
+        title: 'Tech Design Reviewer',
+        outputs: [{ path: 'artifacts/tech-review.md' }],
+        ai: {
+          ...gateAgents[1].ai,
+          prompt: 'Review the design and write artifacts/tech-review.md.',
+        },
+      },
+      {
+        ...gateAgents[1],
+        id: 'code-reviewer',
+        title: 'Code Reviewer',
+        outputs: [{ path: 'artifacts/code-review.md' }],
+        ai: {
+          ...gateAgents[1].ai,
+          prompt: 'Review the code and write artifacts/code-review.md.',
+        },
+      },
+    ];
+    const { projectId, harness } = await setupGateProject({
+      id: 'gate-per-agent-quota',
+      agents: perAgentAgents,
+      edges: [
+        { from: 'implementer', to: 'tech-design-reviewer' },
+        { from: 'tech-design-reviewer', to: 'code-reviewer' },
+      ],
+      maxReturns: 1,
+      coordinatorOptions: {
+        fake: {
+          coordinatorDecisions: [
+            // First run: implementer, tech-design-reviewer, then code-reviewer.
+            { action: 'proceed', reason: 'Implementation complete.' },
+            { action: 'proceed', reason: 'Tech design complete.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Code reviewer asks for a code fix.',
+            },
+            // Second run: tech-design-reviewer still has its own return.
+            { action: 'proceed', reason: 'Implementation fixed.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Tech design reviewer asks for a design fix.',
+            },
+            // Third run: code-reviewer has already used its only return.
+            { action: 'proceed', reason: 'Implementation fixed again.' },
+            { action: 'proceed', reason: 'Tech design fixed.' },
+            {
+              action: 'retry',
+              target_agent_id: 'implementer',
+              reason: 'Code reviewer wants another pass.',
+            },
+            // After the owner reopens the code-reviewer gate.
+            { action: 'proceed', reason: 'Owner reopened the code reviewer gate.' },
+          ],
+        },
+      },
+    });
+    const { app, service } = harness;
+
+    // code-reviewer used its single return; tech-design-reviewer still has its own.
+    const blocked = await waitFor(
+      service,
+      projectId,
+      (s) => s.agents['code-reviewer']?.gate?.blocked_reason === 'max_returns_reached',
+    );
+    expect(blocked.agents['code-reviewer'].phase).toBe('awaiting_gate');
+    expect(blocked.agents['code-reviewer'].gate?.returns).toBe(1);
+    expect(blocked.agents['code-reviewer'].gate?.max_returns).toBe(1);
+    expect(blocked.agents['tech-design-reviewer'].status).toBe('passed');
+    expect(blocked.agents.implementer.status).toBe('passed');
+    expect(blocked.agents.implementer.round).toBe(3);
+    const blockedLoop = blocked.loops.find((item) => item.segment === 'main')!;
+    expect(blockedLoop.gate_returns).toEqual({
+      'tech-design-reviewer': 1,
+      'code-reviewer': 1,
+    });
+    expect(blockedLoop.gate_return_bonus).toEqual({});
+    expect(blockedLoop.gate_consultations).toBe(8);
+
+    // The a-priori independent return succeeded even though code-reviewer had
+    // already used its quota before this agent returned its first time.
+    const blockedEvents = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    const techReturn = blockedEvents.find(
+      (event) =>
+        event.type === 'agent.gate.returned' && event.agentId === 'tech-design-reviewer',
+    );
+    expect(techReturn?.data).toMatchObject({
+      requester: 'tech-design-reviewer',
+      target: 'implementer',
+      returns: 1,
+      max_returns: 1,
+    });
+
+    // The owner detail shows the triggering agent's own per-agent quota.
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/agents/code-reviewer`,
+    });
+    const detail = detailRes.json() as {
+      gate: {
+        returns: number;
+        maxReturns: number;
+        snapshotReturns: number | null;
+        snapshotMaxReturns: number | null;
+      } | null;
+      state: { revision: number };
+    };
+    expect(detail.gate).toMatchObject({
+      returns: 1,
+      maxReturns: 1,
+      snapshotReturns: 1,
+      snapshotMaxReturns: 1,
+    });
+
+    // Reopening grants one more return to code-reviewer only and finishes.
+    const reopenRes = await action(
+      app,
+      projectId,
+      'code-reviewer',
+      'reopen-gate',
+      detail.state.revision,
+    );
+    expect(reopenRes.statusCode).toBe(200);
+    const finished = await waitFor(service, projectId, (s) => s.status === 'passed', 15000);
+    const finalLoop = finished.loops.find((item) => item.segment === 'main')!;
+    expect(finalLoop.gate_returns).toEqual({
+      'tech-design-reviewer': 1,
+      'code-reviewer': 1,
+    });
+    expect(finalLoop.gate_return_bonus).toEqual({ 'code-reviewer': 1 });
+    expect(finalLoop.gate_consultations).toBe(9);
+    const allEvents = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/events?after=0&limit=500`,
+      })
+    ).json().events as Array<{ type: string; agentId?: string; data?: Record<string, unknown> }>;
+    expect(
+      allEvents.some(
+        (event) =>
+          event.type === 'agent.gate.requested' &&
+          event.agentId === 'code-reviewer' &&
+          event.data?.by === 'owner' &&
+          event.data?.returns === 1 &&
           event.data?.max_returns === 2,
       ),
     ).toBe(true);
@@ -5356,7 +5517,7 @@ describe('coordinator gate', () => {
     expect(locked.agents.reviewer.status).toBe('failed');
     expect(locked.agents.implementer.status).toBe('passed');
     const loop = locked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(1);
+    expect(loop.gate_returns).toEqual({ reviewer: 1 });
   });
 
   it('blocks the gate as coordinator_unavailable when the coordinator attempt fails', async () => {
@@ -5377,7 +5538,7 @@ describe('coordinator gate', () => {
     expect(blocked.agents.implementer.phase).toBe('awaiting_gate');
     expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
     const loop = blocked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     const eventsRes = await app.inject({
       method: 'GET',
       url: `/api/projects/${projectId}/events?after=0&limit=500`,
@@ -5441,7 +5602,7 @@ describe('coordinator gate', () => {
     const passed = await waitFor(service, projectId, (s) => s.status === 'passed');
     expect(passed.agents.reviewer.round).toBe(1);
     const loop = passed.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(0);
     const events = (
       await app.inject({
@@ -5543,7 +5704,7 @@ describe('coordinator gate resilience', () => {
     expect(blocked.status).toBe('running');
     expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
     const loop = blocked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(1);
     const eventsBefore = (
       await app.inject({
@@ -5640,7 +5801,7 @@ describe('coordinator gate resilience', () => {
       ).length,
     ).toBeGreaterThanOrEqual(2);
     const loop = finished.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
   });
 });
 
@@ -5727,7 +5888,7 @@ describe('coordinator gate decision edge cases', () => {
     expect(blocked.agents.reviewer.status).toBe('not_run');
     expect(blocked.inbox.items.some((item) => item.kind === 'gate_blocked')).toBe(true);
     const loop = blocked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(1);
     const events = (
       await app.inject({
@@ -5771,7 +5932,7 @@ describe('coordinator gate decision edge cases', () => {
       'target_not_retryable',
     );
     const loop = blocked.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     const events = (
       await app.inject({
         method: 'GET',
@@ -5908,7 +6069,7 @@ describe('coordinator gate boundaries', () => {
         ?.data?.by,
     ).toBe('owner');
     const loop = final.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(0);
   });
 
@@ -5987,7 +6148,7 @@ describe('coordinator gate boundaries', () => {
     ).toBe(true);
     expect(events.some((event) => event.type.startsWith('agent.gate.'))).toBe(false);
     const loop = settled.loops.find((item) => item.segment === 'main')!;
-    expect(loop.returns).toBe(0);
+    expect(loop.gate_returns).toEqual({});
     expect(loop.gate_consultations).toBe(0);
   });
 
