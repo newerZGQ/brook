@@ -13,6 +13,10 @@ import type {
   ConversationTargetKind,
   EnvironmentSettings,
   AgentDefinition,
+  NotificationDeliveryView,
+  NotificationSettingsUpdate,
+  NotificationSettingsView,
+  NotificationTestResult,
   ProjectEvent,
   WorkflowDefinition,
 } from '@brook/contracts';
@@ -406,6 +410,49 @@ export function useEnvironment() {
   return useQuery({
     queryKey: ['environment'],
     queryFn: () => api<EnvironmentSettings>('/api/environment'),
+  });
+}
+
+export function useNotificationSettings() {
+  return useQuery({
+    queryKey: ['notification-settings'],
+    queryFn: () => api<NotificationSettingsView>('/api/notifications/settings'),
+  });
+}
+
+export function useNotificationDeliveries(limit = 50) {
+  return useQuery({
+    queryKey: ['notification-deliveries', limit],
+    queryFn: () =>
+      api<{ deliveries: NotificationDeliveryView[] }>(
+        `/api/notifications/deliveries?limit=${encodeURIComponent(String(limit))}`,
+      ),
+  });
+}
+
+export function useUpdateNotificationSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (update: NotificationSettingsUpdate) =>
+      api<NotificationSettingsView>('/api/notifications/settings', {
+        method: 'PUT',
+        body: update,
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['notification-settings'], data);
+      void queryClient.invalidateQueries({ queryKey: ['notification-settings'] });
+      void queryClient.invalidateQueries({ queryKey: ['notification-deliveries', 50] });
+    },
+  });
+}
+
+export function useTestNotification() {
+  return useMutation({
+    mutationFn: (channelId: string) =>
+      api<NotificationTestResult>(
+        `/api/notifications/channels/${encodeURIComponent(channelId)}/test`,
+        { method: 'POST', body: {} },
+      ),
   });
 }
 

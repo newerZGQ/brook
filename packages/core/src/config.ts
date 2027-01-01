@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import { appConfigSchema, type AppConfig } from '@brook/contracts';
+import { appConfigSchema, type AppConfig, type NotificationsConfig } from '@brook/contracts';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
+import { defaultNotificationsConfig } from './notifications/settings.js';
 
 export function defaultAppConfig(appDataDir: string): AppConfig {
   const dshHome = process.env.DSH_HOME ?? '';
@@ -34,6 +35,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     context: { prompt: '', paths: [] },
     assistant: { runtime: '', model: '', provider: '', reasoningEffort: '' },
     ai: { concurrency: 1 },
+    notifications: defaultNotificationsConfig(),
     paths: {
       workflows: path.join(appDataDir, 'workflows'),
       agents: path.join(appDataDir, 'agents'),
@@ -283,5 +285,15 @@ export async function saveAiSettings(
 ): Promise<void> {
   await patchConfigFile(appDataDir, (raw) => {
     raw.ai = ai;
+  });
+}
+
+/** Persist only the notifications section (credentials live in channel.credentials). */
+export async function saveNotificationsSettings(
+  appDataDir: string,
+  notifications: NotificationsConfig,
+): Promise<void> {
+  await patchConfigFile(appDataDir, (raw) => {
+    raw.notifications = notifications;
   });
 }

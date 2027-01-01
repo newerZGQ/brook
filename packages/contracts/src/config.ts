@@ -69,6 +69,13 @@ export const appConfigSchema = z.object({
   /** Default runtime/model route for new Assistant conversations. */
   assistant: assistantConfigSchema.default({}),
   ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
+  /**
+   * External notification settings. Carried as `unknown` here so a damaged
+   * `notifications` section can never make `loadAppConfig()` throw (which would
+   * block startup); core's `parseNotificationsConfig()` validates it strictly
+   * and degrades to disabled with a readable problem list.
+   */
+  notifications: z.unknown().optional(),
   paths: z
     .object({
       workflows: z.string().optional(),

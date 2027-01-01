@@ -53,6 +53,12 @@ import { buildAgentDetail } from './agent-detail.js';
 import { buildAgentSettings, updateAgentSettings } from './agent-settings.js';
 import { buildContext, updateContext } from './context-settings.js';
 import { buildEnvironment, updateEnvironment } from './environment-settings.js';
+import {
+  buildNotificationSettings,
+  parseNotificationDeliveriesLimit,
+  sendNotificationChannelTest,
+  updateNotificationSettings,
+} from './notification-settings.js';
 import { listAgentModels } from './agent-models.js';
 import { getComponent, listComponents } from './components.js';
 import type { ConversationManager } from './conversations.js';
@@ -498,6 +504,27 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   app.put('/api/environment', async (req) => {
     const body = environmentSettingsUpdateSchema.parse(req.body ?? {});
     return updateEnvironment(service, body);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Notifications: settings (credentials masked), recent deliveries, test send
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/notifications/settings', async () => buildNotificationSettings(service));
+
+  app.put('/api/notifications/settings', async (req) =>
+    updateNotificationSettings(service, req.body),
+  );
+
+  app.get('/api/notifications/deliveries', async (req) => ({
+    deliveries: service.listNotificationDeliveries(
+      parseNotificationDeliveriesLimit(req.query),
+    ),
+  }));
+
+  app.post('/api/notifications/channels/:id/test', async (req) => {
+    const { id } = req.params as { id: string };
+    return sendNotificationChannelTest(service, id);
   });
 
   // ---------------------------------------------------------------------------

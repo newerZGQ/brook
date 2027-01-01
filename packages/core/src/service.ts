@@ -34,6 +34,11 @@ import type {
   AssistantSettings,
   AssistantSettingsUpdate,
   EnvironmentVariables,
+  NotificationDeliveryView,
+  NotificationSettingsUpdate,
+  NotificationSettingsView,
+  NotificationTestResult,
+  NotificationsConfig,
 } from '@brook/contracts';
 import {
   blueprintSchema,
@@ -78,6 +83,7 @@ import {
   saveAssistantSettings,
   saveContextSettings,
   saveEnvironmentSettings,
+  saveNotificationsSettings,
 } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
@@ -107,6 +113,14 @@ import { TransferRuntime, TRANSFER_RUNTIME_ID } from './transfer.js';
 import { ContextManager, buildContextView } from './context.js';
 import { EnvironmentManager } from './environment.js';
 import { removeGitWorktree } from './git-worktree.js';
+import type { WorkflowGraphInfo } from './workflow.js';
+import type { AttentionProjectInput } from './notifications/attention.js';
+import {
+  NotificationChannelRegistry,
+  NotificationService,
+  parseNotificationsConfig,
+  type NotificationChannelProvider,
+} from './notifications/index.js';
 
 export interface ProductServiceOptions {
   appDataDir: string;
@@ -128,6 +142,11 @@ export interface ProductServiceOptions {
     server: McpServer,
     environment: Record<string, string>,
   ) => Promise<McpProbeResult>;
+  /**
+   * Notification channel providers (server layer injects `qq-email`; tests
+   * inject `fake`). Defaults to no providers when omitted.
+   */
+  notificationChannelProviders?: NotificationChannelProvider[];
   log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
@@ -335,6 +354,10 @@ export class ProductService {
   readonly attempts = new AttemptRegistry();
   readonly workers: WorkerManager;
   readonly scheduler: AttemptScheduler;
+  readonly notifications: NotificationService;
+  private readonly notificationRegistry = new NotificationChannelRegistry();
+  private currentNotifications: NotificationsConfig;
+  private currentNotificationProblems: string[];
   private readonly actors = new Map<string, ProjectActor>();
   private readonly projectErrors = new Map<string, string>();
   private readonly projectDeletionHooks: Array<(projectId: string) => Promise<void>> = [];
@@ -397,6 +420,27 @@ export class ProductService {
       log: options.log,
     });
     this.scheduler.pause();
+    for (const provider of options.notificationChannelProviders ?? []) {
+      this.notificationRegistry.register(provider);
+    }
+    const parsedNotifications = parseNotificationsConfig(options.config.notifications);
+    this.currentNotifications = parsedNotifications.config;
+    this.currentNotificationProblems = parsedNotifications.problems;
+    if (parsedNotifications.problems.length > 0) {
+      this.options.log?.('notifications config is invalid; notifications disabled', {
+        problems: parsedNotifications.problems,
+      });
+    }
+    this.notifications = new NotificationService({
+      appDataDir: options.appDataDir,
+      registry: this.notificationRegistry,
+      getConfig: () => ({
+        config: this.currentNotifications,
+        problems: this.currentNotificationProblems,
+      }),
+      listProjects: () => this.notificationProjects(),
+      log: options.log,
+    });
   }
 
   async initialize(options: { deferScheduling?: boolean } = {}): Promise<void> {
@@ -420,6 +464,8 @@ export class ProductService {
         this.options.log?.('failed to load project', { projectId: entry.id, error: message });
       }
     }
+    // After all actors are loaded and restart recovery has run.
+    await this.notifications.initialize();
     if (!options.deferScheduling) this.scheduler.resume();
   }
 
@@ -428,6 +474,7 @@ export class ProductService {
   }
 
   async shutdown(): Promise<void> {
+    await this.notifications.shutdown();
     await this.scheduler.stop();
     await this.workers.shutdown();
   }
@@ -828,6 +875,7 @@ export class ProductService {
       resolveContextPrompt: () => this.context.prompt(),
       appDataDir: this.appDataDir,
       emitSse: this.options.emitSse,
+      onCommit: () => this.notifications.wake(),
       log: this.options.log,
     });
     this.actors.set(expectedId, actor);
@@ -1799,6 +1847,7 @@ export class ProductService {
     await this.saveRegistry();
     this.actors.delete(projectId);
     this.projectErrors.delete(projectId);
+    await this.notifications.onProjectDeleted(projectId);
     // A project directory may be a Git worktree: unregister it first (the
     // branch and committed content stay in the repository), then delete the
     // directory with progress/, records/, artifacts/ and inputs/.
@@ -2042,6 +2091,73 @@ export class ProductService {
 
   async getEnvironment(): Promise<EnvironmentVariables> {
     return { ...this.environment.values() };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Notifications: app-level settings, recent deliveries and test sends
+  // ---------------------------------------------------------------------------
+
+  private notificationProjects(): AttentionProjectInput[] {
+    const projects: AttentionProjectInput[] = [];
+    for (const [projectId, actor] of this.actors) {
+      const snapshot = actor.getSnapshot();
+      const graph = this.notificationGraph(snapshot);
+      projects.push({
+        snapshot,
+        graph,
+        isCoordinatorPending: (agentId) =>
+          this.scheduler.hasPendingCoordinator(projectId, agentId),
+      });
+    }
+    return projects;
+  }
+
+  private notificationGraph(snapshot: ProjectSnapshot): WorkflowGraphInfo {
+    const existing = this.workflowGraph(snapshot);
+    if (existing) return existing;
+    const agentIds = snapshot.workflow.agents.map((agent) => agent.id);
+    return {
+      agentIds,
+      entryIds: [],
+      terminalIds: [],
+      preds: new Map(agentIds.map((id) => [id, []])),
+      succs: new Map(agentIds.map((id) => [id, []])),
+      // Without a usable graph only the agent itself is considered.
+      downstream: new Map(agentIds.map((id) => [id, [id]])),
+      ancestors: new Map(agentIds.map((id) => [id, [id]])),
+      topo: [...agentIds],
+    };
+  }
+
+  getNotificationSettings(): NotificationSettingsView {
+    return this.notifications.getSettingsView();
+  }
+
+  async updateNotificationSettings(
+    input: NotificationSettingsUpdate,
+  ): Promise<NotificationSettingsView> {
+    const next = this.notifications.validate(input);
+    await saveNotificationsSettings(this.appDataDir, next);
+    this.currentNotifications = next;
+    this.currentNotificationProblems = [];
+    this.options.config.notifications = next;
+    this.notifications.applyConfig();
+    this.options.emitSse({ type: 'notifications.changed', at: new Date().toISOString() });
+    this.notifications.wake();
+    return this.notifications.getSettingsView();
+  }
+
+  listNotificationDeliveries(limit = 50): NotificationDeliveryView[] {
+    return this.notifications.listDeliveries(limit);
+  }
+
+  async sendNotificationTest(channelId: string): Promise<NotificationTestResult> {
+    return this.notifications.sendTest(channelId);
+  }
+
+  /** Deterministic evaluation entry for tests (not exposed over HTTP). */
+  async runNotificationEvaluationNow(): Promise<void> {
+    await this.notifications.evaluateNow();
   }
 
   async updateEnvironment(input: EnvironmentVariables): Promise<EnvironmentVariables> {

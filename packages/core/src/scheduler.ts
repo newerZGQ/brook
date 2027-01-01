@@ -85,6 +85,8 @@ async function settlePausedAbort(
 export class AttemptScheduler implements AttemptEnqueuer {
   private readonly queue: QueueItem[] = [];
   private readonly queued = new Set<string>();
+  /** Coordinator jobs that are queued OR running, until the job settles. */
+  private readonly pendingCoordinators = new Set<string>();
   private readonly stopResolvers = new Map<string, (result: AttemptResult) => void>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly timeoutControls = new Map<
@@ -155,8 +157,18 @@ export class AttemptScheduler implements AttemptEnqueuer {
     const key = `${projectId}:coordinator:${agentId}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
+    this.pendingCoordinators.add(key);
     this.queue.push({ key, role: 'coordinator', projectId, agentId, round: 0 });
     this.pump();
+  }
+
+  /**
+   * True while a coordinator job for this agent is queued or running. Covers
+   * the window between leaving the queue and landing on disk, so the
+   * notification layer never misreads a retrying failure as final.
+   */
+  hasPendingCoordinator(projectId: string, agentId: string): boolean {
+    return this.pendingCoordinators.has(`${projectId}:coordinator:${agentId}`);
   }
 
   pauseTimeout(attemptId: string): void {
@@ -194,6 +206,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
       const item = this.queue[index]!;
       if (item.projectId !== projectId) continue;
       this.queued.delete(item.key);
+      if (item.role === 'coordinator') this.pendingCoordinators.delete(item.key);
       this.queue.splice(index, 1);
     }
     for (const [attemptId, owner] of [...this.attemptProjects]) {
@@ -231,6 +244,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
         .finally(() => {
           this.running -= 1;
           this.busyProjects.delete(item.projectId);
+          if (item.role === 'coordinator') this.pendingCoordinators.delete(item.key);
           this.inFlight.delete(promise);
           const projectSet = this.projectJobs.get(item.projectId);
           projectSet?.delete(promise);
@@ -576,6 +590,7 @@ export class AttemptScheduler implements AttemptEnqueuer {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.pendingCoordinators.clear();
     for (const [attemptId, resolve] of this.stopResolvers) {
       this.controllers.get(attemptId)?.abort();
       resolve({ status: 'failed', code: 'service_stopping', message: 'service stopping' });

@@ -4,12 +4,14 @@ import type { AppConfig } from '@brook/contracts';
 import {
   loadAppConfig,
   ProductService,
+  type NotificationChannelProvider,
 } from '@brook/core';
 import { SseHub } from './sse.js';
 import { agentAdapterCatalog } from './agent-adapters.js';
 import { ConversationManager } from './conversations.js';
 import { probeMcpServer as probeMcpServerConnection } from '@brook/agent-adapter-kit';
 import type { McpServer } from '@brook/contracts';
+import { qqEmailProvider } from './notification-channels/qq-email.js';
 
 export interface CreateServiceOptions {
   appDataDir: string;
@@ -17,6 +19,8 @@ export interface CreateServiceOptions {
   hub?: SseHub;
   toolApiBase: string;
   deferScheduling?: boolean;
+  /** Notification channel providers; defaults to the production `qq-email` provider. */
+  notificationChannelProviders?: NotificationChannelProvider[];
   log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
@@ -62,6 +66,7 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     appDataDir: options.appDataDir,
     config,
     runtimes,
+    notificationChannelProviders: options.notificationChannelProviders ?? [qqEmailProvider],
     emitSse: (event) => hub.broadcast(event),
     toolApiBase: options.toolApiBase,
     createRuntime,

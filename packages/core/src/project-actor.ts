@@ -85,6 +85,7 @@ import {
   type EngineContext,
 } from './state-machine.js';
 import {
+  coordinatorCanStartAttempt,
   coordinatorForAgent,
   coordinatorMaxCalls,
   coordinatorRetryBlockedBy,
@@ -144,6 +145,11 @@ export interface ProjectActorOptions {
   emitSse: (event: SseEvent) => void;
   workspaceProbe?: (workspaceDir: string) => import('./state-machine.js').WorkspaceProbe;
   now?: () => string;
+  /**
+   * Called after every committed command (after SSE and scheduling hints).
+   * Only a wake-up hint for the notification layer: must not throw or block.
+   */
+  onCommit?: (projectId: string) => void;
   log?: (message: string, details?: Record<string, unknown>) => void;
 }
 
@@ -1453,6 +1459,11 @@ export class ProjectActor {
     }
     this.enqueuePendingAi();
     this.enqueueCoordinatorsForEvents(info.events);
+    try {
+      this.options.onCommit?.(projectId);
+    } catch (err) {
+      this.options.log?.('commit hook failed', { error: String((err as Error).message) });
+    }
   }
 
   private enqueuePendingAi(): void {
@@ -1484,27 +1495,18 @@ export class ProjectActor {
     if (state.meta.paused_at) return;
     const agent = state.agents.get(agentId);
     const def = state.workflow.agents.find((candidate) => candidate.id === agentId);
-    if (!agent || !def || agent.status !== 'failed') return;
-    const loop = state.loops.get(segmentOfAgent(def));
-    if (loop?.status === 'failed') return;
-    if (
-      loop?.budget?.max_calls !== undefined &&
-      loop.coordinator_calls >= loop.budget.max_calls
-    ) {
-      return;
-    }
-    if (
-      loop?.budget?.max_tokens !== undefined &&
-      loop.coordinator_tokens >= loop.budget.max_tokens
-    ) {
-      return;
-    }
+    if (!agent || !def) return;
     if (agent.coordinator.active_attempt_id) return;
-    const coordinator = coordinatorForAgent(state.workflow, def);
-    if (!coordinator) return;
-    if (agent.coordinator.calls >= coordinatorMaxCalls(coordinator)) return;
-    const tokenLimit = coordinatorTokenLimit(coordinator);
-    if (tokenLimit !== undefined && agent.coordinator.tokens >= tokenLimit) return;
+    if (
+      !coordinatorCanStartAttempt({
+        workflow: state.workflow,
+        def,
+        agent,
+        loops: state.loops,
+      })
+    ) {
+      return;
+    }
     this.options.scheduler.enqueueCoordinator(state.meta.id, agentId);
   }
 
@@ -3029,26 +3031,20 @@ export class ProjectActor {
         if (!agent || agent.status !== 'failed') return null;
         if (agent.coordinator.active_attempt_id) return null;
         const def = agentDef(c.engine, triggerAgentId);
+        if (
+          !coordinatorCanStartAttempt({
+            workflow: c.engine.workflow,
+            def,
+            agent,
+            loops: c.draft.loops,
+          })
+        ) {
+          return null;
+        }
         const coordinator = coordinatorForAgent(c.engine.workflow, def);
         if (!coordinator) return null;
         const loop = c.draft.loops.get(segmentOfAgent(def));
-        if (loop?.status === 'failed') return null;
-        if (
-          loop?.budget?.max_calls !== undefined &&
-          loop.coordinator_calls >= loop.budget.max_calls
-        ) {
-          return null;
-        }
-        if (
-          loop?.budget?.max_tokens !== undefined &&
-          loop.coordinator_tokens >= loop.budget.max_tokens
-        ) {
-          return null;
-        }
         const maxCalls = coordinatorMaxCalls(coordinator);
-        if (agent.coordinator.calls >= maxCalls) return null;
-        const maxTokens = coordinatorTokenLimit(coordinator);
-        if (maxTokens !== undefined && agent.coordinator.tokens >= maxTokens) return null;
         const call = agent.coordinator.calls + 1;
         const attemptId = randomId('att');
         const coordinatorAi: AiSpec = {
