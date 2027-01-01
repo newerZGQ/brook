@@ -1889,6 +1889,7 @@ type FormState = {
 ```
 
 - 顺序（= DOM 顺序 = 焦点顺序，AC-25）：`Name` → `Description` → `Target`（`Blueprint`/`Single workflow` 单选 + 对应 `select`）→ `Trigger type`（`Schedule`/`GitHub event` 单选）→ 触发源配置（`ScheduleFieldset` | `GitHubEventFieldset`）→ 底部 `.button-row`（`Cancel` + primary）。
+- 版式（`apps/web/src/components.tsx` + `styles.css`，`UI-R-59` / `UI-R-60`）：表单是 `.form-stack`（`gap: --space-4`，`max-width: 780px`），分块用 `FormSection`（`h2` 标题 + 一句 description + `.form-section-body`），块内分组用 `FormGroup`（分隔线 + `h3` + `.form-group-body`），单选组用 `ChoiceGroup` / `ChoiceOption`（`role="radiogroup"`）。**不使用 `<fieldset>` / `<legend>`**：`legend` 画在块边框上并与 `display: grid` 的首行重叠，且只有 `Target` / `Trigger type` / `Filters` 有标题，调度与 GitHub 区无标题 → 版式不统一。间距只用 `--space-*` 令牌：节与节 `--space-4`、块内字段 `--space-3`、标签与控件 `--space-2`；短且相关的字段同一 `.field-row`（`auto-fit minmax(180px, 1fr)`）。`Field` 把字段错误放在控件正下方（`.field-error`），hint 保持在其下方可见；未编辑的空字段不报错（失焦即报错会把下一个控件挤出点击位置）。
 - `Target` 复用 `ProjectsPage.tsx:133-188` 的 `Start from`：`blueprints.length===0` → `Blueprint` 单选禁用 + `No blueprints yet.` + 链接 `/blueprints`；`workflows.length===0` → 同理（AC-26）。默认选择：优先 `workflows` 里的 `requirements-development`（与 `ProjectsPage.tsx:36` 一致）或首个；`blueprint` 同理。
 - 切换 `kind`：不弹确认；**不保留**隐藏草稿（切回按默认值重建，交互设计 §10.1）；常显 `Only the selected trigger type is saved.`。
 - 提交体：`{ name, description, kind, kind_config: { [kind]: config }, target: { type: targetType, id: targetId } }`（**只带当前 kind**，AC-33）。
@@ -1907,7 +1908,7 @@ type FormState = {
 | `Time zone`（`select`） | `timezone` | 首项 `System time zone (${systemTz})`（value = `systemTz`），其余 `Intl.supportedValuesOf('timeZone')`（不可用时仅 `[systemTz, 'UTC']`）；hint `Schedules use this time zone, including daylight saving changes.`；所选时区名在 `Next run` 预览与 `Configuration` 卡可见（**IA-38**） |
 | `Next run` 预览块 | `useSchedulePreview(form.schedule)` | `<p role="status" aria-live="polite">`：有效 → `Next run: <绝对(in tz)> (<相对>) · <IANA>`；无未来点 → `Next run: no upcoming run` + 字段提示 `This expression never runs.`；非法 → `Next run: —` + 字段错误；预览不可用 → `Next run is shown after you save.` |
 | `Advanced scheduling`（`<details>`） | `overlap`（`Skip this run`/`Queue one run`/`Run in parallel`）、`max_runs_per_hour`（数字，可空） | hint `Skipped runs are recorded in the trigger's activity.`；选 `Run in parallel` 时追加 `Parallel runs create separate projects.` |
-| 常显提示 | — | `Triggered projects still wait for your approvals.` |
+| 常显提示 | — | `Triggered projects still wait for your approvals.`（v0.13 修订：提到**表单层**的 `.banner.info`，两种触发源都显示，不再只在 `ScheduleFieldset` 里） |
 
 保存按钮禁用条件（`canSubmit`，[更新 · R-14] 定死，**不含 `preview.isFetching`**）：
 
@@ -1930,7 +1931,7 @@ canSubmit = name.trim() !== ''
 | `Repository` | 文本输入 `placeholder="owner/repo"`，`hint="The repository the event must come from."`；失焦/提交校验 `/^[\w.-]+\/[\w.-]+$/` → `Enter a repository as owner/repo.`（AC-40） |
 | `Event` | `select`：`Pull request` / `Issue` / `Release`（value：`pull_request` / `issues` / `release`） |
 | `Action` | `select`：首项 `Any action`（value `''` → `null`）；按 `event` 取动作集合（`pull_request`: `opened/synchronize/closed/reopened`；`issues`: `opened/edited/closed`；`release`: `published`，`IO-7` 建议集）；切 `event` 时若当前 `action` 不在新集合 → 归 `Any action`（**IA-43**） |
-| `Filters` | `<fieldset><legend>Filters</legend>`：空 → `No filters. Every pull request matches.`（按 event 变体）；常显 `All filters must match.`（**IA-41**）；每行：`Field` `select`（`Author/Title/Body/Base branch/Head branch/Labels/Is draft/Is merged`）+ `Operator` `select`（`equals/contains/starts with/is one of/is not one of/matches regex`）+ `Value`（`field` 为 `is_draft` / `is_merged` 时改 `select` `true`/`false`，AC-44；否则文本）+ `IconButton`（`CloseIcon`，`aria-label="Remove filter"`，`title="Remove filter"`，`UI-R-35`）；每行控件 `aria-label="Filter <n> field\|operator\|value"`（AC-42）；`operator === 'matches_regex'` → 行下提示 `matches regex matches the whole value. Use .*text.* to match anywhere.`（AC-45）；行尾 `Add filter`（`PlusIcon` + 文字，`.button.ghost`）追加空行（field=`title`, operator=`equals`, value=`''`）；`Remove filter` 只删该行（AC-46） |
+| `Filters` | `FormGroup`（`h3` + 分隔线，取代旧 `<fieldset><legend>`）：空 → `No filters. Every pull request matches.`（按 event 变体）；常显 `All filters must match.`（**IA-41**）；每行：`Field` `select`（`Author/Title/Body/Base branch/Head branch/Labels/Is draft/Is merged`）+ `Operator` `select`（`equals/contains/starts with/is one of/is not one of/matches regex`）+ `Value`（`field` 为 `is_draft` / `is_merged` 时改 `select` `true`/`false`，AC-44；否则文本）+ `IconButton`（`CloseIcon`，`aria-label="Remove filter"`，`title="Remove filter"`，`UI-R-35`）；每行控件 `aria-label="Filter <n> field\|operator\|value"`（AC-42）；`operator === 'matches_regex'` → 行下提示 `matches regex matches the whole value. Use .*text.* to match anywhere.`（AC-45）；行尾 `Add filter`（`PlusIcon` + 文字，`.button.ghost`）追加空行（field=`title`, operator=`equals`, value=`''`）；`Remove filter` 只删该行（AC-46） |
 | 常显 `InfoBanner` | `Event content is passed to the workflow as untrusted input.` |
 
 ##### 5.13.6.4 保存 / 失败 / 冲突（IS-18…IS-21）

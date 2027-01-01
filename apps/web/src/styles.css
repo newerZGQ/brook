@@ -22,6 +22,24 @@
   --shell-right-collapsed-w: 44px;
   --shell-rail-collapsed-w: 60px;
   --shell-content-pad: 24px 28px 40px;
+  /* Density tokens (UI-INTERACTION-SPEC v1.0 §5.4.2): spacing, type, radius.
+     Long forms (`.form-stack`) and the trigger editor read only these. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -1056,18 +1074,29 @@ p:last-child {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-bottom: 13px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 
 .field-label {
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 .field-hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
+}
+
+/* The field's own gap owns the rhythm: no extra margins from its children. */
+.field > .field-hint,
+.field > .field-error {
+  margin: 0;
+}
+
+/* The hint stays visible under an error, one step tighter than the gap. */
+.field > .field-error + .field-hint {
+  margin-top: calc(var(--space-1) * -1);
 }
 
 input,
@@ -4580,49 +4609,152 @@ textarea:focus {
   color: var(--red);
 }
 
-.trigger-form {
+/* ---------------------------------------------------------------------------
+   Form primitives: `FormSection` / `FormGroup` / `ChoiceGroup` / `Field`
+   (components.tsx). Long editors use the same surface as `.card`, with the
+   section title in normal flow: a fieldset `legend` painted on the block border
+   and its grid rows overlapped the first controls, and it also made the
+   schedules/GitHub blocks look untitled next to the titled ones.
+   --------------------------------------------------------------------------- */
+
+.form-stack {
   display: grid;
-  gap: 14px;
+  gap: var(--space-4);
+  align-content: start;
   max-width: 780px;
 }
 
-.trigger-fieldset,
-.target-fieldset,
-.kind-fieldset,
-.filters-fieldset {
-  display: grid;
-  gap: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px;
+.form-stack > .banner,
+.form-stack > .field,
+.form-stack > .form-section {
   margin: 0;
-  background: var(--surface);
 }
 
-.trigger-fieldset legend,
-.target-fieldset legend,
-.kind-fieldset legend,
-.filters-fieldset legend {
+.form-section {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.form-section-head,
+.form-group-head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.form-section-head h2 {
+  font-size: var(--fs-lg);
   font-weight: 650;
-  font-size: 13px;
-  padding: 0 6px;
+}
+
+.form-section-description,
+.form-group-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.form-section-body,
+.form-group-body {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+}
+
+/* The body grid owns the vertical rhythm, so children carry no own margins. */
+.form-section-body > .field,
+.form-section-body > .form-group,
+.form-section-body > .banner,
+.form-section-body > details,
+.form-section-body > p,
+.form-group-body > .field,
+.form-group-body > .form-group,
+.form-group-body > .banner,
+.form-group-body > details,
+.form-group-body > p {
+  margin: 0;
+}
+
+.form-group {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.form-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.form-group-head h3 {
+  font-size: var(--fs-sm);
+  font-weight: 650;
+}
+
+/* Short related fields share one row and collapse to one column when narrow. */
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.field-row > * {
+  margin: 0;
+}
+
+.choice-group {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.choice.disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.choice input {
+  width: auto;
+  margin: 0;
+  flex-shrink: 0;
 }
 
 .filter-row {
   display: grid;
-  gap: 6px;
-  padding: 8px 0;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
   border-top: 1px solid var(--border);
 }
 
 .filter-row:first-of-type {
+  padding-top: 0;
   border-top: 0;
 }
 
 .filter-row-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
 
@@ -4634,19 +4766,30 @@ textarea:focus {
 
 .next-run-preview {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 8px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--surface-2);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
+}
+
+.advanced-scheduling {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .advanced-scheduling summary {
   cursor: pointer;
+  color: var(--primary);
   font-weight: 600;
-  font-size: 13px;
-  padding: 4px 0;
+  font-size: var(--fs-xs);
+  padding: var(--space-1) 0;
+}
+
+.advanced-scheduling[open] summary {
+  margin-bottom: var(--space-3);
 }
 
 @media (max-width: 760px) {

@@ -4,6 +4,7 @@ import { Route, Routes } from 'react-router-dom';
 import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TriggerEditorPage, syncDraftOnServerChange } from '../src/pages/TriggerEditorPage';
+import { Field } from '../src/components';
 import {
   GitHubEventFieldset,
   ScheduleFieldset,
@@ -451,5 +452,33 @@ describe('TriggerEditorPage (edit)', () => {
     });
     expect(html).toContain('The saved target no longer exists. Pick another.');
     expect(html).toMatch(/<button type="submit" class="button primary" disabled/);
+  });
+});
+
+describe('form layout', () => {
+  it('titles every section in flow instead of a fieldset legend', () => {
+    const html = renderEditor();
+    // A `legend` painted on the block border and its grid rows overlapped the
+    // first controls, and the schedule/GitHub blocks had no title at all.
+    expect(html).not.toContain('<legend');
+    expect(html).not.toContain('<fieldset');
+    for (const title of ['Trigger details', 'Target', 'When it runs']) {
+      expect(html, title).toContain(`<h2>${title}</h2>`);
+    }
+    // Radio choices keep group semantics without a fieldset.
+    expect(html).toContain('role="radiogroup" aria-label="Target type"');
+    expect(html).toContain('role="radiogroup" aria-label="Trigger type"');
+  });
+
+  it('puts the error under the control and keeps the hint visible below it', () => {
+    const html = renderToStaticMarkup(
+      <Field label="Name" hint="Unique in the library." error="Enter a name.">
+        <input />
+      </Field>,
+    );
+    const error = html.indexOf('<span class="field-error">Enter a name.</span>');
+    const hint = html.indexOf('<span class="field-hint">Unique in the library.</span>');
+    expect(error).toBeGreaterThan(-1);
+    expect(hint).toBeGreaterThan(error);
   });
 });
