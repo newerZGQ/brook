@@ -385,6 +385,15 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('## Reporting times');
     expect(systemPrompt).toContain("Report dates and times in the host's local timezone");
     expect(systemPrompt).toContain('You may NOT delete a project');
+    expect(systemPrompt).toContain('## Trigger tools in this conversation');
+    expect(systemPrompt).toContain('brook_trigger_list');
+    expect(systemPrompt).toContain('brook_trigger_delete');
+    // The Trigger section must not contradict the core rule that asks the owner
+    // first: it only states that the tools have no built-in confirmation step.
+    expect(systemPrompt).toContain(
+      'ask the owner in the conversation before deleting or pausing a Trigger',
+    );
+    expect(systemPrompt).not.toContain('no extra confirmation mechanism');
     expect(seen.at(-1)?.systemPrompt).toContain(
       `Brook's workspace directory is ${appDataDir}.`,
     );

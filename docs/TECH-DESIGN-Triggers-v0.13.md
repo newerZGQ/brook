@@ -108,7 +108,7 @@ Brook 是本地单所有者的 workflow 驱动多 Agent 执行系统。当前**�
 | **FR-15** GitHub 事件接入（ingress）与连接状态 | P1 | §5.8.4、§5.12 | `packages/core/src/trigger-github.ts` `GitHubTriggerIngress`（**唯一**入口，不属于任何 kind 之外的第二条链路）；`receives_events` 由 `ProductService` 的 ingress 装配状态决定；本期**不注册 HTTP 路由**（`TQ-6` / `Q-1`） | NEW |
 | **FR-16** 可访问性 / 响应式 / 图标 / 文案一致性 | P0 | §5.13.2、§5.13.7、§9.4 | NEW `apps/web/src/icons.tsx`（`ScheduleIcon`、`GitHubEventIcon` + 规范既有图标）；NEW `apps/web/src/OverflowMenu.tsx`；MOD `apps/web/src/components.tsx`（`IconButton`、`IconLink`、`StatusIcon`、`CountBadge`、`Modal` 焦点/ARIA、`ErrorBanner.onRetry`）；MOD `apps/web/src/styles.css`（只走 `:root` 令牌） | NEW + MOD |
 | **FR-17** 项目来源 Trigger 标识（IX-12） | P2 | §11.3 | **本期不实现**。[更新 · R-27] `ProjectMeta` 现有 `source` 字段的语义是 **workflow 来源**（`projectSourceSchema` = `blueprint?` + `segments[]`，`packages/contracts/src/project.ts:18-22`、`:41`），**不能**承载「由哪个 trigger 创建」——本期不新增字段（`IO-9`）。预留：`TriggerActivity.project_id` 可反查 | — |
-| **FR-18** Agent 抽屉 `brook_*` 工具支持 Trigger 库 | P2 | §11.3 | **本期不实现**；`apps/server/src/conversation-tools.ts:28` `LibraryKind` 保持 5 值；`brook_*` 对 `triggers` 返回「不支持」错误（AC-109）无需改动代码即可满足，因 `LibraryKind` 未包含它 | — |
+| **FR-18** Agent 抽屉 `brook_*` 工具支持 Trigger 库 | P2 | §11.3、§13 | **已实现（2027-01-02 追加，见 §13）**：会话侧新增专用工具 `brook_trigger_list` / `brook_trigger_get` / `brook_trigger_create` / `brook_trigger_update` / `brook_trigger_delete` / `brook_trigger_set_enabled` / `brook_trigger_run_now` / `brook_trigger_activity`（`apps/server/src/conversation-tools.ts`），直接调用 `ProductService` 的 Trigger 方法；通用 `LibraryKind` 仍为 5 值 | — |
 
 **AC-80 … AC-111（服务端 / 系统行为）落点**：
 
@@ -122,7 +122,7 @@ Brook 是本地单所有者的 workflow 驱动多 Agent 执行系统。当前**�
 | AC-101 | §5.10.7（run-now） |
 | AC-104 | §5.8.4（单一 ingress 入口、不注册路由、无 URL） |
 | AC-105、AC-106 | §1.3 非目标 + §9.1（复用 `deriveAttentionItems`，不新增 Inbox kind） |
-| AC-108、AC-109 | §11.3（本期不实现） |
+| AC-108、AC-109 | §11.3（AC-108 本期不实现；AC-109 由通用 `brook_*` 保持不支持 `triggers` 而继续成立）；§13（FR-18 追加实现，Trigger 由专用 `brook_trigger_*` 工具提供） |
 
 ### 2.2 IX-x / IS-x / IA-x 覆盖
 
@@ -2432,7 +2432,7 @@ coordinator 启动 → ProductService.initialize()
 | **T-Task 12c** 编辑器 + 两个 fieldset | M1 | IX-3 / IX-9 / IX-10（`FiltersEditor`） | `apps/web/src/pages/TriggerEditorPage.tsx`、`trigger-form.tsx`（NEW） | T-Task 11 | IA-21/23…34/35…46/67；`trigger-editor.test.tsx` |
 | **T-Task 13** 路由 + 导航 + 测试同步 | M1 | `App.tsx` 4 条路由；`moreNav` + `Triggers`；同步 `more-menu.test.tsx` / `e2e/layout.spec.ts:126` | `apps/web/src/App.tsx`、`shell/moreNav.ts`（MOD）；`apps/web/test/more-menu.test.tsx`、`e2e/layout.spec.ts`（MOD） | T-Task 12a–c、10 | AC-1/3/6（IA-1/3/6） |
 | **T-Task 14** e2e + 文档 | M3 | `e2e/triggers.spec.ts`；`README.md` 增「Triggers」章节（目录布局、**`inputs/trigger-event.json` 的读取约定按 §5.8.3 的 R-11 表述：推荐在 entry agent 声明 `inputs: [{path:'inputs/trigger-event.json', required:false}]` 以用 `readInput`；未声明时 `readInput` 抛 `not_declared`，可用 `readArtifact` 读**、`BROOK_TRIGGERS_DISABLED`）；把本方案归档为 `docs/TECH-DESIGN-Triggers-v0.13.md` | `e2e/triggers.spec.ts`（NEW）；`README.md`（MOD） | T-Task 12、13 | `pnpm e2e` 4 条主路径通过；README 段落可被 grep 到 |
-| **T-Task 15**（可选，M4） | M4 | FR-17 项目来源标识（需 `IO-9` 拍板）；FR-18 `LibraryKind` 扩 trigger（需 `IO-3`）；第三种 kind | 视拍板 | — | 仅在拍板后启动 |
+| **T-Task 15**（可选，M4） | M4 | FR-17 项目来源标识（需 `IO-9` 拍板）；FR-18 `LibraryKind` 扩 trigger（**已在 §13 追加实现，但不是扩展 `LibraryKind`，而是新增专用 `brook_trigger_*` 工具，通用 `LibraryKind` 仍为 5 值**）；第三种 kind | 视拍板 | — | 仅在拍板后启动 |
 
 **建议 PR 顺序**（与 PRD §8 一致）：1 → 2/3/4 → 5/6/7/8 → 10/11 → 12a/12b/12c → 13 → 9 → 14。
 
@@ -2492,7 +2492,7 @@ coordinator 启动 → ProductService.initialize()
 | github 触发器的 `overlap = buffer_one` 退化为 `skip`，`reason` 用 `skip` 口径（[新增 · R-33]） | 设计决定 | 排队槽只由 `TriggerScheduler` 排空，github 没有「下一次 tick」→ `TQ-7`；reason 不得写「已有一个排队」（§5.6 步骤 2、§6.3） |
 | `buffer_one` 的排队点超过 `missedGraceMs` 不执行（[新增 · R-16]） | 设计决定（与 SEM-6 / AC-94 同一口径；`TQ-8`） | 记 1 行 `skipped`（`Queued run was missed while the coordinator was offline: …`），不建项目、不 claim；见 §5.7.2 步骤 1 / §6.3 |
 | 复制 workspace 时剥离触发器运行时字段（[新增 · R-22]） | 设计决定 | `copyWorkspaceAssets()`（`workspace-migration.ts:659`，[更新 · R-40]）复制 `triggers/` 时把 `next_fire_at` / `pending_scheduled_at` 置 `null`，由新 workspace 的 §6.8 第 2 步以新 `now` 重算（§8.2） |
-| FR-18（Agent 抽屉 `brook_*` 支持 Trigger） | **本期不实现**（P2） | `LibraryKind` 保持 5 值；`AC-109` 成立 |
+| FR-18（Agent 抽屉 `brook_*` 支持 Trigger） | **已实现（2027-01-02 追加，见 §13）** | 会话侧 Trigger 工具为专用 `brook_trigger_*`（8 个），直接调用 `ProductService` 的 Trigger 方法；通用 `LibraryKind` 仍为 5 值 |
 | 触发者写权限 / bot actor 拒绝 / 防自触发循环（`[9]` 外部做法） | **本期不做**（PRD Q-1 待确认） | 建议随 `Q-1` 一起定 |
 | 失败告警（Inbox / 外部通知 / 自动暂停，PRD `Q-4`） | **本期不做**（SEM-11 / `IO-8`） | 失败只在 `Activity` 可见 |
 | 全局停用全部触发器开关（PRD `Q-5`） | **本期不做** | 只有 `BROOK_TRIGGERS_DISABLED` 运维开关（§8.3） |
@@ -2507,6 +2507,7 @@ coordinator 启动 → ProductService.initialize()
 | 2027-01-01 | **v2 · Round 2**（修订模式） | **按 `artifacts/tech-design-review.md`（结论「不通过」）的 14 条问题逐条修订**。**未改**任何 FR-x / AC-x / IX-x / IS-x / IA-x 编号，**未改** `prd.md` / `interaction-design.md` / `interaction-matrix.md` / `analysis.md`，**未改**任何代码。全部修订明细见下方「Round 2 改动明细」 | 见下方逐条表 |
 | 2027-01-01 | **v3 · Round 3**（修订模式） | **按 `artifacts/tech-design-review.md`（Round 2 复审，结论「修改后通过」）的 14 条问题（2 Major：R-15、R-16；6 Minor：R-17…R-22；6 Nit：R-23…R-28）逐条修订**，保留原章节结构与全部编号。**未改**任何 FR-x / AC-x / IX-x / IS-x / IA-x 编号，**未改** `prd.md` / `interaction-design.md` / `interaction-matrix.md` / `analysis.md` / `tech-design-review.md`，**未改**任何代码。全部修订明细见下方「Round 3 改动明细」 | 见下方逐条表 |
 | 2027-01-01 | **v4 · Round 4**（修订模式） | **按 `artifacts/tech-design-review.md`（Round 3 复审，结论「修改后通过」）的 12 条问题（1 Major：R-29；6 Minor：R-30…R-35；5 Nit：R-36…R-40）逐条修订**，保留原章节结构与全部编号（含 Round 1/2/3 已落地条目）。**未改**任何 FR-x / AC-x / IX-x / IS-x / IA-x 编号与含义，**未改** `prd.md` / `interaction-design.md` / `interaction-matrix.md` / `analysis.md` / `tech-design-review.md`，**未改**任何代码。全部修订明细见下方「Round 4 改动明细」 | 见下方逐条表 |
+| 2027-01-02 | **v5 · 追加实现** | 新增会话侧 Trigger 工具（`brook_trigger_list` / `brook_trigger_get` / `brook_trigger_create` / `brook_trigger_update` / `brook_trigger_delete` / `brook_trigger_set_enabled` / `brook_trigger_run_now` / `brook_trigger_activity`）；FR-18 从「本期不实现」改为已实现（§13）。未改 §1–§11 的其他设计结论与任何 FR / AC / IX / IS / IA 编号 | §2.1（FR-18）、§11.3、§13 |
 
 ### Round 2 改动明细（R-1 … R-14）
 
@@ -2578,3 +2579,42 @@ coordinator 启动 → ProductService.initialize()
 - **tech-design-reviewer（本轮复审）**：**R-29…R-40 的逐条落点见 §12「Round 4 改动明细」**（R-15…R-28 的落点仍在「Round 3 改动明细」）。Round 4 的唯一 Major **R-29** 的要点：§5.5 新增 `lastCreated(triggerId)`（8 KB 尾读反向扫 → 回退 `list()`，上限 `maxEventsPerTrigger` 1000 行）→ §5.6 新增「重叠判定符号」表定义 `lastCreatedProject` / `projectStatusOf` / `isActive` → §5.6 步骤 2 与 §5.7.2 步骤 1 统一改用它 → §5.10.8 契约第 4′ 条「`last()` 不得用于重叠判定」→ §9.4 四条新用例（`created → skipped → 下一 tick 仍重叠`、`created → rate_limited → 仍跳过`）。
 - **code-implementer**：按 §10 的 T-Task 1 → 14 顺序实现；先落 T-Task 1（contracts，含 §5.1.5 三个请求体 schema）与 T-Task 2/3/4（纯函数 + 存储 + 校验，全可单测），再落 T-Task 5/6（runner + scheduler），最后前端。实现时**逐条对照 §5.13.8 的 IS 表**与 `artifacts/interaction-matrix.md` 的 IA-1…IA-79；`TQ-4` 的图标迁移（5 个既有 `<svg>`）在 T-Task 10 内完成，否则 AC-74 不成立。**十五条实现红线（Round 2 新增 4 条 + Round 3 新增 7 条）**：① 只有 `TriggerRunner.run()` 写 claim，唯一例外是 GitHub 4.a（→ `skipClaim: true`）；② `buffer_one` 入队不写 claim；③ 事件文件只能由 `ProjectFiles.writeSystemFile` 写，外部写（`writeText` / `writeArtifact`）必须继续抛；④ `time` / `cron` 的必填与格式错误只能返回 422 + `details.reason`（不能是 Zod 400）；⑤ **[R-15] `kind_config.*` 的字段级语义校验一律不得写在 Zod 里**（`repository` / `minute` / `weekday` 的校验只能在 `validate`）；⑥ **[R-16] `buffer_one` 排空路径必须先过 `missedGraceMs`**，超过即清槽位 + 1 行 `Queued run was missed…`，不得建项目；⑦ **[R-21] tick 内 claim GC 用 `listTriggerIdsWithClaims()` 且在 `kind` / `enabled` 过滤之前**；⑧ **[R-18] `pendingReconcile` + tick 步骤 0′ 必须实现**（否则宽限期内崩溃的 claim 永远没有 Activity 行）；⑨ **[R-29] 重叠判定只能用 `activity.lastCreated()`（+ §5.6「重叠判定符号」表里的 `lastCreatedProject` / `projectStatusOf` / `isActive`），不得用 `activity.last()`**；`TriggerSchedulerOptions` 要注入 `projectStatus`；⑩ **[R-30] `buffer_one` 排队点错过时**不 `continue`**（同一 tick 仍推进 `next_fire_at`）→ `daily` 场景是 **2 行** `skipped`（先 `Queued run was missed…` 再 `Missed…`），不要为了凑「1 行」去改伪码；⑪ **[R-31] `previewSchedule` 入参是 `{ schedule }`、方法内不再跑 Zod**（否则合法预览请求全 400）；⑫ **[R-32] `useSetTriggerEnabled().mutate({ enabled, revision })` 必须带 `revision`**（`pause` / `resume` 的 `If-Match`）；⑬ **[R-33] github + `buffer_one` 用 `skip` 的 reason**（不写 `and one run is already queued`）；⑭ **[R-34] `minute_invalid` / `weekday_invalid` 走 422 + `details.field`**（不是 400），且 `CompileScheduleReason` 里不得再有 `minute_required`；⑮ **[R-35] 未加节流（`TR-14`）前不得注册 `/api/triggers/github/webhook` 路由**。
 - **code-reviewer**：重点核对：① `next_fire_at` 回写**不得** bump `revision`（§4 结论 4 / TR-10）；② claim 先落盘、崩溃对账的三重门槛 + `deferredClaims`/`pendingReconcile` 复查 + `pruneClaims`（含 github / 停用触发器）（§5.5 / §5.7.2 步骤 0、0′ / §6.8）；③ `inputs/trigger-event.json` 的只读判定两处共用 `isReadOnlyPath`，且**只有** `writeSystemFile` 能写它（TR-2 / R-2）；④ 前端不得出现 cron 解析或 next-fire 自算（§5.13.3），`canSubmit` 不得含 `isFetching`（R-14）；⑤ 所有写路由都走 `parseIfMatch`；⑥ 日志与响应不含 secret（§9.1）；⑦ `reason` 里的 payload 派生字符串都经过 `truncateForReason`（R-9）；⑧ `GET /api/triggers` 不得再整文件 `list()` 活动（R-8）；⑨ **[R-15]** `POST/PUT /api/triggers` 的 `repository:'not-a-repo'` 必须是 422 + `details.field='kind_config.github.repository'`（不是 400）；⑩ **[R-19]** `PUT` 不带 `enabled` 时不得改变 `enabled`；`kind_config` 未知键是 400、`kind_mismatch` 是 422；⑪ **[R-22]** 复制 workspace 后 `triggers/*.yaml` 的 `next_fire_at` / `pending_scheduled_at` 必须为 `null`；⑫ **[R-20]** 活动截断只在计数 `> 1000 + 250` 或 `stat.size > 1 MB` 时发生（不得每次 append 读文件）；⑬ **[R-29]** 有没有任何地方用 `activity.last()` 做重叠判定（grep `last()` 的调用点，只应在 `last_activity` / view 组装）；`lastCreated()` 的 8 KB 尾读 + `list()` 回退两条路径都要有；⑭ **[R-31]** `previewSchedule` 方法体里不得出现 `scheduleTriggerConfigSchema.parse`；⑮ **[R-32]** 前端每个 `pause` / `resume` 请求都带 `If-Match`；⑯ **[R-30]** 断言「恰好 1 行 `skipped`」的用例必须限定为 `weekly`（`daily` 是 2 行）；⑰ **[R-38]** 读盘 `superRefine` 的三条规则都在，且只用于读盘（请求体侧 `kind_mismatch` 仍走 `assertKindConfigMatchesKind` → 422）。
+
+---
+
+## 13. 追加实现：会话侧 Trigger 工具（2027-01-02）
+
+> 本节记录 v0.13 交付后的追加实现：把 FR-18 从「本期不实现」落成代码。不改动 §1–§11 的其他设计结论，也不改任何 FR / AC / IX / IS / IA 编号。
+
+### 13.1 范围
+
+会话助手可以在**当前 workspace** 内配置、修改、删除全部 Trigger，覆盖列出 / 读取 / 创建 / 修改 / 删除，并含启停（pause / resume）、`Run now` 与 `Activity` 查询。
+
+### 13.2 会话工具清单（新增）
+
+实现载体：`apps/server/src/conversation-tools.ts`（`BROOK_TOOL_DEFINITIONS` 与 `ConversationToolbox.execute`）。全部工具直接调用 `ProductService` 的 Trigger 方法，不新增第二套校验或状态规则。
+
+| 工具 | 对应的 `ProductService` / `/api/triggers` | 说明 |
+|---|---|---|
+| `brook_trigger_list` | `listTriggers` + `triggerListMeta`（`GET /api/triggers`） | 列出当前 workspace 的全部 Trigger（id、name、kind、target、enabled、revision、next_fire_at、schedule summary、last_activity） |
+| `brook_trigger_get` | `getTrigger`（`GET /api/triggers/:id`） | 读取一个 Trigger 的完整定义（含 `kind_config`）与 revision |
+| `brook_trigger_create` | `triggerCreateSchema` + `createTrigger`（`POST /api/triggers`） | 请求体 schema、目标校验、id 生成与 `next_fire_at` 计算都与 API 一致；返回新 Trigger（id、revision、next_fire_at） |
+| `brook_trigger_update` | `triggerUpdateSchema` + `updateTrigger`（`PUT /api/triggers/:id`） | 需要读取时的 revision；冲突返回 `revision_conflict` 并提示重新读取；不改变 `enabled`（启停走 `brook_trigger_set_enabled`） |
+| `brook_trigger_delete` | `deleteTrigger`（`DELETE /api/triggers/:id`） | 需要 revision；删除立即生效且不可恢复：不再触发、活动历史一并删除；工具描述写明影响，工具本身无内建确认步骤（删除前按 `brook-core` 规则在对话中向业主确认） |
+| `brook_trigger_set_enabled` | `setTriggerEnabled`（`POST /api/triggers/:id/pause` / `resume`） | 停用 / 启用；停用后不再触发（`next_fire_at` 清空），立即生效；工具本身无内建确认步骤（停用前按 `brook-core` 规则在对话中向业主确认） |
+| `brook_trigger_run_now` | `runTriggerNow`（`POST /api/triggers/:id/run-now`） | 立即运行一次，不改变 `enabled` 与 `next_fire_at`；返回 `{ project_id, activity }` |
+| `brook_trigger_activity` | `listTriggerActivity`（`GET /api/triggers/:id/activity`） | 活动查询；`view` / `order` / `limit` / `offset` 与 API 查询参数一致 |
+
+另外 `brook_overview` 的 `counts` 增加 `triggers`，并返回当前 workspace 的 Trigger 摘要列表（id、name、revision、kind、target、enabled、next_fire_at），便于先发现再读取。
+
+### 13.3 语义与边界
+
+- **同一套规则**：`brook_trigger_create` / `brook_trigger_update` 先以 `triggerCreateSchema` / `triggerUpdateSchema` 校验请求体（与路由相同，校验失败为 `bad_request` + `details.issues`），再由 `ProductService` 执行 kind 匹配、kind config 语义校验、目标存在性检查、重名检查与 `next_fire_at` 计算。错误 code / 状态 / details 与 `/api/triggers` 一致。
+- **revision 乐观并发**：`brook_trigger_update` / `brook_trigger_delete` / `brook_trigger_set_enabled` / `brook_trigger_run_now` 必须传入读取时的 revision；过期 revision 返回 `revision_conflict`（412），并在 `details.hint` 提示用 `brook_trigger_get` 重新读取（错误 code / message / details 保持服务原样，未改写规则）。
+- **作用域**：`ConversationToolbox` 只持有其所属 workspace 的 `ProductService` 实例；Trigger 工具不接收任何 workspace 参数（`inputSchema` 为 `additionalProperties: false`），只能读写当前 workspace 的 Trigger，不能跨 workspace。
+- **影响说明**：删除与停用的影响写在工具描述与系统提示中（删除后不再触发、活动历史删除；停用后不再触发直到重新启用）。工具本身没有内建确认步骤 / 确认码，一次调用即生效且没有撤销；按 `brook-core` 的既有核心规则，删除或停用前仍需在对话中先向业主确认（未新增任何确认流程或服务端校验）。
+- **与 FR-18 的关系**：FR-18 原计划通过扩展通用 `LibraryKind` 支持 Trigger；追加实现改用专用 `brook_trigger_*` 工具，因为 Trigger 的请求体、`enabled` 启停、`Run now` 与 `Activity` 接口与通用库模型不同。通用 `brook_*`（`brook_list` 等）仍然不接受 `triggers`（`LibraryKind` 保持 5 值），因此「通用 `brook_*` 对 `triggers` 返回不支持」的 AC-109 仍然成立，Trigger 的读写改由专用 `brook_trigger_*` 工具提供。
+
+### 13.4 测试
+
+`apps/server/test/conversation-trigger-tools.test.ts`：工具清单与描述；列出 / 读取 / 创建 / 修改（含暂停编辑不翻转 `enabled`）/ 启停 / `Run now` / `Activity` / 删除全流程；与 `/api/triggers` 共用的 schema 校验、目标检查、重名与 revision 冲突语义；两个 workspace 之间的作用域隔离。
