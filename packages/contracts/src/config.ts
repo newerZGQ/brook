@@ -113,6 +113,7 @@ export const legacyAppConfigSchema = z
         skills: z.string().optional(),
         mcpServers: z.string().optional(),
         projects: z.string().optional(),
+        triggers: z.string().optional(),
       })
       .default({}),
     notifications: z.unknown().optional(),
@@ -128,6 +129,7 @@ export const workspacePathsSchema = z.object({
   skills: z.string().optional(),
   mcpServers: z.string().optional(),
   projects: z.string().optional(),
+  triggers: z.string().optional(),
 });
 export type WorkspacePathsConfig = z.infer<typeof workspacePathsSchema>;
 
@@ -172,6 +174,7 @@ export interface ResolvedWorkspacePaths {
   skills: string;
   mcpServers: string;
   projects: string;
+  triggers: string;
 }
 
 export interface RuntimeConfig {

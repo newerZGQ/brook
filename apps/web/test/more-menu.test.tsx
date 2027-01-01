@@ -28,6 +28,7 @@ describe('MoreMenu', () => {
     const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
     expect(hrefs).toEqual([
       '/projects',
+      '/triggers',
       '/inbox',
       '/workers',
       '/blueprints',

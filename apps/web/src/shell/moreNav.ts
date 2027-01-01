@@ -21,6 +21,7 @@ export const MORE_NAV_GROUPS: readonly MoreNavGroup[] = [
     label: 'Workspace',
     items: [
       { to: '/projects', label: 'Projects' },
+      { to: '/triggers', label: 'Triggers' },
       { to: '/inbox', label: 'Inbox' },
       { to: '/workers', label: 'Workers' },
     ],

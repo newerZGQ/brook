@@ -31,6 +31,15 @@ export interface CreateServiceOptions {
   deferScheduling?: boolean;
   /** Notification channel providers; defaults to the production `qq-email` provider. */
   notificationChannelProviders?: NotificationChannelProvider[];
+  /** Trigger scheduler overrides; tests inject a deterministic clock. */
+  trigger?: {
+    tickIntervalMs?: number;
+    missedGraceMs?: number;
+    now?: () => string;
+    githubIngressEnabled?: boolean;
+    webhookSecret?: string;
+    disabled?: boolean;
+  };
   log?: BrookLog;
 }
 
@@ -225,6 +234,22 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     toolApiBase: options.toolApiBase,
     createRuntime,
     probeMcpServer: mcpProbe,
+    ...(options.trigger?.tickIntervalMs !== undefined
+      ? { triggerTickIntervalMs: options.trigger.tickIntervalMs }
+      : {}),
+    ...(options.trigger?.missedGraceMs !== undefined
+      ? { triggerMissedGraceMs: options.trigger.missedGraceMs }
+      : {}),
+    ...(options.trigger?.now ? { now: options.trigger.now } : {}),
+    ...(options.trigger?.githubIngressEnabled !== undefined
+      ? { githubIngressEnabled: options.trigger.githubIngressEnabled }
+      : {}),
+    ...(options.trigger?.webhookSecret !== undefined
+      ? { githubWebhookSecret: options.trigger.webhookSecret }
+      : {}),
+    ...(options.trigger?.disabled !== undefined
+      ? { triggersDisabled: options.trigger.disabled }
+      : {}),
     log,
   });
   await service.initialize({ deferScheduling: options.deferScheduling });

@@ -6,7 +6,8 @@ import { ErrorBanner, formatDateTime } from '../components';
 import { useConversations, useCreateConversation, useDeleteConversation, useInbox } from '../hooks';
 import { ConversationSidebar } from '../pages/conversations/ConversationSidebar';
 import { MoreMenu } from './MoreMenu';
-import { NarrowToolbar } from './NarrowToolbar';
+import { NarrowToolbar, type NarrowToolbarProps } from './NarrowToolbar';
+import { PageTitleProvider, usePageTitle } from './pageTitle';
 import { ShellDrawer } from './ShellDrawer';
 import { ShellRail } from './ShellRail';
 import type { ShellOutletContext } from './outletContext';
@@ -14,6 +15,12 @@ import { useLayoutPreferences, useShellBreakpoint } from './useLayoutPreferences
 import { useShellShortcuts } from './useShellShortcuts';
 
 type ShellOverlay = null | 'more' | 'left' | 'right';
+
+/** The narrow toolbar needs the registered page title, which lives in context. */
+function NarrowToolbarWithTitle(props: Omit<NarrowToolbarProps, 'pageTitle'>) {
+  const pageTitle = usePageTitle();
+  return <NarrowToolbar {...props} pageTitle={pageTitle} />;
+}
 
 export function AppShell() {
   const { conversationId } = useParams<{ conversationId?: string }>();
@@ -199,35 +206,37 @@ export function AppShell() {
       ) : null}
 
       <main className={`shell-middle${inConversations ? ' is-conversation' : ''}`}>
-        {breakpoint === 'narrow' ? (
-          <NarrowToolbar
-            leftOpen={overlay === 'left'}
-            leftTriggerRef={leftToolbarTriggerRef}
-            onToggleLeft={() =>
-              setOverlay((current) => (current === 'left' ? null : 'left'))
-            }
-            showRight={inConversations}
-            rightOpen={overlay === 'right'}
-            rightTriggerRef={rightToolbarTriggerRef}
-            onToggleRight={() =>
-              setOverlay((current) => (current === 'right' ? null : 'right'))
-            }
-            moreOpen={overlay === 'more'}
-            moreTriggerRef={moreToolbarButtonRef}
-            onToggleMore={toggleMore}
-            inboxCount={inboxCount}
-            conversationTitle={activeConversation?.title}
-            conversationDetail={activeConversationDetail}
-          />
-        ) : null}
-        {breakpoint === 'narrow' && createError && overlay !== 'left' ? (
-          <div className="shell-narrow-error">
-            <ErrorBanner message={createError} onDismiss={() => setCreateError(null)} />
+        <PageTitleProvider>
+          {breakpoint === 'narrow' ? (
+            <NarrowToolbarWithTitle
+              leftOpen={overlay === 'left'}
+              leftTriggerRef={leftToolbarTriggerRef}
+              onToggleLeft={() =>
+                setOverlay((current) => (current === 'left' ? null : 'left'))
+              }
+              showRight={inConversations}
+              rightOpen={overlay === 'right'}
+              rightTriggerRef={rightToolbarTriggerRef}
+              onToggleRight={() =>
+                setOverlay((current) => (current === 'right' ? null : 'right'))
+              }
+              moreOpen={overlay === 'more'}
+              moreTriggerRef={moreToolbarButtonRef}
+              onToggleMore={toggleMore}
+              inboxCount={inboxCount}
+              conversationTitle={activeConversation?.title}
+              conversationDetail={activeConversationDetail}
+            />
+          ) : null}
+          {breakpoint === 'narrow' && createError && overlay !== 'left' ? (
+            <div className="shell-narrow-error">
+              <ErrorBanner message={createError} onDismiss={() => setCreateError(null)} />
+            </div>
+          ) : null}
+          <div className={`shell-outlet${inConversations ? ' is-conversation' : ''}`}>
+            <Outlet context={outletContext} />
           </div>
-        ) : null}
-        <div className={`shell-outlet${inConversations ? ' is-conversation' : ''}`}>
-          <Outlet context={outletContext} />
-        </div>
+        </PageTitleProvider>
       </main>
 
       {inConversations && breakpoint !== 'narrow' ? (

@@ -7,6 +7,7 @@ import {
   type WorkerToolset,
 } from '@brook/agent-runtime';
 import { atomicWrite, safeResolve } from './fs.js';
+import { isReadOnlyPath } from './workspace-files.js';
 
 export function normalizeToolPath(p: string): string {
   if (typeof p !== 'string' || p.length === 0) {
@@ -141,8 +142,8 @@ export function createAttemptTools(options: AttemptToolOptions): AttemptTools {
       if (rel.endsWith('/')) {
         throw new WorkerToolError('invalid_path', 'only files can be written');
       }
-      if (rel === 'records' || rel.startsWith('records/')) {
-        throw new WorkerToolError('invalid_path', 'records/ is system-managed and read-only');
+      if (isReadOnlyPath(rel)) {
+        throw new WorkerToolError('invalid_path', `${rel} is system-managed and read-only`);
       }
       const abs = await resolveWorkspacePath(options.workspaceDir, rel);
       const existing = await fs.lstat(abs).catch(() => null);

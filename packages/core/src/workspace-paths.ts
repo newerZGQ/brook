@@ -20,6 +20,10 @@ export interface WorkspacePaths {
   workflowsDir: string;
   blueprintsDir: string;
   mcpServersDir: string;
+  /** `<root>/triggers` (trigger definitions; `paths.triggers` may override). */
+  triggersDir: string;
+  /** `<root>/triggers-activity` (activity log + idempotency claims). */
+  triggersActivityDir: string;
   /** Operator skills (`agent-skills/`). */
   agentSkillsDir: string;
   /** `<root>/worker-presets.json` */
@@ -61,6 +65,8 @@ export function workspacePaths(appDataDir: string, workspaceId: string): Workspa
     workflowsDir: path.join(root, 'workflows'),
     blueprintsDir: path.join(root, 'blueprints'),
     mcpServersDir: path.join(root, 'mcp-servers'),
+    triggersDir: path.join(root, 'triggers'),
+    triggersActivityDir: path.join(root, 'triggers-activity'),
     agentSkillsDir: path.join(root, 'agent-skills'),
     workerPresetsFile: path.join(root, 'worker-presets.json'),
     projectsDir: path.join(root, 'projects'),

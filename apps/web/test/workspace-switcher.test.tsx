@@ -78,6 +78,7 @@ describe('More panel workspace switcher at the panel footer', () => {
       const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
       expect(hrefs).toEqual([
         '/projects',
+        '/triggers',
         '/inbox',
         '/workers',
         '/blueprints',

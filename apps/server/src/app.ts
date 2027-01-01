@@ -35,10 +35,16 @@ import {
   updateCommentBodySchema,
   updateAppDataLocationSchema,
   writeFileBodySchema,
+  triggerCreateSchema,
+  triggerPreviewRequestSchema,
+  triggerUpdateSchema,
+  triggerActivityViewSchema,
+  triggerActivityOrderSchema,
   type SseEvent,
 } from '@brook/contracts';
 import {
   AppError,
+  TRIGGER_ID_PATTERN,
   appDataLocationInfo,
   listTransfer,
   readTransfer,
@@ -851,6 +857,128 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const { conversations } = rt(req);
     const { id, recommendationId } = req.params as { id: string; recommendationId: string };
     return conversations.dismissRecommendation(id, recommendationId);
+  });
+
+
+  // ---------------------------------------------------------------------------
+  // Triggers
+  // ---------------------------------------------------------------------------
+
+  /**
+   * `:id` also names files under `triggers/` and `triggers-activity/`, and
+   * Fastify URI-decodes route params (`%2F` becomes `/`). Reject anything
+   * outside the trigger id alphabet before any service call.
+   */
+  const triggerIdParam = (req: FastifyRequest): string => {
+    const { id } = req.params as { id: string };
+    if (typeof id !== 'string' || !TRIGGER_ID_PATTERN.test(id)) {
+      throw new AppError('bad_request', 'invalid trigger id', undefined, 400);
+    }
+    return id;
+  };
+
+  const parseTriggerActivityQuery = (req: FastifyRequest) => {
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const readInt = (key: string, fallback: number): number => {
+      const raw = query[key];
+      if (raw === undefined || raw === '') return fallback;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || !Number.isInteger(value)) {
+        throw new AppError('bad_request', `${key} must be an integer`, undefined, 400);
+      }
+      return value;
+    };
+    const view = query.view === undefined ? 'all' : triggerActivityViewSchema.safeParse(query.view);
+    if (typeof view !== 'string' && !view.success) {
+      throw new AppError('bad_request', 'view must be one of all, created, not_run', undefined, 400);
+    }
+    const order =
+      query.order === undefined ? 'desc' : triggerActivityOrderSchema.safeParse(query.order);
+    if (typeof order !== 'string' && !order.success) {
+      throw new AppError('bad_request', 'order must be asc or desc', undefined, 400);
+    }
+    return {
+      view: typeof view === 'string' ? view : view.data,
+      order: typeof order === 'string' ? order : order.data,
+      limit: readInt('limit', 50),
+      offset: readInt('offset', 0),
+    };
+  };
+
+  app.get('/api/triggers', async (req) => {
+    const { service } = rt(req);
+    return {
+      triggers: await service.listTriggers(),
+      meta: service.triggerListMeta(),
+    };
+  });
+
+  app.post('/api/triggers/preview-schedule', async (req) => {
+    const { service } = rt(req);
+    const body = triggerPreviewRequestSchema.parse(req.body ?? {});
+    return service.previewSchedule(body);
+  });
+
+  // Write routes emit their SSE events from ProductService (one broadcast per
+  // mutation, timestamped by the service clock) — never also from the route.
+  app.post('/api/triggers', async (req, reply) => {
+    const { service } = rt(req);
+    const body = triggerCreateSchema.parse(req.body ?? {});
+    const view = await service.createTrigger(body);
+    reply.code(201);
+    return view;
+  });
+
+  app.get('/api/triggers/:id', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    return service.getTrigger(id);
+  });
+
+  app.put('/api/triggers/:id', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    const revision = parseIfMatch(req);
+    const body = triggerUpdateSchema.parse(req.body ?? {});
+    return service.updateTrigger(id, body, revision);
+  });
+
+  app.delete('/api/triggers/:id', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    const revision = parseIfMatch(req);
+    await service.deleteTrigger(id, revision);
+    return { ok: true };
+  });
+
+  app.post('/api/triggers/:id/pause', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return service.setTriggerEnabled(id, false, revision);
+  });
+
+  app.post('/api/triggers/:id/resume', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return service.setTriggerEnabled(id, true, revision);
+  });
+
+  app.post('/api/triggers/:id/run-now', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return service.runTriggerNow(id, revision);
+  });
+
+  app.get('/api/triggers/:id/activity', async (req) => {
+    const { service } = rt(req);
+    const id = triggerIdParam(req);
+    return service.listTriggerActivity(id, parseTriggerActivityQuery(req));
   });
 
   // ---------------------------------------------------------------------------

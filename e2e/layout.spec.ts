@@ -105,6 +105,7 @@ test('the More panel lists the ten destinations in three groups and highlights t
   );
   expect(hrefs).toEqual([
     '/projects',
+    '/triggers',
     '/inbox',
     '/workers',
     '/blueprints',
@@ -123,7 +124,7 @@ test('the More panel lists the ten destinations in three groups and highlights t
     'aria-current',
     'page',
   );
-  for (const name of ['Projects', 'Inbox', 'Workers', 'Blueprints', 'Workflows', 'Agents', 'Skills', 'Context', 'Settings']) {
+  for (const name of ['Projects', 'Triggers', 'Inbox', 'Workers', 'Blueprints', 'Workflows', 'Agents', 'Skills', 'Context', 'Settings']) {
     await expect(dialog.getByRole('link', { name, exact: true })).not.toHaveAttribute(
       'aria-current',
       'page',

@@ -470,6 +470,7 @@ export function mergeWorkspaceRuntimeConfig(args: MergeArgs): RuntimeConfig {
     skills: resolveWorkspacePathSetting(workspaceRoot, 'skills', workspace.paths.skills, 'skills'),
     mcpServers: resolveWorkspacePathSetting(workspaceRoot, 'mcpServers', workspace.paths.mcpServers, 'mcp-servers'),
     projects: resolveWorkspacePathSetting(workspaceRoot, 'projects', workspace.paths.projects, 'projects'),
+    triggers: resolveWorkspacePathSetting(workspaceRoot, 'triggers', workspace.paths.triggers, 'triggers'),
   };
 
   return applyEnvOverrides({
@@ -537,6 +538,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
       skills: path.join(resolved, 'skills'),
       mcpServers: path.join(resolved, 'mcp-servers'),
       projects: path.join(resolved, 'projects'),
+      triggers: path.join(resolved, 'triggers'),
     },
     workspaceId: 'ws_default',
     workspaceRoot: resolved,
@@ -793,6 +795,7 @@ function legacyDefaults(appDataDir: string): Record<string, unknown> {
       skills: path.join(resolved, 'skills'),
       mcpServers: path.join(resolved, 'mcp-servers'),
       projects: path.join(resolved, 'projects'),
+      triggers: path.join(resolved, 'triggers'),
     },
   };
 }
