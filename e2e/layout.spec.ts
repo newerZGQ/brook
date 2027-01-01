@@ -188,6 +188,33 @@ test('the More panel stays mounted, closes on Escape and returns focus to the Mo
   expect(await page.locator('[inert]').count()).toBe(0);
 });
 
+test('the More panel is tall enough to show every destination without inner scrolling', async ({
+  page,
+}) => {
+  await page.goto('/conversations');
+  const dialog = await openMore(page);
+
+  // The 10 destinations and the workspace switcher footer must all be reachable
+  // by looking at the panel, not by scrolling it.
+  const metrics = await page.evaluate(() => {
+    const panel = document.getElementById('shell-more-panel')!;
+    const rect = panel.getBoundingClientRect();
+    return {
+      scrollHeight: panel.scrollHeight,
+      clientHeight: panel.clientHeight,
+      top: rect.top,
+      bottom: rect.bottom,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight);
+  expect(metrics.top).toBeGreaterThanOrEqual(8);
+  expect(metrics.bottom).toBeLessThanOrEqual(metrics.viewportHeight);
+
+  await expect(dialog.getByRole('link', { name: 'Settings', exact: true })).toBeInViewport();
+  await expect(dialog.locator('.shell-more-footer .shell-workspace-switcher')).toBeInViewport();
+});
+
 test('the right sidebar defaults to expanded at 1440 and persists collapse', async ({
   page,
   request,
