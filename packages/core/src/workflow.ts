@@ -1,5 +1,7 @@
 import {
   DEFAULT_AI_TIMEOUT_SECONDS,
+  DEFAULT_GATE_MAX_RETURNS,
+  MAX_GATE_RETURNS,
   workflowLibraryEntrySchema,
   workflowDefinitionSchema,
   type EdgeDefinition,
@@ -124,6 +126,15 @@ export function normalizeWorkflowDefinition(workflow: WorkflowDefinition): Proje
             segment: 'main',
             ...(workflow.description ? { goal: workflow.description } : {}),
             ...workflow.coordinator,
+            ...(workflow.coordinator.gate
+              ? {
+                  gate: {
+                    enabled: workflow.coordinator.gate.enabled ?? false,
+                    max_returns:
+                      workflow.coordinator.gate.max_returns ?? DEFAULT_GATE_MAX_RETURNS,
+                  },
+                }
+              : {}),
           } satisfies ProjectCoordinator,
         ]
       : [],
@@ -402,6 +413,24 @@ export function validateWorkflowDefinition(
 ): WorkflowValidationOutcome {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const raw = input as Record<string, unknown>;
+    const rawGate = raw.gate;
+    if (
+      raw.coordinator === undefined &&
+      rawGate &&
+      typeof rawGate === 'object' &&
+      !Array.isArray(rawGate) &&
+      (rawGate as Record<string, unknown>).enabled === true
+    ) {
+      errors.push({
+        code: 'gate_without_coordinator',
+        message: 'coordinator gate is enabled but the workflow has no coordinator',
+        path: 'gate',
+        severity: 'error',
+      });
+    }
+  }
   const parsed = workflowDefinitionSchema.safeParse(input);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
@@ -458,6 +487,22 @@ export function validateWorkflowDefinition(
   }
   if (workflow.agents.length === 0) {
     errors.push({ code: 'no_nodes', message: 'workflow must define at least one agent', severity: 'error' });
+  }
+
+  if (workflow.coordinator?.gate?.enabled) {
+    const gate = workflow.coordinator.gate;
+    if (
+      !Number.isInteger(gate.max_returns) ||
+      gate.max_returns < 1 ||
+      gate.max_returns > MAX_GATE_RETURNS
+    ) {
+      errors.push({
+        code: 'gate_max_returns_invalid',
+        message: `coordinator.gate.max_returns must be an integer between 1 and ${MAX_GATE_RETURNS}`,
+        path: 'coordinator.gate.max_returns',
+        severity: 'error',
+      });
+    }
   }
 
   const seenEdges = new Set<string>();
@@ -528,6 +573,18 @@ export function validateWorkflowDefinition(
           severity: 'error',
         });
       }
+    }
+    if (
+      workflow.coordinator?.gate?.enabled &&
+      workflow.agents.every((agent) => (graph.preds.get(agent.id) ?? []).length === 0)
+    ) {
+      warnings.push({
+        code: 'gate_no_upstream',
+        message:
+          'gate is enabled but every agent in this workflow is an entry agent, so nothing can be returned to',
+        path: 'coordinator.gate',
+        severity: 'warning',
+      });
     }
   }
 

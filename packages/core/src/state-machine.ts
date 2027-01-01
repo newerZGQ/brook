@@ -1,6 +1,7 @@
 import type {
   EventType,
   FailureReason,
+  GateBlockedReason,
   WorkflowAgent,
   AgentPhase,
   AgentState,
@@ -9,6 +10,7 @@ import type {
 } from '@brook/contracts';
 import type { WorkflowGraphInfo } from './workflow.js';
 import { segmentOfAgent } from './workflow.js';
+import { gateForAgent, gateMaxReturns } from './coordinator.js';
 import { hasAutomatedWorker } from './worker.js';
 import type { LoopSegmentRuntime } from './loops.js';
 
@@ -125,8 +127,79 @@ export function failAgent(ctx: EngineContext, agent: AgentState, reason: Failure
   agent.phase = null;
   agent.waiting_reason = null;
   agent.failure_reason = reason;
+  delete agent.gate;
   agent.updated_at = ctx.now();
   ctx.emit('agent.failed', agent.agent_id, { reason }, agent.round);
+}
+
+/**
+ * Enter the coordinator gate after an automated agent completes. Idempotent:
+ * re-entering while already `awaiting_gate` never emits a second request.
+ */
+export function enterGate(
+  ctx: EngineContext,
+  agent: AgentState,
+  maxReturns: number,
+  extra?: Record<string, unknown>,
+): void {
+  if (agent.phase === 'awaiting_gate') return;
+  const loop = loopForAgent(ctx, agent.agent_id);
+  agent.gate = {
+    role: null,
+    peer_agent_id: null,
+    returns: loop?.returns ?? 0,
+    max_returns: maxReturns,
+    blocked_reason: null,
+  };
+  agent.updated_at = ctx.now();
+  setAgentPhase(ctx, agent, 'awaiting_gate', null);
+  ctx.emit(
+    'agent.gate.requested',
+    agent.agent_id,
+    {
+      returns: agent.gate.returns,
+      max_returns: maxReturns,
+      ...extra,
+    },
+    agent.round,
+  );
+}
+
+/**
+ * Stop the gate and wait for the owner. The agent stays `running` with
+ * `phase: awaiting_gate`; it must never be failed here (a failure would trigger
+ * the failure-path coordinator and bypass the owner's decision).
+ */
+export function blockGate(
+  ctx: EngineContext,
+  agent: AgentState,
+  reason: GateBlockedReason,
+  extra?: Record<string, unknown>,
+): void {
+  if (agent.status !== 'running' || agent.phase !== 'awaiting_gate') return;
+  const loop = loopForAgent(ctx, agent.agent_id);
+  const current = agent.gate;
+  const returns = loop?.returns ?? current?.returns ?? 0;
+  const maxReturns = current?.max_returns ?? null;
+  agent.gate = {
+    role: current?.role ?? null,
+    peer_agent_id: current?.peer_agent_id ?? null,
+    returns: current?.returns ?? returns,
+    max_returns: maxReturns,
+    blocked_reason: reason,
+  };
+  agent.updated_at = ctx.now();
+  ctx.emit(
+    'agent.gate.blocked',
+    agent.agent_id,
+    {
+      blocked_reason: reason,
+      returns,
+      max_returns: maxReturns,
+      ...extra,
+    },
+    agent.round,
+  );
 }
 
 /**
@@ -187,7 +260,16 @@ export function activateAgent(ctx: EngineContext, agent: AgentState): void {
     return;
   }
   if (def.pass_method === 'ai_ready') {
-    passAgent(ctx, agent, 'ai_ready');
+    const gate = gateForAgent(ctx.workflow, def);
+    if (gate?.enabled && hasAutomatedWorker(def)) {
+      enterGate(
+        ctx,
+        agent,
+        gateMaxReturns(gate.coordinator, loopForAgent(ctx, agent.agent_id)),
+      );
+    } else {
+      passAgent(ctx, agent, 'ai_ready');
+    }
     return;
   }
   if (def.pass_method === 'owner_submit') {
@@ -200,7 +282,7 @@ export function activateAgent(ctx: EngineContext, agent: AgentState): void {
 export function passAgent(
   ctx: EngineContext,
   agent: AgentState,
-  by: 'owner' | 'ai_ready' | 'owner_submit',
+  by: 'owner' | 'ai_ready' | 'owner_submit' | 'gate',
   extra?: Record<string, unknown>,
 ): void {
   agent.status = 'passed';
@@ -208,6 +290,7 @@ export function passAgent(
   agent.waiting_reason = null;
   agent.failure_reason = null;
   agent.retry_note = null;
+  delete agent.gate;
   agent.coordinator.calls = 0;
   agent.coordinator.tokens = 0;
   agent.coordinator.last_error = null;
@@ -257,6 +340,8 @@ export interface RetryOptions {
   note?: string;
   /** Owner retries reset the per-agent coordinator budgets of affected agents. */
   resetCoordinatorBudget: boolean;
+  /** Gate send-back: marks the requester and target with their gate roles. */
+  gateReturn?: { requesterId: string; returns: number; maxReturns: number };
 }
 
 /**
@@ -278,6 +363,7 @@ export function applyRetry(
     if (agent.status === 'not_run') {
       agent.retry_note = null;
       agent.coordinator.active_attempt_id = null;
+      delete agent.gate;
       if (options.resetCoordinatorBudget) {
         agent.coordinator.calls = 0;
         agent.coordinator.tokens = 0;
@@ -296,6 +382,29 @@ export function applyRetry(
     agent.paused = null;
     agent.resume_session_ref = null;
     agent.coordinator.active_attempt_id = null;
+    if (options.gateReturn) {
+      if (id === targetId) {
+        agent.gate = {
+          role: 'target',
+          peer_agent_id: options.gateReturn.requesterId,
+          returns: options.gateReturn.returns,
+          max_returns: options.gateReturn.maxReturns,
+          blocked_reason: null,
+        };
+      } else if (id === options.gateReturn.requesterId) {
+        agent.gate = {
+          role: 'requester',
+          peer_agent_id: targetId,
+          returns: options.gateReturn.returns,
+          max_returns: options.gateReturn.maxReturns,
+          blocked_reason: null,
+        };
+      } else {
+        delete agent.gate;
+      }
+    } else {
+      delete agent.gate;
+    }
     if (options.resetCoordinatorBudget) {
       agent.coordinator.calls = 0;
       agent.coordinator.tokens = 0;
@@ -356,6 +465,7 @@ function resetAgentForLoopIteration(ctx: EngineContext, agent: AgentState): void
   agent.coordinator.tokens = 0;
   agent.coordinator.active_attempt_id = null;
   agent.coordinator.last_error = null;
+  delete agent.gate;
   agent.updated_at = ctx.now();
 }
 
@@ -410,6 +520,9 @@ export function advanceLoops(ctx: EngineContext): void {
           if (agent) resetAgentForLoopIteration(ctx, agent);
         }
         loop.iteration += 1;
+        loop.returns = 0;
+        loop.gate_consultations = 0;
+        loop.return_bonus = 0;
         loop.updated_at = ctx.now();
         if (emitLoopEvents) {
           ctx.emit('loop.iteration.started', undefined, {

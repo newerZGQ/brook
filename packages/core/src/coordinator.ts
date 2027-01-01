@@ -1,6 +1,7 @@
 import {
   DEFAULT_AI_TIMEOUT_SECONDS,
   DEFAULT_COORDINATOR_MAX_CALLS,
+  DEFAULT_GATE_MAX_RETURNS,
   type AgentState,
   type ProjectCoordinator,
   type ProjectWorkflow,
@@ -26,6 +27,34 @@ export function coordinatorMaxCalls(coordinator: ProjectCoordinator): number {
 
 export function coordinatorTokenLimit(coordinator: ProjectCoordinator): number | undefined {
   return coordinator.budget?.max_tokens;
+}
+
+/** The segment coordinator together with its gate settings, when one exists. */
+export function gateForAgent(
+  workflow: ProjectWorkflow,
+  def: Pick<WorkflowAgent, 'source_segment'>,
+): { enabled: boolean; coordinator: ProjectCoordinator } | undefined {
+  const coordinator = coordinatorForAgent(workflow, def);
+  if (!coordinator) return undefined;
+  return { enabled: coordinator.gate?.enabled === true, coordinator };
+}
+
+/** Single source of truth for "is the coordinator gate active for this agent". */
+export function gateEnabledForAgent(
+  workflow: ProjectWorkflow,
+  def: Pick<WorkflowAgent, 'source_segment'>,
+): boolean {
+  return gateForAgent(workflow, def)?.enabled === true;
+}
+
+/** Effective return limit: the configured limit plus owner-granted reopen bonus. */
+export function gateMaxReturns(
+  coordinator: ProjectCoordinator,
+  loop?: { return_bonus?: number },
+): number {
+  return (
+    (coordinator.gate?.max_returns ?? DEFAULT_GATE_MAX_RETURNS) + (loop?.return_bonus ?? 0)
+  );
 }
 
 export function coordinatorTimeoutMs(coordinator: ProjectCoordinator): number {

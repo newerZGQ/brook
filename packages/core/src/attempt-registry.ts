@@ -1,5 +1,6 @@
 import type { WorkerToolset } from '@brook/agent-runtime';
 import type { TransferContext } from './transfer.js';
+import type { CoordinatorTrigger } from './scheduler.js';
 
 export interface AttemptRecord {
   attemptId: string;
@@ -8,6 +9,8 @@ export interface AttemptRecord {
   projectId: string;
   agentId: string;
   round: number;
+  /** Present on coordinator attempts: distinguishes failure answers from gate consultations. */
+  coordinatorTrigger?: CoordinatorTrigger;
   token: string;
   tools: WorkerToolset;
   /** Present only for push/pull transfer attempts. */

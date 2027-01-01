@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentQuestion, AgentState } from '@brook/contracts';
-import { deriveOwnerPending, deriveProjectStatus } from '../src/projections.js';
+import { buildInbox, deriveOwnerPending, deriveProjectStatus } from '../src/projections.js';
 import type { ProjectSnapshot } from '../src/project-actor.js';
 
 function agentState(overrides: Partial<AgentState>): AgentState {
@@ -131,5 +131,96 @@ describe('deriveProjectStatus', () => {
     expect(deriveProjectStatus([agent('passed')], { paused: true })).toBe('passed');
     expect(deriveProjectStatus([agent('failed'), agent('paused')], { paused: true })).toBe('failed');
     expect(deriveProjectStatus([agent('running')])).toBe('running');
+  });
+});
+
+describe('coordinator gate projections', () => {
+  it('derives a gate_blocked pending item only while blocked', () => {
+    const snapshot = {
+      workflow: {
+        agents: [
+          { id: 'reviewer', title: 'Reviewer', pass_method: 'ai_ready' },
+          { id: 'waiting', title: 'Waiting', pass_method: 'ai_ready' },
+        ],
+      },
+      agents: {
+        reviewer: agentState({
+          agent_id: 'reviewer',
+          status: 'running',
+          phase: 'awaiting_gate',
+          revision: 7,
+          gate: {
+            role: null,
+            peer_agent_id: null,
+            returns: 3,
+            max_returns: 3,
+            blocked_reason: 'max_returns_reached',
+          },
+        }),
+        waiting: agentState({
+          agent_id: 'waiting',
+          status: 'running',
+          phase: 'awaiting_gate',
+          revision: 2,
+          gate: {
+            role: null,
+            peer_agent_id: null,
+            returns: 0,
+            max_returns: 3,
+            blocked_reason: null,
+          },
+        }),
+      },
+      questions: {},
+    } as unknown as ProjectSnapshot;
+    const pending = deriveOwnerPending(snapshot);
+    expect(pending.map((item) => `${item.kind}:${item.agent_id}`)).toEqual([
+      'gate_blocked:reviewer',
+    ]);
+    expect(pending[0]?.blocked_reason).toBe('max_returns_reached');
+  });
+
+  it('adds a gate_blocked inbox item and keeps the project running', () => {
+    const blocked = agentState({
+      agent_id: 'reviewer',
+      status: 'running',
+      phase: 'awaiting_gate',
+      gate: {
+        role: null,
+        peer_agent_id: null,
+        returns: 3,
+        max_returns: 3,
+        blocked_reason: 'coordinator_no_decision',
+      },
+    });
+    const workflow = {
+      agents: [{ id: 'reviewer', title: 'Reviewer', pass_method: 'ai_ready' }],
+    } as unknown as ProjectSnapshot['workflow'];
+    const inbox = buildInbox(
+      { id: 'p1', name: 'Project' } as ProjectSnapshot['project'],
+      workflow,
+      new Map([['reviewer', blocked]]),
+      '2027-01-01T00:00:00.000Z',
+    );
+    expect(inbox.items).toHaveLength(1);
+    expect(inbox.items[0]).toMatchObject({
+      kind: 'gate_blocked',
+      agentId: 'reviewer',
+      round: 1,
+      id: 'p1:reviewer:gate:1',
+    });
+    expect(deriveProjectStatus([blocked])).toBe('running');
+
+    const waiting = {
+      ...blocked,
+      gate: { ...blocked.gate!, blocked_reason: null },
+    };
+    const waitingInbox = buildInbox(
+      { id: 'p1', name: 'Project' } as ProjectSnapshot['project'],
+      workflow,
+      new Map([['reviewer', waiting]]),
+      '2027-01-01T00:00:00.000Z',
+    );
+    expect(waitingInbox.items).toHaveLength(0);
   });
 });

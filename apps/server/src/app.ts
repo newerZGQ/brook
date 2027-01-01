@@ -722,6 +722,27 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return projectResponse(await service.stopAgent(id, agentId, revision));
   });
 
+  app.post('/api/projects/:id/agents/:agentId/accept-gate', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.acceptGate(id, agentId, revision));
+  });
+
+  app.post('/api/projects/:id/agents/:agentId/reopen-gate', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.reopenGate(id, agentId, revision));
+  });
+
+  app.post('/api/projects/:id/agents/:agentId/stop-gate', async (req) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    return projectResponse(await service.stopGate(id, agentId, revision));
+  });
+
   app.post('/api/projects/:id/agents/:agentId/cancel-waiting', async (req) => {
     const { id, agentId } = req.params as { id: string; agentId: string };
     const revision = parseIfMatch(req);
@@ -955,7 +976,9 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       !!agent &&
       agent.round === record.round &&
       (record.role === 'coordinator'
-        ? agent.status === 'failed' &&
+        ? (record.coordinatorTrigger === 'gate'
+            ? agent.status === 'running' && agent.phase === 'awaiting_gate'
+            : agent.status === 'failed') &&
           agent.coordinator.active_attempt_id === attemptId &&
           (isCoordinatorTool || coordinatorReadTool.has(String(tool)))
         : !isCoordinatorTool &&
