@@ -139,6 +139,8 @@ export interface ProjectActorOptions {
   resolveContextPrompt?: () => string;
   /** Application data directory shown to local attempts as shared context. */
   appDataDir?: string;
+  /** Owning workspace id recorded on every attempt of this project. */
+  workspaceId?: string;
   /** Runtime check used to park automated agents whose target worker is absent. */
   workerAvailable?: (worker: string) => boolean;
   emitSse: (event: SseEvent) => void;
@@ -2655,6 +2657,7 @@ export class ProjectActor {
           attemptId,
           role: 'agent',
           projectId: c.draft.meta.id,
+          ...(this.options.workspaceId ? { workspaceId: this.options.workspaceId } : {}),
           agentId,
           round,
           token,
@@ -3148,6 +3151,7 @@ export class ProjectActor {
           attemptId,
           role: 'coordinator',
           projectId: c.draft.meta.id,
+          ...(this.options.workspaceId ? { workspaceId: this.options.workspaceId } : {}),
           agentId: triggerAgentId,
           round: agent.round,
           token,

@@ -142,8 +142,10 @@ pnpm build
 pnpm start
 ```
 
-Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml` and
-`./app-data/projects.json`. The built-in workflow selects the `fake` agent runtime and
+Open <http://127.0.0.1:8787>. The first start creates `./app-data/config.yaml`,
+`./app-data/workspaces-index.yaml` and the default workspace
+`./app-data/workspaces/ws_default/` (its `workspace.yaml`, `config.yaml`, libraries and
+empty `projects.json`). The built-in workflow selects the `fake` agent runtime and
 model directly, so the whole flow works without a model provider. The generated config also
 provides `dsh` and `codex` runtime entries; each workflow agent or reusable agent selects its agent runtime
 and model directly, and each workflow coordinator does the same. Legacy `agentProfiles` entries remain only as a fallback for older
@@ -153,7 +155,8 @@ Useful environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROOK_APP_DATA` | `./app-data` | Launch directory for application-level data (config, workflow/agent/blueprint/skill/MCP libraries, worker presets, projects registry, projects); a locator file in this directory can redirect to another data directory |
+| `BROOK_APP_DATA` | `./app-data` | Launch directory for deployment-level data (config, workspace registry, deployment locks); a locator file in this directory can redirect to another data directory |
+| `BROOK_WORKSPACE_ID` | required in worker mode | Workspace a worker process is bound to (for example `ws_default`); the worker only reads that workspace's config and data |
 | `BROOK_HOST` | config `server.host` | Bind host; default `127.0.0.1` |
 | `BROOK_PORT` | config `server.port` | Bind port; default `8787` |
 | `BROOK_WEB_DIST` | `apps/web/dist` | Built SPA directory |
@@ -161,6 +164,56 @@ Useful environment variables:
 | `BROOK_WORKER_NAME` | required in worker mode | Execution target name; multiple workers may share a name; `local` is reserved |
 | `BROOK_COORDINATOR_URL` | required in worker mode | Coordinator URL the worker connects to |
 | `BROOK_WORKER_CONCURRENCY` | `1` | Maximum attempts a worker executes concurrently |
+
+## Workspaces (one deployment, many isolated workspaces)
+
+A deployment (`app-data` root) can host several **workspaces**. Each workspace is a
+self-contained directory `workspaces/<workspaceId>/` that owns its configuration
+(`context`, `environment`, `assistant`, `ai.concurrency`, `paths`), its asset libraries
+(`skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/ worker-presets.json`),
+its projects (`projects.json`, `projects/<prj_id>/`), its conversations, its DSH profile
+home (`dsh-home/`) and its `locks/`.
+
+```text
+<app-data>/                        # deployment level
+  config.yaml                      # app-config/v2: server, agentRuntimes, agentProfiles
+  workspaces-index.yaml            # workspace-registry/v1: defaultWorkspace, current, workspaces[]
+  locks/                           # migration + registry locks
+  workspaces/
+    ws_default/                    # default workspace (created on first start / migration)
+      workspace.yaml               # workspace/v1: id, name, createdAt, copiedFrom?
+      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, agentRuntimes(overrides)
+      skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/
+      worker-presets.json
+      projects.json                # projects-registry/v1 (existing "projects")
+      projects/<prj_id>/           # workspace/ + progress/ (unchanged layout)
+      conversations/
+      dsh-home/
+      locks/
+```
+
+Notes:
+
+- Existing "projects" (`projects.json`, `projects/<prj_id>/`, `/api/projects/*`, `prj_*`)
+  keep their names and semantics; they simply live inside the current workspace.
+- Every data API resolves the **current workspace** on the server
+  (`/api/deployment/current-workspace`); workspace ids are never read from request
+  bodies, query parameters, tool arguments or model output.
+- The current workspace is persisted in `workspaces-index.yaml`. Switching workspaces never
+  interrupts attempts or conversation turns that already run: those stay bound to the
+  workspace recorded on them.
+- A legacy single-workspace `app-data` directory is migrated automatically on first start:
+  a back-up copy is written to `<launch-dir>/app-data-backup-<timestamp>/`, all data
+  directories move into `workspaces/ws_default/`, absolute `paths.*` values become
+  workspace-relative, and the root `config.yaml` becomes `app-config/v2`. The migration
+  only moves files; it never executes workspace configuration.
+- A workspace `config.yaml` may override `agentRuntimes.<id>.options` (credentials, model
+  routing, `profileHome`). The deployment `agentRuntimes` stay the default; `home`
+  (the deployment `DSH_HOME`) cannot be overridden per workspace, and a workspace
+  `profileHome` must stay inside that workspace. Workspace config files are written with
+  mode `0600` and workspace directories with `0700`.
+- Deploying/relocating the app-data directory (`PUT /api/system/app-data`) also rewrites
+  the per-workspace `config.yaml` and `projects.json` paths.
 
 ## Coordinator and execution workers
 
@@ -1075,8 +1128,9 @@ Main endpoints (all JSON except SSE):
 - Worker presets: `GET/POST /api/worker-presets` and `DELETE /api/worker-presets/:name`
   manage the predefined worker names available to workflows.
 - Runtime introspection: `GET /api/agent-runtimes`, `GET /api/agent-profiles`
-- Context: `GET/PUT /api/context` — the instance prompt, accessible paths, and the active
-  application data directory.
+- Context: `GET/PUT /api/context` — the current workspace's prompt and accessible paths.
+  Context paths must not point into `<app-data>/workspaces/`, at `<app-data>` itself or at
+  one of its ancestors (`400`).
 - Environment: `GET/PUT /api/environment` — shared non-secret environment variables;
   secret-looking values are masked in responses.
 - Agent settings: `GET/PUT /api/agent-settings` — redacted runtime configuration;
@@ -1088,9 +1142,18 @@ Main endpoints (all JSON except SSE):
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
   `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`. Conversation
   files hold only the session pointer and a UI message mirror; see Agent conversations above.
-- System: `GET /api/system` includes the active app data directory and pending location
-  information; `PUT /api/system/app-data` with `{ appDataDir, copy? }` stores the directory
-  for the next start
+- Workspaces (deployment level): `GET /api/deployment/workspaces` (metadata only: id,
+  name, status, createdAt, current), `POST /api/deployment/workspaces` with
+  `{ name, copyAssetsFrom? }` (creates and switches to a new workspace; `copyAssetsFrom`
+  copies only the asset libraries), `GET /api/deployment/current-workspace`, and
+  `POST /api/deployment/current-workspace` with `{ workspaceId }` to switch. Names are
+  trimmed and must be 1–60 characters; duplicate names are allowed; the current workspace
+  can only be switched between active workspaces.
+- System: `GET /api/system` includes the deployment app data directory, the
+  `currentWorkspace` (`id`, `name`, `dir`), the workspace count, `workspaceBoundary.denied`
+  and pending location information; the library directories and `configFile` fields refer
+  to the **current workspace**. `PUT /api/system/app-data` with `{ appDataDir, copy? }`
+  stores the directory for the next start
 - Projects: `GET/POST /api/projects`, `GET /api/projects/:id`,
   `POST /api/projects/:id/start`, `GET /api/projects/:id/events`,
   `GET /api/projects/:id/stream`. Project creation accepts either `workflowId` or
@@ -1110,8 +1173,10 @@ Main endpoints (all JSON except SSE):
 - Internal Conversation Tool API: `GET /internal/conversations/:id/tools` and
   `POST /internal/conversations/:id/tool` with the active turn's bearer token, protocol header,
   and matching turnId. It is the only path from the conversation MCP bridge to Brook tools.
-- Internal worker protocol: registration, heartbeat, long-poll job fetch, attempt status,
-  and completion under `/internal/workers/*`. Workers connect out to the coordinator.
+- Internal worker protocol (v5): registration (must carry the worker's `workspaceId`),
+  heartbeat, long-poll job fetch, attempt status, and completion under
+  `/internal/workers/*`. Workers connect out to the coordinator, carry
+  `X-Brook-Workspace-Id`, and reject jobs addressed to another workspace.
 - SSE: per-project and global invalidation streams. Events are hints; clients refetch
   authoritative state.
 

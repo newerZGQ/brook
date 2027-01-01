@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  loadAppConfig,
+  ensureDeploymentLayout,
+  loadDeploymentConfig,
   readAppDataLocationState,
   resolveAppDataLocation,
 } from '@brook/core';
 import { buildApp } from './app.js';
-import { createService } from './bootstrap.js';
 import { SseHub } from './sse.js';
-import { WorkspaceWatcher } from './watcher.js';
+import { WorkspaceManager } from './workspace-manager.js';
 import { runWorker } from './worker.js';
 
 const log = (message: string, details?: Record<string, unknown>) => {
@@ -30,38 +30,37 @@ async function main(): Promise<void> {
   );
   const resolvedLocation = await resolveAppDataLocation(launchDir);
   const appDataDir = resolvedLocation.appDataDir;
-  const config = await loadAppConfig(appDataDir);
-  const host = process.env.BROOK_HOST ?? config.server.host;
-  const port = Number(process.env.BROOK_PORT ?? config.server.port);
+  // Fresh install or one-time migration into `workspaces/ws_default` before any
+  // config is read (the deployment config is `app-config/v2` from here on).
+  await ensureDeploymentLayout({ appDataDir, launchDir, log });
+  const deployment = await loadDeploymentConfig(appDataDir);
+  const host = process.env.BROOK_HOST ?? deployment.server.host;
+  const port = Number(process.env.BROOK_PORT ?? deployment.server.port);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error(`invalid port: ${process.env.BROOK_PORT ?? config.server.port}`);
+    throw new Error(`invalid port: ${process.env.BROOK_PORT ?? deployment.server.port}`);
   }
   const hub = new SseHub();
-  const { service, conversations } = await createService({
+  const workspaceManager = new WorkspaceManager({
     appDataDir,
-    config,
+    launchDir,
     hub,
     toolApiBase: `http://127.0.0.1:${port}`,
-    deferScheduling: true,
     log,
   });
+  await workspaceManager.initialize();
   const here = path.dirname(fileURLToPath(import.meta.url));
   const webDist = process.env.BROOK_WEB_DIST ?? path.resolve(here, '../../web/dist');
   const appDataLocation = await readAppDataLocationState(launchDir, appDataDir);
   const { app } = await buildApp({
-    service,
+    workspaceManager,
     hub,
-    conversations,
     webDist,
     logger: false,
     appDataLocation,
     log,
   });
   await app.listen({ host, port });
-  service.startScheduling();
-  const projectRoot = config.paths.projects ?? path.join(appDataDir, 'projects');
-  const watcher = new WorkspaceWatcher(projectRoot, hub, log);
-  await watcher.start();
+  await workspaceManager.startScheduling();
   console.log(`Brook is listening on http://${host}:${port}`);
   console.log(`App data: ${appDataDir}`);
   if (launchDir !== appDataDir) console.log(`App data launch directory: ${launchDir}`);
@@ -72,11 +71,9 @@ async function main(): Promise<void> {
     if (closing) return;
     closing = true;
     log(`shutting down (${signal})`);
-    watcher.close();
-    await conversations.shutdown().catch(() => undefined);
+    await workspaceManager.shutdown().catch(() => undefined);
     hub.closeAll();
     await app.close().catch(() => undefined);
-    await service.shutdown().catch(() => undefined);
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));

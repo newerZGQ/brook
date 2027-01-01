@@ -3,6 +3,8 @@ import path from 'node:path';
 import type {
   AiSpec,
   AppConfig,
+  DeploymentConfig,
+  WorkspaceRuntimeOverride,
   Blueprint,
   BlueprintSummary,
   Comment,
@@ -73,11 +75,14 @@ import {
   resolveWorkflowEntry,
 } from './workflow.js';
 import {
-  saveAiSettings,
+  diffRuntimeOverrides,
   saveAgentSettings,
-  saveAssistantSettings,
-  saveContextSettings,
-  saveEnvironmentSettings,
+  saveDeploymentAgentProfiles,
+  saveWorkspaceAiConcurrency,
+  saveWorkspaceAssistant,
+  saveWorkspaceContext,
+  saveWorkspaceEnvironment,
+  saveWorkspaceRuntimeOverrides,
 } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
 import {
@@ -109,7 +114,22 @@ import { EnvironmentManager } from './environment.js';
 import { removeGitWorktree } from './git-worktree.js';
 
 export interface ProductServiceOptions {
+  /** Deployment-level app-data root; diagnostics and deployment-level files only. */
   appDataDir: string;
+  /** Workspace that owns this instance (defaults to `ws_default`). */
+  workspaceId?: string;
+  /** Data root of this instance: `<appDataDir>/workspaces/<workspaceId>`. */
+  workspaceRoot?: string;
+  /** Deployment-level config; when present this instance runs in workspace mode. */
+  deployment?: DeploymentConfig;
+  /** Workspace overrides currently applied (workspace mode only). */
+  workspaceOverrides?: Record<string, WorkspaceRuntimeOverride>;
+  /** Live deployment workspace metadata for `systemInfo()`. */
+  workspaceInfo?: () => {
+    workspace: { id: string; name: string; dir: string };
+    workspaces: number;
+    boundaryDenied: number;
+  };
   config: AppConfig;
   runtimes: AgentRuntimeRegistry;
   emitSse: (event: SseEvent) => void;
@@ -340,6 +360,8 @@ export class ProductService {
   private readonly projectDeletionHooks: Array<(projectId: string) => Promise<void>> = [];
   private registry: ProjectRegistryFile = { schema: 'projects-registry/v1', projects: [] };
   private readonly appDataDir: string;
+  private readonly workspaceId: string;
+  private readonly workspaceRoot: string;
   private readonly projectRoot: string;
   private readonly registryFile: string;
   private skillIdsCache = new Set<string>();
@@ -347,18 +369,21 @@ export class ProductService {
 
   constructor(private readonly options: ProductServiceOptions) {
     this.appDataDir = options.appDataDir;
-    this.projectRoot = options.config.paths.projects ?? path.join(options.appDataDir, 'projects');
-    this.registryFile = path.join(options.appDataDir, 'projects.json');
+    this.workspaceId = options.workspaceId ?? options.config.workspaceId ?? 'ws_default';
+    this.workspaceRoot = path.resolve(options.workspaceRoot ?? options.config.workspaceRoot ?? options.appDataDir);
+    const root = this.workspaceRoot;
+    this.projectRoot = options.config.paths.projects ?? path.join(root, 'projects');
+    this.registryFile = path.join(root, 'projects.json');
     this.context = ContextManager.fromConfig(options.config);
     this.environment = EnvironmentManager.fromConfig(options.config);
     this.skills = new SkillLibrary({
-      dir: options.config.paths.skills ?? path.join(options.appDataDir, 'skills'),
+      dir: options.config.paths.skills ?? path.join(root, 'skills'),
     });
     this.mcpServers = new McpServerLibrary({
-      dir: options.config.paths.mcpServers ?? path.join(options.appDataDir, 'mcp-servers'),
+      dir: options.config.paths.mcpServers ?? path.join(root, 'mcp-servers'),
     });
     this.agents = new AgentLibrary({
-      dir: options.config.paths.agents ?? path.join(options.appDataDir, 'agents'),
+      dir: options.config.paths.agents ?? path.join(root, 'agents'),
       runtimeIds: () => Object.keys(options.config.agentRuntimes),
       profileIds: () => Object.keys(options.config.agentProfiles),
       skillIds: () => [...this.skillIdsCache],
@@ -366,13 +391,13 @@ export class ProductService {
       mcpSupport: (id) => this.mcpSupport(id),
     });
     this.workflows = new WorkflowLibrary({
-      dir: options.config.paths.workflows ?? path.join(options.appDataDir, 'workflows'),
+      dir: options.config.paths.workflows ?? path.join(root, 'workflows'),
     });
     this.blueprints = new BlueprintLibrary({
-      dir: options.config.paths.blueprints ?? path.join(options.appDataDir, 'blueprints'),
+      dir: options.config.paths.blueprints ?? path.join(root, 'blueprints'),
     });
     this.workerPresets = new WorkerPresetLibrary(
-      path.join(options.appDataDir, 'worker-presets.json'),
+      path.join(root, 'worker-presets.json'),
     );
     // Script workers use an internal runtime; they are configured on agents and
     // agents, not as an entry in agentRuntimes.
@@ -383,6 +408,10 @@ export class ProductService {
       this.options.runtimes.register(TRANSFER_RUNTIME_ID, new TransferRuntime());
     }
     this.workers = new WorkerManager({
+      // In a multi-workspace deployment this manager serves exactly one
+      // workspace: registrations and dispatched jobs carry that workspace id so
+      // a worker bound to another workspace is rejected (FR-14).
+      ...(this.options.deployment ? { workspaceId: this.workspaceId } : {}),
       localRuntimes: [...this.options.runtimes.ids()],
       localConcurrency: options.config.ai.concurrency,
       log: options.log,
@@ -409,7 +438,7 @@ export class ProductService {
     await this.blueprints.init();
     await this.workerPresets.init();
     await ensureDir(this.projectRoot);
-    await ensureDir(path.join(this.appDataDir, 'locks'));
+    await ensureDir(path.join(this.workspaceRoot, 'locks'));
     await this.loadRegistry();
     for (const entry of this.registry.projects) {
       try {
@@ -826,7 +855,8 @@ export class ProductService {
       resolveEnvironment: () => this.environment.values(),
       resolveContextPaths: () => this.context.writablePaths(),
       resolveContextPrompt: () => this.context.prompt(),
-      appDataDir: this.appDataDir,
+      appDataDir: this.workspaceRoot,
+      workspaceId: this.workspaceId,
       emitSse: this.options.emitSse,
       log: this.options.log,
     });
@@ -1955,12 +1985,12 @@ export class ProductService {
   // ---------------------------------------------------------------------------
 
   async getContext(): Promise<ContextView> {
-    return buildContextView(this.options.config.context, this.appDataDir);
+    return buildContextView(this.options.config.context, this.workspaceRoot);
   }
 
   async updateContext(input: ContextUpdate): Promise<ContextView> {
     this.context.applyUpdate(input);
-    await saveContextSettings(this.appDataDir, this.options.config.context);
+    await saveWorkspaceContext(this.workspaceRoot, this.options.config.context);
     this.options.emitSse({ type: 'context.changed', at: new Date().toISOString() });
     return this.getContext();
   }
@@ -2001,7 +2031,7 @@ export class ProductService {
       }
     }
     Object.assign(assistant, next);
-    await saveAssistantSettings(this.appDataDir, assistant);
+    await saveWorkspaceAssistant(this.workspaceRoot, assistant);
     this.options.emitSse({ type: 'assistant.changed', at: new Date().toISOString() });
     return this.getAssistantSettings();
   }
@@ -2032,7 +2062,7 @@ export class ProductService {
       );
     }
     // Persist first so a failed write leaves the running limit untouched.
-    await saveAiSettings(this.appDataDir, { concurrency });
+    await saveWorkspaceAiConcurrency(this.workspaceRoot, concurrency);
     this.options.config.ai.concurrency = concurrency;
     this.scheduler.setConcurrency(concurrency);
     // Updates the local worker listing and wakes work waiting for capacity.
@@ -2046,7 +2076,7 @@ export class ProductService {
 
   async updateEnvironment(input: EnvironmentVariables): Promise<EnvironmentVariables> {
     this.environment.replace(input);
-    await saveEnvironmentSettings(this.appDataDir, this.environment.values());
+    await saveWorkspaceEnvironment(this.workspaceRoot, this.environment.values());
     this.options.emitSse({ type: 'environment.changed', at: new Date().toISOString() });
     return { ...this.environment.values() };
   }
@@ -2074,11 +2104,25 @@ export class ProductService {
         replacements.push([id, runtime]);
       }
     }
-    await saveAgentSettings(
-      this.appDataDir,
-      agentRuntimes,
-      agentProfiles,
-    );
+    if (this.options.deployment) {
+      // Workspace mode: runtime options are a workspace override, profiles are
+      // deployment-level data.
+      const overrides = diffRuntimeOverrides(
+        this.options.deployment.agentRuntimes,
+        agentRuntimes,
+        this.workspaceRoot,
+      );
+      await saveWorkspaceRuntimeOverrides(this.workspaceRoot, overrides);
+      await saveDeploymentAgentProfiles(this.appDataDir, agentProfiles);
+      this.options.deployment.agentProfiles = agentProfiles;
+      this.options.workspaceOverrides = overrides;
+    } else {
+      await saveAgentSettings(
+        this.appDataDir,
+        agentRuntimes,
+        agentProfiles,
+      );
+    }
     this.options.config.agentRuntimes = agentRuntimes;
     this.options.config.agentProfiles = agentProfiles;
     for (const [id, runtime] of replacements) {
@@ -2095,6 +2139,20 @@ export class ProductService {
     return this.options.config;
   }
 
+  /** Deployment-level base config, when this instance runs in workspace mode. */
+  getDeploymentConfig(): DeploymentConfig | undefined {
+    return this.options.deployment;
+  }
+
+  /** Workspace overrides applied on top of the deployment runtime registry. */
+  getWorkspaceRuntimeOverrides(): Record<string, WorkspaceRuntimeOverride> | undefined {
+    return this.options.workspaceOverrides;
+  }
+
+  workspaceIdentity(): { id: string; root: string } {
+    return { id: this.workspaceId, root: this.workspaceRoot };
+  }
+
   systemInfo(): {
     version: string;
     appDataDir: string;
@@ -2107,21 +2165,32 @@ export class ProductService {
     projectsDir: string;
     aiConcurrency: number;
     server: { host: string; port: number };
+    currentWorkspace?: { id: string; name: string; dir: string };
+    workspaces?: number;
+    workspaceBoundary?: { denied: number };
   } {
     const config = this.options.config;
+    const info = this.options.workspaceInfo?.();
     return {
       version: '0.6.0',
       appDataDir: this.appDataDir,
-      configFile: path.join(this.appDataDir, 'config.yaml'),
-      workflowsDir: config.paths.workflows ?? path.join(this.appDataDir, 'workflows'),
-      agentsDir: config.paths.agents ?? path.join(this.appDataDir, 'agents'),
-      blueprintsDir: config.paths.blueprints ?? path.join(this.appDataDir, 'blueprints'),
-      skillsDir: config.paths.skills ?? path.join(this.appDataDir, 'skills'),
+      configFile: path.join(this.workspaceRoot, 'config.yaml'),
+      workflowsDir: config.paths.workflows ?? path.join(this.workspaceRoot, 'workflows'),
+      agentsDir: config.paths.agents ?? path.join(this.workspaceRoot, 'agents'),
+      blueprintsDir: config.paths.blueprints ?? path.join(this.workspaceRoot, 'blueprints'),
+      skillsDir: config.paths.skills ?? path.join(this.workspaceRoot, 'skills'),
       mcpServersDir:
-        config.paths.mcpServers ?? path.join(this.appDataDir, 'mcp-servers'),
+        config.paths.mcpServers ?? path.join(this.workspaceRoot, 'mcp-servers'),
       projectsDir: this.projectRoot,
       aiConcurrency: config.ai.concurrency,
       server: { host: config.server.host, port: config.server.port },
+      ...(info
+        ? {
+            currentWorkspace: info.workspace,
+            workspaces: info.workspaces,
+            workspaceBoundary: { denied: info.boundaryDenied },
+          }
+        : {}),
     };
   }
 }

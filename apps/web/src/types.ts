@@ -224,6 +224,9 @@ export interface SystemInfo {
   aiConcurrency: number;
   server: { host: string; port: number };
   appDataLocation: AppDataLocationInfo;
+  currentWorkspace?: { id: string; name: string; dir: string };
+  workspaces?: number;
+  workspaceBoundary?: { denied: number };
 }
 
 export interface FileReadResult {

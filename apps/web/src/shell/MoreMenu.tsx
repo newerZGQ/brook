@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { NavLink } from 'react-router-dom';
 import { MORE_NAV_GROUPS } from './moreNav';
 import { usePanelFocus, useOutsidePointerClose } from './focus';
+import { WorkspaceSwitcher } from './workspaceSwitcher';
 
 export interface MoreMenuProps {
   open: boolean;
@@ -83,6 +84,7 @@ export function MoreMenu({
             />
           </div>
         </div>
+        <WorkspaceSwitcher />
         {hasMatches ? (
           groups.map((group) => (
             <section key={group.id} className="shell-more-section" aria-label={group.label}>

@@ -1,10 +1,15 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
+import type { SseEvent } from '@brook/contracts';
 import type { SseHub } from './sse.js';
 
 /**
  * Watches every project's workspace/ for direct edits and input uploads. File
  * changes only invalidate UI caches; they never pass, fail, or retry an agent.
+ *
+ * The class name is historical: it watches the **project working directories**
+ * (`<workspaceRoot>/projects/<prj_id>/workspace`), not the workspace feature.
+ * Each loaded workspace owns one watcher bound to its own `workspaceId`.
  */
 export class WorkspaceWatcher {
   private watcher: FSWatcher | undefined;
@@ -13,9 +18,18 @@ export class WorkspaceWatcher {
 
   constructor(
     private readonly projectRoot: string,
-    private readonly hub: SseHub,
+    private readonly emit: (event: SseEvent) => void,
     private readonly log: (message: string, details?: Record<string, unknown>) => void = () => undefined,
   ) {}
+
+  static forHub(
+    projectRoot: string,
+    hub: SseHub,
+    workspaceId: string,
+    log?: (message: string, details?: Record<string, unknown>) => void,
+  ): WorkspaceWatcher {
+    return new WorkspaceWatcher(projectRoot, (event) => hub.broadcast(event, workspaceId), log);
+  }
 
   async start(): Promise<void> {
     await fs.mkdir(this.projectRoot, { recursive: true });
@@ -42,7 +56,7 @@ export class WorkspaceWatcher {
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
       if (this.closed) return;
-      this.hub.broadcast({
+      this.emit({
         type: 'workspace.changed',
         projectId,
         at: new Date().toISOString(),

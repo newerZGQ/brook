@@ -17,6 +17,7 @@ import type {
   WorkflowDefinition,
 } from '@brook/contracts';
 import { api } from './api';
+import { workspaceEpochStore } from './workspace';
 import type {
   AgentModelsResponse,
   FileListResponse,
@@ -441,18 +442,31 @@ export function useGlobalStream(): void {
   const queryClient = useQueryClient();
   useEffect(() => {
     let source: EventSource | null = null;
-    try {
-      source = new EventSource('/api/stream');
-      source.onmessage = () => {
-        void queryClient.invalidateQueries();
-      };
-      source.onerror = () => {
-        // EventSource reconnects on its own; browser reports the transient error.
-      };
-    } catch {
+    let disposed = false;
+    const open = () => {
+      source?.close();
       source = null;
-    }
+      try {
+        source = new EventSource('/api/stream');
+        source.onmessage = () => {
+          void queryClient.invalidateQueries();
+        };
+        source.onerror = () => {
+          // EventSource reconnects on its own; browser reports the transient error.
+        };
+      } catch {
+        source = null;
+      }
+    };
+    open();
+    // A workspace switch reconnects the stream so the connection binds to the
+    // new current workspace on the server.
+    const unsubscribe = workspaceEpochStore.subscribe(() => {
+      if (!disposed) open();
+    });
     return () => {
+      disposed = true;
+      unsubscribe();
       source?.close();
     };
   }, [queryClient]);

@@ -3423,3 +3423,66 @@ textarea:focus {
     display: none;
   }
 }
+
+/* Workspace switcher inside the More menu and the shell badge */
+.shell-workspace-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+}
+.shell-workspace-current {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.shell-workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.shell-workspace-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 0.5rem;
+  background: transparent;
+  border: none;
+  padding: 0.3rem 0.4rem;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.shell-workspace-option:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.12);
+}
+.shell-workspace-create {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+.shell-workspace-error {
+  color: #b42318;
+  font-size: 0.8rem;
+  margin: 0;
+}
+.shell-workspace-status {
+  font-size: 0.8rem;
+  margin: 0;
+}
+.shell-workspace-badge {
+  font-size: 0.75rem;
+  opacity: 0.75;
+  padding: 0.15rem 0.4rem;
+}
+.settings-options-source {
+  margin: 0 0 0.5rem;
+}
+.settings-workspace-line {
+  margin: 0 0 0.75rem;
+}
