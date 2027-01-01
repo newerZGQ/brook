@@ -4667,11 +4667,13 @@ textarea:focus {
 
 /* The body grid owns the vertical rhythm, so children carry no own margins. */
 .form-section-body > .field,
+.form-section-body > .choice-group,
 .form-section-body > .form-group,
 .form-section-body > .banner,
 .form-section-body > details,
 .form-section-body > p,
 .form-group-body > .field,
+.form-group-body > .choice-group,
 .form-group-body > .form-group,
 .form-group-body > .banner,
 .form-group-body > details,
@@ -4711,6 +4713,9 @@ textarea:focus {
 .choice-group {
   display: grid;
   gap: var(--space-2);
+  /* Outside a `.form-stack` block (for example a modal body) it keeps the same
+     bottom rhythm as `.field`. */
+  margin-bottom: var(--space-3);
 }
 
 .choice-row {
