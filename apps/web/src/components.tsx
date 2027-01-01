@@ -73,8 +73,11 @@ export function GateBadge({
         : 'Awaiting coordinator';
   const label = blocked ? `${base} · waiting for owner (${gate?.blocked_reason})` : base;
   const className = role ? `gate-badge ${role}` : 'gate-badge awaiting';
+  // Only a blocked gate announces itself: a live region on every badge would
+  // re-announce on each poll. Unblocked badges stay silent for screen readers.
+  const liveProps = blocked ? { role: 'status', 'aria-live': 'polite' as const } : {};
   return (
-    <span className={`${className}${blocked ? ' blocked' : ''}`} title={label}>
+    <span className={`${className}${blocked ? ' blocked' : ''}`} title={label} {...liveProps}>
       <span aria-hidden="true">{blocked ? '!' : icon}</span> {label}
     </span>
   );
