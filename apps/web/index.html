@@ -8,7 +8,36 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
     />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Apply the stored theme preference before the first paint so dark mode
+         does not flash light. Mirrors shell/theme.ts (same key, query and
+         fallback rules); theme.test.ts locks the two implementations together. -->
+    <script>
+      (function () {
+        // Mirrors readThemePreference(): invalid values and blocked storage fall back to system.
+        var preference = 'system';
+        try {
+          var stored = window.localStorage.getItem('brook.ui.theme');
+          if (stored === 'light' || stored === 'dark' || stored === 'system') {
+            preference = stored;
+          }
+        } catch (error) {
+          // Storage unavailable: follow the system, like readThemePreference().
+        }
+        // Mirrors resolveTheme(): explicit preferences win; system defers to the OS.
+        var systemDark = false;
+        try {
+          systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch (error) {
+          // matchMedia unavailable: treat the OS as light, like theme.ts.
+        }
+        var theme = preference === 'dark' || (preference === 'system' && systemDark)
+          ? 'dark'
+          : 'light';
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
     <title>Brook — Long-Run Collaborative Workflow</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />

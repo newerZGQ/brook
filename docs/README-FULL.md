@@ -636,6 +636,12 @@ across all projects, raising it starts queued attempts right away, and lowering 
 in-flight attempts finish before new ones start. Each project still runs one attempt at a
 time.
 
+The **Appearance** card at the top of **Settings** switches the interface theme between
+**System** (default, follows the operating system's light / dark setting and updates when
+it changes), **Light**, and **Dark**. The choice applies immediately, is stored on this
+device in `localStorage` under `brook.ui.theme` (no server setting), and is applied
+before the first paint so a dark preference does not flash light on reload.
+
 ## Manual retry and workflow coordinator
 
 Every workflow defines one **coordinator**. It is a workflow-level special role with a

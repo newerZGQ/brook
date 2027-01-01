@@ -24,6 +24,7 @@ import type {
 import { api, errorMessage } from '../api';
 import { useBlueprint, useMediaQuery, useWorkflows } from '../hooks';
 import { ErrorBanner, Field, InfoBanner, Loading, PageHeader } from '../components';
+import { flowGraphColors, useResolvedTheme } from '../shell/theme';
 import type { ResolvedBlueprintSegmentView } from '../types';
 
 const SEGMENT_PREFIX = 'segment:';
@@ -218,6 +219,8 @@ export function BlueprintEditorPage() {
   const workflowsQuery = useWorkflows();
   const queryClient = useQueryClient();
   const narrowLayout = useMediaQuery('(max-width: 760px)');
+  const resolvedTheme = useResolvedTheme();
+  const graphColors = useMemo(() => flowGraphColors(resolvedTheme), [resolvedTheme]);
   const [draft, setDraft] = useState<Blueprint | null>(null);
   const [dirty, setDirty] = useState(false);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
@@ -576,8 +579,8 @@ export function BlueprintEditorPage() {
           type: 'smoothstep',
           focusable: false,
           deletable: false,
-          style: { stroke: '#cbd5e1', strokeWidth: 1.25, strokeDasharray: '3 4' },
-          markerEnd: { type: MarkerType.ArrowClosed, color: '#cbd5e1' },
+          style: { stroke: graphColors.edgeMuted, strokeWidth: 1.25, strokeDasharray: '3 4' },
+          markerEnd: { type: MarkerType.ArrowClosed, color: graphColors.edgeMuted },
         });
       }
     }
@@ -592,15 +595,15 @@ export function BlueprintEditorPage() {
         type: 'smoothstep',
         label: 'handoff',
         deletable: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#2563eb' },
-        style: { stroke: '#2563eb', strokeWidth: 1.8 },
-        labelStyle: { fill: '#1d4ed8', fontSize: 11 },
-        labelBgStyle: { fill: '#eff6ff' },
+        markerEnd: { type: MarkerType.ArrowClosed, color: graphColors.handoff },
+        style: { stroke: graphColors.handoff, strokeWidth: 1.8 },
+        labelStyle: { fill: graphColors.edgeLabel, fontSize: 11 },
+        labelBgStyle: { fill: graphColors.edgeLabelBackground },
       });
     });
 
     return edges;
-  }, [draft, views]);
+  }, [draft, views, graphColors]);
 
   if (blueprintQuery.isLoading) return <Loading label="Loading blueprint…" />;
   if (blueprintQuery.error) return <ErrorBanner message={errorMessage(blueprintQuery.error)} />;
@@ -705,7 +708,7 @@ export function BlueprintEditorPage() {
               deleteKeyCode={null}
               proOptions={{ hideAttribution: true }}
             >
-              <Background gap={18} color="#e2e8f0" />
+              <Background gap={18} color={graphColors.background} />
               <Controls showInteractive={false} />
               <Panel position="top-left" className="flow-panel-legend">
                 <span><i className="legend-line internal" />Workflow</span>
