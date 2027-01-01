@@ -6,6 +6,7 @@ import {
   FailedIcon,
   GateIcon,
   QuestionIcon,
+  ScheduleIcon,
   StatusIcon,
 } from '../../icons';
 import {
@@ -22,8 +23,11 @@ function KindGlyph({ kind }: { kind: InboxItemKind | null }) {
       return <QuestionIcon size={14} className="board-kind-glyph" />;
     case 'review_due':
     case 'draft_ready':
+    case 'owner_work_required':
     case 'gate_blocked':
       return <GateIcon size={14} className="board-kind-glyph" />;
+    case 'waiting_for_worker':
+      return <ScheduleIcon size={14} className="board-kind-glyph" />;
     case 'agent_failed':
     default:
       return <FailedIcon size={14} className="board-kind-glyph" />;

@@ -789,3 +789,26 @@ notifications:
 - **`gate_blocked` 纳入通知**（补上此前「Inbox 有、通知不发」的空档，`NotificationKind` 新增该枚举，itemId 与 Inbox 一致：`${projectId}:${agentId}:gate:${round}`）。
 - **`waiting_for_worker` 保持「只在通知里」**：Inbox 现有契约与 UI 不因本次增补改变（§9.2 Q2 / A-2 的口径不变）。
 - **仍是纯文本、单向**：不做邮件动作回传、不做邮件内回复；`FR-8` 的白名单边界不变（仍只发枚举、固定文案与问题文本，不发 `environment` / `records/` / 文件内容 / secret）。
+
+---
+
+## 12. 增补（2027-01-01，业主反馈：两端完全一致 + 补齐该通知却没通知的场景）
+
+### 12.1 业主预期
+
+> 「让两端完全一致，同时检查是否漏了应该通知用户但没有通知的场景，有的话都补上。」
+
+### 12.2 结论与口径（覆盖 §3.3 FR-2、§11 中与此冲突的条目）
+
+- **一个维度、零例外**：`deriveAttentionItems()`（`packages/core/src/attention.ts`）仍是唯一判定，Inbox 与外部通知消费**同一个 item 集合**——不再存在「Inbox 展示但邮件不发」或「邮件发但 Inbox 不展示」的差异。§11 保留的差异全部取消：
+  - `waiting_for_worker` 进入 Inbox（`inboxItemKindSchema` 新增该枚举，itemId 仍为 `${projectId}:${agentId}:waiting:${round}`）；
+  - `paused` 项目不再屏蔽（§3.3 第 6 条与 AC-8 关于暂停的屏蔽口径作废）。暂停会把 `running` 节点置为 `paused` 并关闭开放问题，暂停期间仍存在的条目只剩此前失败的节点——它们同样需要 owner 决定；
+  - owner 自己触发的失败（`isHumanLocked`：`rejected` / `aborted_by_owner` / `dispatch_cancelled` / `loop_stopped`）不再屏蔽（§3.3 第 5 条与 AC-7 的「不通知」口径作废）：owner 仍需在 Retry / Stop 之间决定，两端一致保留；同一 `itemId + channelId` 终身最多成功投递一次，不会重复打扰；
+  - `waiting_for_worker` 去抖取消（§3.3 第 7 条第一项作废）：`policy.waitingDebounceSeconds` 与 `state.json` 的 `observedAt` 移除。Inbox 是时间无关的纯派生，去抖只存在于投递层，必然造成两端不一致；节点卡在 worker 上正是 owner 要知道的事；
+  - 保留的唯一「还没轮到 owner」判定：`agent_failed` 在 coordinator 仍可自动恢复时（`coordinatorAutoRecoveryPending`）**两端都不出现**（原先只屏蔽通知）。该规则从投递策略上移为派生本身的条件，Inbox 也因此不再闪现「coordinator 马上会重试」的失败。
+- **补齐该通知却没有通知的场景**：
+  - **新增 `owner_work_required`**：`pass_method: owner_submit` 且 `phase: human_work`，但本轮没有自动化 worker 产出（手工节点）。此前只有「自动化产出已完成」的 `draft_ready`，手工节点一进入 `human_work` 就既不在 Inbox 也不外发，项目静默等 owner。现在 `human_work` 必然产出恰好一条：本轮有自动化产出 → `draft_ready`（`…:draft:{round}`），否则 → `owner_work_required`（`…:work:{round}`）。
+  - **`pass_method: review` 且没有自动化 worker** 时，Inbox 提示与通知文案改为「等待你完成本轮工作并评审」（此前误写为「节点已完成本轮工作，等待你评审」）。
+  - **coordinator 自动恢复被静默丢掉**：失败节点的 coordinator 预算尚未用尽，但 coordinator 任务不存在——服务重启丢掉仅存在于内存队列的任务、或项目暂停期间被拦下的自动重试——此前没有任务会再启动 coordinator，`coordinatorAutoRecoveryPending` 恒为真，两端都不出现、项目无限静默。现在启动恢复与 `project.resumed` 后都会为失败节点重新入队可用的 coordinator 任务。
+- **不变**：投递状态机、去重键、重试与退避、重启对账、解决标记、内容白名单（FR-8）、默认关闭（FR-3）、`inbox/v1` 与 Inbox 的交互能力（回答/提交/跳转）。
+- **明确不纳入**：项目通过 / 节点通过（「项目完成」）不是「需要 owner 处理」的状态，Inbox 与通知都不含它（提醒类需求见 FR-12）。

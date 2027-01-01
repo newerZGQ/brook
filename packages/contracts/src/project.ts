@@ -101,12 +101,19 @@ export const commentSchema = z.object({
 });
 export type Comment = z.infer<typeof commentSchema>;
 
+/**
+ * Kinds of Inbox items. The Inbox shows every "needs the owner" item
+ * (`notificationKindSchema`, `packages/core/src/attention.ts`), so this enum is
+ * exactly the same set as the notification kinds.
+ */
 export const inboxItemKindSchema = z.enum([
   'review_due',
   'agent_question',
   'draft_ready',
+  'owner_work_required',
   'agent_failed',
   'gate_blocked',
+  'waiting_for_worker',
 ]);
 export type InboxItemKind = z.infer<typeof inboxItemKindSchema>;
 

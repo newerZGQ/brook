@@ -330,7 +330,8 @@ export type BoardGlyph =
   | 'not_run'
   | 'passed'
   | 'question'
-  | 'gate';
+  | 'gate'
+  | 'waiting';
 
 /** Shape for a bucket tile / row status icon (interaction design §8). */
 export function bucketGlyph(
@@ -343,10 +344,12 @@ export function bucketGlyph(
       if (
         firstPendingKind === 'review_due' ||
         firstPendingKind === 'draft_ready' ||
+        firstPendingKind === 'owner_work_required' ||
         firstPendingKind === 'gate_blocked'
       ) {
         return 'gate';
       }
+      if (firstPendingKind === 'waiting_for_worker') return 'waiting';
       return 'failed';
     case 'running':
       return 'running';

@@ -629,3 +629,80 @@ describe('notifications: settings, masking and validation over HTTP', () => {
     expect(ok.json()).toEqual({ deliveries: [] });
   });
 });
+
+describe('notifications: one item set shared with the Inbox', () => {
+  async function startManualProject(
+    harness: Harness,
+    workflowId: string,
+  ): Promise<{ projectId: string }> {
+    const { app, service } = harness;
+    const agentId = `manual-${workflowId}`;
+    await ensureTestAgent(app, {
+      id: agentId,
+      title: 'Manual step',
+      pass_method: 'owner_submit',
+    });
+    const createdWorkflow = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v2',
+          id: workflowId,
+          name: `Manual ${workflowId}`,
+          revision: 1,
+          agents: [agentId],
+          edges: [],
+          coordinator: {
+            agent: 'fake',
+            prompt: 'Diagnose the failed agent and either retry one agent or take no action.',
+            timeout_seconds: 30,
+            budget: { max_calls: 3 },
+          },
+        },
+      },
+    });
+    expect(createdWorkflow.statusCode, createdWorkflow.body).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Manual Project', workflowId },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    const snapshot = created.json() as ProjectSnapshot;
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${snapshot.project.id}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode, startRes.body).toBe(200);
+    await waitFor(service, snapshot.project.id, (s) => s.agents[agentId]?.phase === 'human_work');
+    return { projectId: snapshot.project.id };
+  }
+
+  it('a node with no automated worker notifies the owner (owner_work_required) and shows in the Inbox', async () => {
+    const h = await setup({ configure: (config) => { config.notifications = notificationsConfig(); } });
+    const { projectId } = await startManualProject(h, 'notify-manual');
+
+    // Inbox: the manual step is an owner item, with a stable id.
+    const inbox = h.service.getProjectSnapshot(projectId).inbox;
+    const manualItem = inbox.items.find((item) => item.kind === 'owner_work_required');
+    expect(manualItem).toBeTruthy();
+    expect(manualItem!.id).toBe(`${projectId}:manual-notify-manual:work:1`);
+    const inboxRes = await h.app.inject({ method: 'GET', url: '/api/inbox' });
+    expect(inboxRes.statusCode).toBe(200);
+    const apiIds = (inboxRes.json().items as Array<{ id: string }>).map((item) => item.id).sort();
+    expect(apiIds).toEqual([manualItem!.id]);
+
+    // Notification: the very same item id is delivered once.
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+    expect(h.fake.sent[0]!.kind).toBe('owner_work_required');
+    expect(h.fake.sent[0]!.itemId).toBe(manualItem!.id);
+    expect(h.fake.sent[0]!.summary).toContain('没有自动化 worker');
+
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+  });
+});

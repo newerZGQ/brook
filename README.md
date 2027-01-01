@@ -130,10 +130,13 @@ recovery, human gates, coordinator retries, loops, remote workers, and optional 
 notifications. External notifications are off by default: once a channel (QQ email in P0) is
 configured they send one-way, text-only alerts with a deep link back to Brook, while actions
 always happen in Brook. The Inbox and external notifications are two presentations of one
-"needs the owner" dimension (`packages/core/src/attention.ts`): the same item ids drive both,
-the Inbox keeps its own fields and interactive abilities (answering a question, submitting),
-and the notification renders the richer plain-text variant (summary plus state/reason and
-what-to-do lines). The complete long-horizon runtime is not there yet: there are no reminders, escalation,
+"needs the owner" dimension (`packages/core/src/attention.ts`): both show exactly the same
+items and item ids — a question, a review, an AI draft to submit, a manual step that needs the
+owner's own work, a blocked coordinator gate, a failure the coordinator is done retrying, a node
+waiting for an available worker — with no exception on either side. The Inbox keeps its own
+fields and interactive abilities (answering a question, submitting), and the notification
+renders the richer plain-text variant (summary plus state/reason and what-to-do lines). The
+complete long-horizon runtime is not there yet: there are no reminders, escalation,
 notification action callbacks, owner delegation, multi-user roles, or cost ledger; unfinished
 Agent conversation turns and tool traces are not guaranteed to survive a restart. Principle 04
 in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) records the goal and its current boundary; the
@@ -1242,8 +1245,8 @@ Main endpoints (all JSON except SSE):
   `POST /api/projects/:id/agents/:agentId/questions/:questionId/answer`
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
-- Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox` (same attention items as the
-  notifications, projected with the Inbox's own fields and interactive actions)
+- Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox` (the same attention items the
+  notifications deliver, projected with the Inbox's own fields and interactive actions)
 - Notifications (off by default): `GET/PUT /api/notifications/settings` (credentials are
   masked and a masked value keeps the stored credential), `GET /api/notifications/deliveries`
   (metadata only, default 50), `POST /api/notifications/channels/:id/test`

@@ -9,8 +9,8 @@ import { analyzeGraph, type WorkflowGraphInfo } from '../src/workflow.js';
 import type { ProjectSnapshot } from '../src/project-actor.js';
 import { buildInbox } from '../src/projections.js';
 import {
-  deriveAttention,
   deriveAttentionItems,
+  type AttentionItem,
   type AttentionProjectInput,
 } from '../src/attention.js';
 import {
@@ -142,7 +142,7 @@ function makeProject(options: ProjectOptions): AttentionProjectInput {
 
 const NOW = '2027-01-01T00:00:00.000Z';
 
-describe('deriveAttention', () => {
+describe('deriveAttentionItems', () => {
   it('AC-1: derives an agent_question whose itemId matches buildInbox and is stable', () => {
     const agentDef = workflowAgent({ id: 'intake', title: 'Intake' });
     const project = makeProject({
@@ -152,8 +152,8 @@ describe('deriveAttention', () => {
       },
       questions: { intake: [question('q1', 'intake', 'Which region?', 'open')] },
     });
-    const first = deriveAttention({ projects: [project], now: NOW });
-    const second = deriveAttention({ projects: [project], now: NOW });
+    const first = deriveAttentionItems({ projects: [project], now: NOW });
+    const second = deriveAttentionItems({ projects: [project], now: NOW });
     expect(first).toHaveLength(1);
     expect(first[0]!.kind).toBe('agent_question');
     expect(first[0]!.itemId).toBe('prj1:intake:question:q1');
@@ -195,7 +195,7 @@ describe('deriveAttention', () => {
         }),
       },
     });
-    const items = deriveAttention({ projects: [project], now: NOW });
+    const items = deriveAttentionItems({ projects: [project], now: NOW });
     expect(items.map((item) => [item.kind, item.itemId])).toEqual([
       ['review_due', 'prj1:rev:review:2'],
       ['draft_ready', 'prj1:draft:draft:4'],
@@ -209,7 +209,7 @@ describe('deriveAttention', () => {
       questions: { intake: [question('q1', 'intake', 'Question?', 'open')] },
     });
     const before = JSON.stringify(project.snapshot);
-    const items = deriveAttention({ projects: [project], now: NOW });
+    const items = deriveAttentionItems({ projects: [project], now: NOW });
     expect(items).toHaveLength(1);
     expect(JSON.stringify(project.snapshot)).toBe(before);
   });
@@ -226,13 +226,13 @@ describe('deriveAttention', () => {
         }),
       },
     });
-    const items = deriveAttention({ projects: [project], now: NOW });
+    const items = deriveAttentionItems({ projects: [project], now: NOW });
     expect(items).toHaveLength(1);
     expect(items[0]!.kind).toBe('waiting_for_worker');
     expect(items[0]!.itemId).toBe('prj1:worker:waiting:2');
   });
 
-  it('AC-5: suppresses agent_failed while a coordinator is active or queued', () => {
+  it('AC-5: hides agent_failed from both ends while a coordinator is active or queued', () => {
     const active = makeProject({
       agents: [workflowAgent({ id: 'a', title: 'A' })],
       states: {
@@ -252,7 +252,17 @@ describe('deriveAttention', () => {
       },
       coordinators: [{ segment: 'main', agent: 'fake', prompt: 'p' }],
     });
-    expect(deriveAttention({ projects: [active], now: NOW })).toEqual([]);
+    expect(deriveAttentionItems({ projects: [active], now: NOW })).toEqual([]);
+    expect(
+      buildInbox(
+        active.snapshot.project,
+        active.snapshot.workflow,
+        new Map(Object.entries(active.snapshot.agents)),
+        NOW,
+        undefined,
+        { graph: active.graph, isCoordinatorPending: active.isCoordinatorPending },
+      ).items,
+    ).toEqual([]);
 
     const queued = makeProject({
       agents: [workflowAgent({ id: 'a', title: 'A' })],
@@ -267,7 +277,17 @@ describe('deriveAttention', () => {
       coordinators: [{ segment: 'main', agent: 'fake', prompt: 'p' }],
     });
     queued.isCoordinatorPending = () => true;
-    expect(deriveAttention({ projects: [queued], now: NOW })).toEqual([]);
+    expect(deriveAttentionItems({ projects: [queued], now: NOW })).toEqual([]);
+    expect(
+      buildInbox(
+        queued.snapshot.project,
+        queued.snapshot.workflow,
+        new Map(Object.entries(queued.snapshot.agents)),
+        NOW,
+        undefined,
+        { graph: queued.graph, isCoordinatorPending: queued.isCoordinatorPending },
+      ).items,
+    ).toEqual([]);
   });
 
   it('AC-6: notifies agent_failed once the coordinator can no longer auto-retry', () => {
@@ -284,7 +304,7 @@ describe('deriveAttention', () => {
 
     // No coordinator at all.
     const noCoordinator = makeProject({ ...base, states: { a: failedState } });
-    expect(deriveAttention({ projects: [noCoordinator], now: NOW }).map((i) => i.kind)).toEqual([
+    expect(deriveAttentionItems({ projects: [noCoordinator], now: NOW }).map((i) => i.kind)).toEqual([
       'agent_failed',
     ]);
 
@@ -299,7 +319,7 @@ describe('deriveAttention', () => {
       },
       coordinators: [coordinator],
     });
-    expect(deriveAttention({ projects: [exhausted], now: NOW }).map((i) => i.itemId)).toEqual([
+    expect(deriveAttentionItems({ projects: [exhausted], now: NOW }).map((i) => i.itemId)).toEqual([
       'prj1:a:failed:1',
     ]);
 
@@ -320,7 +340,7 @@ describe('deriveAttention', () => {
       },
       coordinators: [coordinator],
     });
-    expect(deriveAttention({ projects: [noop], now: NOW }).map((i) => i.kind)).toEqual([
+    expect(deriveAttentionItems({ projects: [noop], now: NOW }).map((i) => i.kind)).toEqual([
       'agent_failed',
     ]);
 
@@ -341,7 +361,7 @@ describe('deriveAttention', () => {
       },
       coordinators: [coordinator],
     });
-    expect(deriveAttention({ projects: [coordError], now: NOW }).map((i) => i.kind)).toEqual([
+    expect(deriveAttentionItems({ projects: [coordError], now: NOW }).map((i) => i.kind)).toEqual([
       'agent_failed',
     ]);
 
@@ -352,9 +372,11 @@ describe('deriveAttention', () => {
       coordinators: [coordinator],
       loops: [{ segment: 'main', coordinator_calls: 2, budget: { max_calls: 2 } }],
     });
-    expect(deriveAttention({ projects: [loopBudget], now: NOW })).toHaveLength(1);
+    expect(deriveAttentionItems({ projects: [loopBudget], now: NOW })).toHaveLength(1);
 
-    // coordinatorRetryBlockedBy: a human-locked downstream agent.
+    // coordinatorRetryBlockedBy: a human-locked downstream agent stops the
+    // coordinator, so `a` needs the owner — and `b`'s own rejected failure is
+    // an owner item as well (the owner decides Retry or Stop).
     const blocked = makeProject({
       agents: [
         workflowAgent({ id: 'a', title: 'A' }),
@@ -380,9 +402,9 @@ describe('deriveAttention', () => {
       },
       coordinators: [coordinator],
     });
-    expect(deriveAttention({ projects: [blocked], now: NOW }).map((i) => i.kind)).toEqual([
-      'agent_failed',
-    ]);
+    expect(
+      deriveAttentionItems({ projects: [blocked], now: NOW }).map((i) => i.itemId),
+    ).toEqual(['prj1:a:failed:1', 'prj1:b:failed:1']);
 
     // Retry still in progress suppresses the notification.
     const retrying = makeProject({
@@ -407,10 +429,10 @@ describe('deriveAttention', () => {
     });
     // Graph has no edges in this helper, so build a real downstream link.
     retrying.graph.downstream.set('b', ['b']);
-    expect(deriveAttention({ projects: [retrying], now: NOW })).toEqual([]);
+    expect(deriveAttentionItems({ projects: [retrying], now: NOW })).toEqual([]);
   });
 
-  it('AC-7: never notifies owner-triggered failures and leaves buildInbox unchanged', () => {
+  it('AC-7: owner-triggered failures are one item in both ends (owner still decides Retry or Stop)', () => {
     for (const reason of ['rejected', 'aborted_by_owner', 'dispatch_cancelled', 'loop_stopped'] as const) {
       const project = makeProject({
         agents: [workflowAgent({ id: 'a', title: 'A' })],
@@ -423,7 +445,9 @@ describe('deriveAttention', () => {
           }),
         },
       });
-      expect(deriveAttention({ projects: [project], now: NOW })).toEqual([]);
+      expect(deriveAttentionItems({ projects: [project], now: NOW }).map((item) => item.kind)).toEqual([
+        'agent_failed',
+      ]);
       const inbox = buildInbox(
         project.snapshot.project,
         project.snapshot.workflow,
@@ -431,22 +455,33 @@ describe('deriveAttention', () => {
         NOW,
       );
       expect(inbox.items).toHaveLength(1);
+      expect(inbox.items[0]!.kind).toBe('agent_failed');
     }
   });
 
-  it('AC-8: a paused project produces no notifications', () => {
+  it('AC-8: a paused project keeps its remaining items in both ends', () => {
     const project = makeProject({
       paused: true,
       agents: [workflowAgent({ id: 'a', title: 'A', pass_method: 'review' })],
-      states: { a: agentState({ agent_id: 'a', phase: 'awaiting_review' }) },
-      questions: { a: [question('q1', 'a', 'Question?', 'open')] },
+      states: {
+        a: agentState({ agent_id: 'a', status: 'failed', phase: null, failure_reason: 'agent_failed' }),
+      },
     });
-    expect(deriveAttention({ projects: [project], now: NOW })).toEqual([]);
+    expect(deriveAttentionItems({ projects: [project], now: NOW }).map((item) => item.kind)).toEqual([
+      'agent_failed',
+    ]);
+    const inbox = buildInbox(
+      project.snapshot.project,
+      project.snapshot.workflow,
+      new Map(Object.entries(project.snapshot.agents)),
+      NOW,
+    );
+    expect(inbox.items.map((item) => item.kind)).toEqual(['agent_failed']);
   });
 });
 
 describe('notification rendering', () => {
-  function render(item: ReturnType<typeof deriveAttention>[number], overrides: {
+  function render(item: AttentionItem, overrides: {
     publicBaseUrl?: string;
     summaryMaxChars?: number;
     maxBodyChars?: number;
@@ -474,7 +509,7 @@ describe('notification rendering', () => {
       states: { intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer' }) },
       questions: { intake: [question('q1', 'intake', 'Question?', 'open')] },
     });
-    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
     expect(render(item).link).toBeUndefined();
     expect(render(item, { publicBaseUrl: 'https://brook.example.com' }).link).toBe(
       'https://brook.example.com/projects/prj1/agents/intake',
@@ -493,7 +528,7 @@ describe('notification rendering', () => {
       },
       questions: { intake: [question('q1', 'intake', 'Need the budget?', 'open')] },
     });
-    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
     const notification = render(item, { publicBaseUrl: 'https://brook.example.com' });
     expect(Object.keys(notification).sort()).toEqual(
       [
@@ -525,7 +560,7 @@ describe('notification rendering', () => {
       states: { intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer' }) },
       questions: { intake: [question('q1', 'intake', long, 'open')] },
     });
-    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
     const notification = render(item);
     expect(notification.summary.length).toBeLessThanOrEqual(500);
     expect(notification.summary.endsWith('…')).toBe(true);
@@ -551,7 +586,7 @@ describe('notification rendering', () => {
         }),
       },
     });
-    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
     const notification = render(item);
     expect(notification.summary).toBe(
       '节点失败（原因：missing_outputs），coordinator 已不再自动重试。',
@@ -573,6 +608,7 @@ describe('one attention dimension, two presentations', () => {
           pass_method: 'owner_submit',
           ai: { agent: 'fake', prompt: 'p', skills: [], mcp: [] } as never,
         }),
+        workflowAgent({ id: 'manual', title: 'Manual', pass_method: 'owner_submit' }),
         workflowAgent({ id: 'gate', title: 'Gate' }),
         workflowAgent({ id: 'worker', title: 'Worker' }),
         workflowAgent({ id: 'bad', title: 'Bad' }),
@@ -586,6 +622,7 @@ describe('one attention dimension, two presentations', () => {
           round: 4,
           ai: { attempt: 1, completed_round: 4, active_attempt_id: null },
         }),
+        manual: agentState({ agent_id: 'manual', phase: 'human_work', round: 1 }),
         gate: agentState({
           agent_id: 'gate',
           phase: 'awaiting_gate',
@@ -614,13 +651,14 @@ describe('one attention dimension, two presentations', () => {
     });
   }
 
-  it('derives every kind once, including gate_blocked, and Inbox is a projection of the same items', () => {
+  it('derives every kind once and the Inbox shows exactly the same items (no kind is notification-only)', () => {
     const project = mixedProject();
     const derived = deriveAttentionItems({ projects: [project], now: NOW });
     expect(derived.map((item) => `${item.kind}:${item.itemId}`)).toEqual([
       'agent_question:prj1:intake:question:q1',
       'review_due:prj1:rev:review:2',
       'draft_ready:prj1:draft:draft:4',
+      'owner_work_required:prj1:manual:work:1',
       'gate_blocked:prj1:gate:gate:1',
       'agent_failed:prj1:bad:failed:1',
       'waiting_for_worker:prj1:worker:waiting:2',
@@ -633,20 +671,13 @@ describe('one attention dimension, two presentations', () => {
       NOW,
       new Map(Object.entries(project.snapshot.questions)),
     );
-    const inboxKinds = new Set([
-      'agent_question',
-      'review_due',
-      'draft_ready',
-      'gate_blocked',
-      'agent_failed',
-    ]);
-    // Inbox shows exactly the attention items of the kinds it presents
-    // (`waiting_for_worker` stays notification-only).
+    // Both ends are the same item set: every attention item is an Inbox item
+    // and every Inbox item is an attention item, in every kind.
     expect(inbox.items.map((item) => item.id).sort()).toEqual(
-      derived
-        .filter((item) => inboxKinds.has(item.kind))
-        .map((item) => item.itemId)
-        .sort(),
+      derived.map((item) => item.itemId).sort(),
+    );
+    expect(inbox.items.map((item) => item.kind).sort()).toEqual(
+      derived.map((item) => item.kind).sort(),
     );
     // Interactive Inbox fields still come from the same item.
     const questionItem = inbox.items.find((item) => item.kind === 'agent_question');
@@ -664,17 +695,27 @@ describe('one attention dimension, two presentations', () => {
     expect(inbox.items.find((item) => item.kind === 'review_due')).toMatchObject({
       aiDraft: false,
     });
+    // The manual node needs the owner's own work: it has an Inbox item too.
+    expect(inbox.items.find((item) => item.kind === 'owner_work_required')).toMatchObject({
+      id: 'prj1:manual:work:1',
+      agentId: 'manual',
+    });
+    expect(inbox.items.find((item) => item.kind === 'waiting_for_worker')).toMatchObject({
+      id: 'prj1:worker:waiting:2',
+      agentId: 'worker',
+    });
     // Non-question Inbox items keep the generation time stamp.
     expect(inbox.items.find((item) => item.kind === 'gate_blocked')?.createdAt).toBe(NOW);
   });
 
-  it('notifies every inbox kind, gate_blocked included', () => {
+  it('delivers every kind, including the ones the Inbox used to hide', () => {
     const project = mixedProject();
-    const items = deriveAttention({ projects: [project], now: NOW });
+    const items = deriveAttentionItems({ projects: [project], now: NOW });
     expect(items.map((item) => item.kind)).toEqual([
       'agent_question',
       'review_due',
       'draft_ready',
+      'owner_work_required',
       'gate_blocked',
       'agent_failed',
       'waiting_for_worker',
@@ -719,7 +760,7 @@ describe('one attention dimension, two presentations', () => {
       { label: '处理方式', value: '在 Brook 里查看 worker 状态，或取消这次等待。' },
     ]);
 
-    for (const kind of ['agent_question', 'review_due', 'draft_ready']) {
+    for (const kind of ['agent_question', 'review_due', 'draft_ready', 'owner_work_required']) {
       const built = render(kind);
       expect(built.details).toHaveLength(2);
       for (const fact of built.details) {
@@ -727,6 +768,18 @@ describe('one attention dimension, two presentations', () => {
         expect(fact.label.length).toBeGreaterThan(0);
       }
     }
+
+    // A node without an automated worker is the owner's own work: wording says so.
+    const manual = render('owner_work_required');
+    expect(manual.summary).toBe('节点没有自动化 worker，等待你完成本轮工作并提交。');
+    expect(manual.details).toEqual([
+      { label: '当前状态', value: '节点没有自动化 worker，第 1 轮工作需要你亲自完成。' },
+      { label: '处理方式', value: '在 Brook 里打开该节点完成本轮工作并提交；本邮件只做通知。' },
+    ]);
+    expect(kindLabel('owner_work_required')).toBe('需要你完成');
+
+    const reviewNoWorker = render('review_due');
+    expect(reviewNoWorker.summary).toBe('节点没有自动化 worker，等待你完成本轮工作并评审。');
   });
 
   it('truncates detail values with the same channel limits as the summary', () => {
@@ -736,7 +789,7 @@ describe('one attention dimension, two presentations', () => {
       states: { intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer' }) },
       questions: { intake: [question('q1', 'intake', long, 'open')] },
     });
-    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
     const notification = buildOutboundNotification({
       item,
       channelId: 'owner-qq-email',

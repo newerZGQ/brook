@@ -1771,3 +1771,46 @@ async runNotificationEvaluationNow(): Promise<void>;   // 立即评估一次并�
 - `packages/core/test/notification-attention.test.ts`：6 类 kind 一次派生；`buildInbox()` 的 item id 与同源 attention item id 集合一致；Inbox 交互字段（`questionId` / `questionPreview` / `aiDraft` / 时间戳）保持原语义；`gate_blocked` 的摘要与 `details`；`details` 截断上限。AC-33 字段白名单新增 `details`。
 - `packages/core/test/notification-dispatcher.test.ts`：`gate_blocked` 走完 `pending → sending → sent` 且第二次评估不重发。
 - `apps/server/test/qq-email-channel.test.ts`：`details` 渲染为纯文本行并位于字段区之前。
+
+---
+
+## 14. 增补（2027-01-01）：两端完全一致 + 补齐漏通知
+
+### 14.1 模块与数据流
+
+| 变更 | 说明 |
+|---|---|
+| `packages/core/src/attention.ts` | `deriveAttentionItems()` 成为唯一判定，Inbox 与通知消费同一集合；删除通知专用的 `deriveAttention()`。`AttentionItem` 去掉 `paused` / `humanLocked` / `coordinatorAutoRecoveryPending` 三个「投递策略事实」——前两者不再过滤，第三者从策略变为派生条件（`agent_failed` 在 coordinator 仍可自动恢复时直接不派生）。新增 `owner_work_required`：`pass_method: owner_submit` 且 `phase: human_work` 且本轮无自动化产出（`human_work` 必然产出恰好一条：`draft_ready` 或 `owner_work_required`）。`review_due` 的 detail 增加 `automatedWorker`，供渲染区分「AI 已完成」与「需你做」。`attentionKindOrder` 插入 `owner_work_required`（3），`gate_blocked`/`agent_failed`/`waiting_for_worker` 顺延。 |
+| `packages/contracts/src/notifications.ts` | `notificationKindSchema` 增加 `owner_work_required`；`notificationPolicySchema` 删除 `waitingDebounceSeconds`（旧配置里的该键被 zod 忽略）。 |
+| `packages/contracts/src/project.ts` | `inboxItemKindSchema` 增加 `owner_work_required` 与 `waiting_for_worker`（与 `notificationKindSchema` 同一集合）。 |
+| `packages/core/src/projections.ts` | `projectInboxItem()` 投影全部 kind（新增 `owner_work_required` / `waiting_for_worker`）；`buildInbox()` 增加可选参数 `InboxDerivationOptions { graph?, isCoordinatorPending? }`，让 Inbox 与通知用同一图与同一 pending 判定；`inboxKindOrder` 插入新两类。 |
+| `packages/core/src/project-actor.ts` | `load()` / `rebuildDerived()` / 提交时的 `buildInbox()` 传入 `{ graph, isCoordinatorPending }`（`scheduler.hasPendingCoordinator`）；新增 `enqueuePendingCoordinators()`，在 `init()` 恢复后与 `project.resumed` 后为失败节点重新入队可用 coordinator（修复「coordinator 预算未用尽但任务被丢掉 → 无限静默」）。 |
+| `packages/core/src/scheduler.ts` | `AttemptEnqueuer` 增加可选 `hasPendingCoordinator?(projectId, agentId)`（`AttemptScheduler` 已有实现）。 |
+| `packages/core/src/notifications/dispatcher.ts` | 改用 `deriveAttentionItems()`；删除 `waiting_for_worker` 去抖分支与 `observedAt` 清理。 |
+| `packages/core/src/notifications/store.ts` | `NotificationRuntimeState` 删除 `observedAt`（旧 `state.json` 里的该字段被忽略，下次保存即消失），只保留 `lastReconciledAt`。 |
+| `packages/core/src/notifications/render.ts` | 新增 `owner_work_required` 的 label / 摘要 / `detailFacts`；`review_due` 按 `aiDraft` / `automatedWorker` 区分三种文案（AI 草稿完成 / 自动化已完成 / 无自动化 worker 需你完成）。 |
+| `apps/web/src/pages/InboxPage.tsx`、`styles.css` | 新增 `waiting_for_worker`（Waiting for worker）与 `owner_work_required`（Your work needed）标签、提示文案与 pill 配色；`review_due` 无 `aiDraft` 时提示「没有自动化 worker，先完成再评审」。 |
+
+### 14.2 判定表（Inbox 与通知共用；括号内为 itemId 后缀）
+
+| kind | 条件 | 备注 |
+|---|---|---|
+| `agent_question` | `status=running` 且存在 `status=open` 的问题（`question:{id}`） | 不变 |
+| `review_due` | `status=running`、`pass_method=review`、`phase=awaiting_review`（`review:{round}`） | detail 增加 `automatedWorker` |
+| `draft_ready` | `status=running`、`pass_method=owner_submit`、`phase=human_work`、有自动化 worker 且 `ai.completed_round == round`（`draft:{round}`） | 不变 |
+| `owner_work_required` | `status=running`、`pass_method=owner_submit`、`phase=human_work`，其余情况（无自动化 worker 等）（`work:{round}`） | 新增 |
+| `gate_blocked` | `status=running`、`phase=awaiting_gate`、`gate.blocked_reason` 非空（`gate:{round}`） | 不变 |
+| `agent_failed` | `status=failed` 且 `!coordinatorAutoRecoveryPending(...)`（`failed:{round}`） | owner 触发与暂停项目不再例外 |
+| `waiting_for_worker` | `status=running`、`phase=waiting_for_worker`、`waiting_reason=worker_unavailable`（`waiting:{round}`） | 不变，去抖移除，进入 Inbox |
+
+### 14.3 被移除/作废的配置与状态
+
+- `notifications.policy.waitingDebounceSeconds`：删除（旧 `config.yaml` 带该键仍可加载，值被忽略）。
+- `notifications/state.json` 的 `observedAt`：不再读写。
+- §13.2 对照表中「kind 集合」「过滤」两行的差异作废：两端 kind 集合与过滤条件完全相同。
+
+### 14.4 测试
+
+- `packages/core/test/notification-attention.test.ts`：`deriveAttentionItems()` 与 `buildInbox()` 的 item id 集合逐项相等（含 `waiting_for_worker` / `owner_work_required`）；`agent_failed` 的 coordinator 自动恢复判定两端都生效；owner 触发失败与暂停项目两端都有条目；`owner_work_required` / 无 worker 的 `review_due` 文案。
+- `packages/core/test/notification-dispatcher.test.ts`：去抖相关用例改为「未发送的 `pending` 记录」场景（重启补发、解决跳过、删除项目跳过）；`waiting_for_worker` 首次评估即投递。
+- `apps/server/test/notifications.test.ts`：手工 `owner_submit` 节点进入 `human_work` 后，Inbox 条目与投递的 `itemId` 完全一致。

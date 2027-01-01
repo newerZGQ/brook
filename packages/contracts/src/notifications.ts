@@ -1,10 +1,15 @@
 import { z } from 'zod';
 
-/** Kinds of things that need the owner's attention and can trigger a notification. */
+/**
+ * Kinds of things that need the owner's attention. The same enum drives the
+ * Inbox projection and external notifications: an item of one of these kinds
+ * appears in both presentations.
+ */
 export const notificationKindSchema = z.enum([
   'agent_question',
   'review_due',
   'draft_ready',
+  'owner_work_required',
   'gate_blocked',
   'agent_failed',
   'waiting_for_worker',
@@ -51,7 +56,6 @@ export type NotificationChannelField = z.infer<typeof notificationChannelFieldSc
 /** Delivery policy kept in config.yaml under `notifications.policy`. */
 export const notificationPolicySchema = z.object({
   evaluationIntervalSeconds: z.number().positive().max(3600).default(5),
-  waitingDebounceSeconds: z.number().nonnegative().max(86_400).default(60),
   maxRetries: z.number().int().min(0).max(10).default(3),
   retryBaseDelaySeconds: z.number().positive().max(3600).default(30),
   retryMaxDelaySeconds: z.number().positive().max(86_400).default(600),

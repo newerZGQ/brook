@@ -170,7 +170,6 @@ async function createHarness(options: {
   registry.register(fake);
   const policy = notificationPolicySchema.parse({
     evaluationIntervalSeconds: 5,
-    waitingDebounceSeconds: 60,
     maxRetries: 3,
     retryBaseDelaySeconds: 30,
     retryMaxDelaySeconds: 600,
@@ -231,6 +230,42 @@ async function readLines(dir: string): Promise<Array<Record<string, unknown>>> {
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
+
+/** Seed an unsent `pending` record (as if a previous run stopped before sending). */
+async function seedPending(
+  store: NotificationDeliveryStore,
+  item: {
+    itemId: string;
+    kind: 'agent_question' | 'waiting_for_worker';
+    agentId: string;
+    agentTitle: string;
+    round: number;
+  },
+  channelId = 'owner-qq-email',
+): Promise<void> {
+  await store.append({
+    at: '2027-01-01T00:00:00.000Z',
+    deliveryKey: `${item.itemId}:${channelId}`,
+    itemId: item.itemId,
+    channelId,
+    kind: item.kind,
+    projectId: 'p',
+    projectName: 'Demo Project',
+    agentId: item.agentId,
+    agentTitle: item.agentTitle,
+    round: item.round,
+    status: 'pending',
+    attempt: 0,
+  });
+}
+
+const WAITING_ITEM = {
+  itemId: 'p:w:waiting:1',
+  kind: 'waiting_for_worker' as const,
+  agentId: 'w',
+  agentTitle: 'Agent W',
+  round: 1,
+};
 
 describe('NotificationDispatcher', () => {
   it('notifies gate_blocked — the same item the Inbox shows — with text details', async () => {
@@ -448,18 +483,14 @@ describe('NotificationDispatcher', () => {
   });
 
   it('AC-28: a pending item is delivered after a restart', async () => {
-    const h = await createHarness({ policy: { waitingDebounceSeconds: 60 } });
+    const h = await createHarness();
+    // The previous run recorded the item as `pending` but never sent it.
+    await seedPending(h.store, WAITING_ITEM);
     h.world.projects = [makeProject({ waiting: true })];
-    await h.dispatcher.evaluateNow();
-    expect(h.fake.sent).toHaveLength(0);
-    let lines = await readLines(h.dir);
-    expect(lines.map((l) => l.status)).toEqual(['pending']);
-
-    h.cfg.policy.waitingDebounceSeconds = 0;
     const restarted = await h.restart();
     await restarted.evaluateNow();
     expect(h.fake.sent).toHaveLength(1);
-    lines = await readLines(h.dir);
+    const lines = await readLines(h.dir);
     expect(lines.map((l) => l.status)).toEqual(['pending', 'sending', 'sent']);
   });
 
@@ -542,10 +573,12 @@ describe('NotificationDispatcher', () => {
   });
 
   it('AC-30: closing an item marks a sent record resolved and a pending record skipped without sending', async () => {
-    const h = await createHarness({ policy: { waitingDebounceSeconds: 60 } });
-    h.world.projects = [makeProject({ questions: true, waiting: true })];
+    const h = await createHarness();
+    h.world.projects = [makeProject({ questions: true })];
     await h.dispatcher.evaluateNow();
     expect(h.fake.sent).toHaveLength(1);
+    // A waiting item was recorded as pending by an earlier run but never sent.
+    await seedPending(h.store, WAITING_ITEM);
     let lines = await readLines(h.dir);
     expect(lines.filter((l) => l.itemId === 'p:w:waiting:1').map((l) => l.status)).toEqual([
       'pending',
@@ -564,9 +597,10 @@ describe('NotificationDispatcher', () => {
   });
 
   it('AC-9: an item that resolves before delivery is skipped', async () => {
-    const h = await createHarness({ policy: { waitingDebounceSeconds: 60 } });
-    h.world.projects = [makeProject({ waiting: true })];
-    await h.dispatcher.evaluateNow();
+    const h = await createHarness();
+    // The item was recorded as pending by an earlier run but is gone
+    // before this one can send it.
+    await seedPending(h.store, WAITING_ITEM);
     h.world.projects = [makeProject({})];
     await h.dispatcher.evaluateNow();
     const lines = await readLines(h.dir);
@@ -575,9 +609,11 @@ describe('NotificationDispatcher', () => {
   });
 
   it('AC-32: deleting a project skips unsent items and keeps sent history', async () => {
-    const h = await createHarness({ policy: { waitingDebounceSeconds: 60 } });
-    h.world.projects = [makeProject({ questions: true, waiting: true })];
+    const h = await createHarness();
+    h.world.projects = [makeProject({ questions: true })];
     await h.dispatcher.evaluateNow();
+    // An unsent item of the project is still pending when the project is deleted.
+    await seedPending(h.store, WAITING_ITEM);
     h.world.projects = [];
     await h.dispatcher.onProjectDeleted('p');
     const lines = await readLines(h.dir);
@@ -599,9 +635,6 @@ describe('NotificationDispatcher', () => {
     expect(h.fake.sent).toHaveLength(1);
 
     h.cfg.enabled = true;
-    await h.dispatcher.evaluateNow();
-    // waiting_for_worker starts its debounce window on first observation.
-    h.advance(60_000);
     await h.dispatcher.evaluateNow();
     expect(h.fake.sent.map((n) => n.deliveryKey).sort()).toEqual([
       'p:a:question:q1:owner-qq-email',

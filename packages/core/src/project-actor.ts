@@ -110,7 +110,13 @@ import {
   type LoopSegmentRuntime,
 } from './loops.js';
 import { FsWorkspaceProbe } from './workspace-probe.js';
-import { buildInbox, buildRecord, deriveProjectStatus } from './projections.js';
+import {
+  buildInbox,
+  buildRecord,
+  deriveProjectStatus,
+  type InboxDerivationOptions,
+} from './projections.js';
+import { coordinatorAutoRecoveryPending } from './attention.js';
 import {
   cleanupAttemptMaterials,
   createAttemptMaterials,
@@ -540,6 +546,7 @@ export class ProjectActor {
         );
       }
       this.enqueuePendingAi();
+      this.enqueuePendingCoordinators();
     }
   }
 
@@ -1236,7 +1243,14 @@ export class ProjectActor {
     }
 
     const lastSeq = await this.readLastSeq();
-    const inbox = buildInbox(meta, workflow, agents, now, questions);
+    const inbox = buildInbox(
+      meta,
+      workflow,
+      agents,
+      now,
+      questions,
+      this.inboxOptions(meta.id, graph),
+    );
     this.state = {
       meta,
       workflow,
@@ -1262,6 +1276,7 @@ export class ProjectActor {
       state.agents,
       this.now(),
       state.questions,
+      this.inboxOptions(state.meta.id, state.graph),
     );
     state.inbox = inbox;
     if (state.corrupt) return;
@@ -1274,6 +1289,19 @@ export class ProjectActor {
         buildRecord(state.meta, def, agent),
       );
     }
+  }
+
+  /**
+   * Derivation inputs shared with the notification layer: the analyzed graph
+   * and the scheduler's pending-coordinator check, so the Inbox item set is
+   * exactly the set external notifications deliver.
+   */
+  private inboxOptions(projectId: string, graph: WorkflowGraphInfo): InboxDerivationOptions {
+    return {
+      graph,
+      isCoordinatorPending: (agentId) =>
+        this.options.scheduler.hasPendingCoordinator?.(projectId, agentId) ?? false,
+    };
   }
 
   private async cleanupAttemptDirectories(): Promise<void> {
@@ -1436,6 +1464,7 @@ export class ProjectActor {
       draft.agents,
       info.at,
       draft.questions,
+      this.inboxOptions(draft.meta.id, state.graph),
     );
     files.push({ path: 'progress/inbox/inbox.json', content: toJson(inbox) });
 
@@ -1560,12 +1589,51 @@ export class ProjectActor {
 
   private enqueueCoordinatorsForEvents(events: ProjectEvent[]): void {
     for (const event of events) {
+      // A resumed project re-arms coordinator recovery for failures that were
+      // still waiting for a coordinator when the project was paused.
+      if (event.type === 'project.resumed') {
+        this.enqueuePendingCoordinators();
+        continue;
+      }
       if (!event.agentId) continue;
       if (event.type === 'agent.failed') {
         this.enqueueCoordinatorIfEligible(event.agentId);
       } else if (event.type === 'agent.gate.requested') {
         this.enqueueGateCoordinatorIfEligible(event.agentId);
       }
+    }
+  }
+
+  /**
+   * Re-arm coordinator work for failed agents whose coordinator job was only
+   * queued in memory (it is lost on restart) or was suppressed by a pause. A
+   * failed agent with unused coordinator budget but no coordinator job would
+   * otherwise stay silently failed: no coordinator, and no owner item either
+   * (the owner-attention derivation hides a failure only while the coordinator
+   * can still recover it, so the same predicate decides what to re-arm).
+   */
+  private enqueuePendingCoordinators(): void {
+    const state = this.state;
+    if (!state || state.corrupt) return;
+    if (state.meta.paused_at) return;
+    const projectId = state.meta.id;
+    const isCoordinatorPending = (agentId: string) =>
+      this.options.scheduler.hasPendingCoordinator?.(projectId, agentId) ?? false;
+    for (const agent of state.agents.values()) {
+      if (agent.status !== 'failed') continue;
+      const def = state.workflow.agents.find((candidate) => candidate.id === agent.agent_id);
+      if (!def) continue;
+      const pending = coordinatorAutoRecoveryPending({
+        projectId,
+        workflow: state.workflow,
+        def,
+        agent,
+        agents: state.agents,
+        loops: state.loops,
+        graph: state.graph,
+        isCoordinatorPending,
+      });
+      if (pending) this.enqueueCoordinatorIfEligible(agent.agent_id);
     }
   }
 
