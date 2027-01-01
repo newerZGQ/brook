@@ -52,6 +52,9 @@ grants. The documents are:
   the AI assembles managed context, skills, MCP servers, agents, and workflows into an
   executable workflow or blueprint from the user's goal, and long-horizon projects must stay
   recoverable, waitable, auditable, and handoff-ready across days and weeks)
+- `docs/UI-INTERACTION-SPEC-v1.0.md` (UI interaction spec for the multi-agent workbench: icon-first
+  actions, state encoding, narrow-screen layout and density tokens, component contracts, and the
+  per-page rollout and acceptance checklists for `apps/web`)
 
 The earlier v0.4/v0.5 documents predate the current vocabulary: reusable steps are now
 **Agents**, workflow templates are now **Workflows**, and blueprints and projects keep their
