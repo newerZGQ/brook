@@ -79,10 +79,12 @@ export const sseEventSchema = z.object({
     'worker.changed',
     'conversation.changed',
     'notifications.changed',
+    'trigger.changed',
   ]),
   projectId: z.string().optional(),
   agentId: z.string().optional(),
   conversationId: z.string().optional(),
+  triggerId: z.string().optional(),
   at: z.string(),
 });
 export type SseEvent = z.infer<typeof sseEventSchema>;

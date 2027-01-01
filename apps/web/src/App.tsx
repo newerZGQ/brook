@@ -1,6 +1,9 @@
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { useGlobalStream } from './hooks';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { TriggersPage } from './pages/TriggersPage';
+import { TriggerDetailPage } from './pages/TriggerDetailPage';
+import { TriggerEditorPage } from './pages/TriggerEditorPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { AgentPage } from './pages/AgentPage';
 import { FilesPage } from './pages/FilesPage';
@@ -40,6 +43,10 @@ export default function App() {
         <Route path="/projects/:projectId" element={<ProjectPage />} />
         <Route path="/projects/:projectId/agents/:agentId" element={<AgentPage />} />
         <Route path="/projects/:projectId/files" element={<FilesPage />} />
+        <Route path="/triggers" element={<TriggersPage />} />
+        <Route path="/triggers/new" element={<TriggerEditorPage mode="new" />} />
+        <Route path="/triggers/:triggerId" element={<TriggerDetailPage />} />
+        <Route path="/triggers/:triggerId/edit" element={<TriggerEditorPage mode="edit" />} />
         <Route path="/inbox" element={<InboxPage />} />
         <Route path="/blueprints" element={<BlueprintsPage />} />
         <Route path="/blueprints/:blueprintId" element={<BlueprintEditorPage />} />

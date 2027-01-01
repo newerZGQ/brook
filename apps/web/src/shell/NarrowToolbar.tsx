@@ -15,6 +15,8 @@ export interface NarrowToolbarProps {
   inboxCount: number;
   /** Title of the open conversation, centered between the icon triggers. */
   conversationTitle?: string;
+  /** Title of the current page (used when no conversation is open). */
+  pageTitle?: string;
   /** Extra context for the centered title tooltip (runtime, model, created at). */
   conversationDetail?: string;
 }
@@ -38,9 +40,10 @@ export function NarrowToolbar({
   onToggleMore,
   inboxCount,
   conversationTitle,
+  pageTitle,
   conversationDetail,
 }: NarrowToolbarProps) {
-  const title = conversationTitle?.trim();
+  const title = conversationTitle?.trim() || pageTitle?.trim();
   const titleHint = title
     ? conversationDetail
       ? `${title}\n${conversationDetail}`

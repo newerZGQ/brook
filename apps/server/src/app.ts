@@ -35,6 +35,11 @@ import {
   updateCommentBodySchema,
   updateAppDataLocationSchema,
   writeFileBodySchema,
+  triggerCreateSchema,
+  triggerPreviewRequestSchema,
+  triggerUpdateSchema,
+  triggerActivityViewSchema,
+  triggerActivityOrderSchema,
   type SseEvent,
 } from '@brook/contracts';
 import {
@@ -851,6 +856,151 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const { conversations } = rt(req);
     const { id, recommendationId } = req.params as { id: string; recommendationId: string };
     return conversations.dismissRecommendation(id, recommendationId);
+  });
+
+
+  // ---------------------------------------------------------------------------
+  // Triggers
+  // ---------------------------------------------------------------------------
+
+  const parseTriggerActivityQuery = (req: FastifyRequest) => {
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const readInt = (key: string, fallback: number): number => {
+      const raw = query[key];
+      if (raw === undefined || raw === '') return fallback;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || !Number.isInteger(value)) {
+        throw new AppError('bad_request', `${key} must be an integer`, undefined, 400);
+      }
+      return value;
+    };
+    const view = query.view === undefined ? 'all' : triggerActivityViewSchema.safeParse(query.view);
+    if (typeof view !== 'string' && !view.success) {
+      throw new AppError('bad_request', 'view must be one of all, created, not_run', undefined, 400);
+    }
+    const order =
+      query.order === undefined ? 'desc' : triggerActivityOrderSchema.safeParse(query.order);
+    if (typeof order !== 'string' && !order.success) {
+      throw new AppError('bad_request', 'order must be asc or desc', undefined, 400);
+    }
+    return {
+      view: typeof view === 'string' ? view : view.data,
+      order: typeof order === 'string' ? order : order.data,
+      limit: readInt('limit', 50),
+      offset: readInt('offset', 0),
+    };
+  };
+
+  app.get('/api/triggers', async (req) => {
+    const { service } = rt(req);
+    return {
+      triggers: await service.listTriggers(),
+      meta: service.triggerListMeta(),
+    };
+  });
+
+  app.post('/api/triggers/preview-schedule', async (req) => {
+    const { service } = rt(req);
+    const body = triggerPreviewRequestSchema.parse(req.body ?? {});
+    return service.previewSchedule(body);
+  });
+
+  app.post('/api/triggers', async (req, reply) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const body = triggerCreateSchema.parse(req.body ?? {});
+    const view = await service.createTrigger(body);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: view.id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    reply.code(201);
+    return view;
+  });
+
+  app.get('/api/triggers/:id', async (req) => {
+    const { service } = rt(req);
+    const { id } = req.params as { id: string };
+    return service.getTrigger(id);
+  });
+
+  app.put('/api/triggers/:id', async (req) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    const body = triggerUpdateSchema.parse(req.body ?? {});
+    const view = await service.updateTrigger(id, body, revision);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: view.id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    return view;
+  });
+
+  app.delete('/api/triggers/:id', async (req) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    await service.deleteTrigger(id, revision);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    return { ok: true };
+  });
+
+  app.post('/api/triggers/:id/pause', async (req) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    const view = await service.setTriggerEnabled(id, false, revision);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    return view;
+  });
+
+  app.post('/api/triggers/:id/resume', async (req) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    const view = await service.setTriggerEnabled(id, true, revision);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    return view;
+  });
+
+  app.post('/api/triggers/:id/run-now', async (req) => {
+    const workspace = rt(req);
+    const { service } = workspace;
+    const { id } = req.params as { id: string };
+    const revision = parseIfMatch(req);
+    actionBodySchema.parse(req.body ?? {});
+    const result = await service.runTriggerNow(id, revision);
+    hub.broadcast(
+      { type: 'trigger.changed', triggerId: id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    hub.broadcast(
+      { type: 'project.changed', projectId: result.project_id, at: new Date().toISOString() },
+      workspace.workspaceId,
+    );
+    return result;
+  });
+
+  app.get('/api/triggers/:id/activity', async (req) => {
+    const { service } = rt(req);
+    const { id } = req.params as { id: string };
+    return service.listTriggerActivity(id, parseTriggerActivityQuery(req));
   });
 
   // ---------------------------------------------------------------------------

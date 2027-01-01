@@ -27,7 +27,30 @@ import type {
   McpServerSummary,
   WorkerInfo,
   WorkerPreset,
+  TriggerSummaryView,
+  TriggerDetailView,
+  TriggerActivityView,
+  TriggerActivityPage,
+  TriggerPreviewResponse,
+  TriggerListMeta,
+  ScheduleTriggerConfig,
+  GithubTriggerConfig,
+  TriggerCreateBody,
+  TriggerUpdateBody,
 } from '@brook/contracts';
+
+export type {
+  TriggerSummaryView,
+  TriggerDetailView,
+  TriggerActivityView,
+  TriggerActivityPage,
+  TriggerPreviewResponse,
+  TriggerListMeta,
+  ScheduleTriggerConfig,
+  GithubTriggerConfig,
+  TriggerCreateBody,
+  TriggerUpdateBody,
+};
 
 export interface ProjectResponse {
   project: ProjectMeta;

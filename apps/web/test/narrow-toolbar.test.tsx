@@ -57,6 +57,21 @@ describe('NarrowToolbar icon triggers', () => {
     expect(html).toContain('3 pending');
   });
 
+  it('shows the registered page title when no conversation is open', () => {
+    const html = render({
+      conversationTitle: undefined,
+      conversationDetail: undefined,
+      pageTitle: 'Triggers',
+    });
+    expect(html).toContain('>Triggers</div>');
+  });
+
+  it('prefers the open conversation title over the page title', () => {
+    const html = render({ pageTitle: 'Triggers' });
+    expect(html).toContain('>会话列表图标化</div>');
+    expect(html).not.toContain('>Triggers</div>');
+  });
+
   it('hides the sidebar trigger outside conversation routes', () => {
     const html = render({ showRight: false, conversationTitle: undefined });
     expect(html).not.toContain('aria-label="Sidebar"');

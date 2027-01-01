@@ -15,4 +15,5 @@ export * from './mcp.js';
 export * from './conversation.js';
 export * from './component.js';
 export * from './notifications.js';
+export * from './trigger.js';
 export * from './workspace.js';
