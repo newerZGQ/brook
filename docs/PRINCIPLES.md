@@ -116,6 +116,9 @@
   projects.json            # 项目注册表：id、name、path、来源、时间
   projects/<project-id>/   # 各项目
   locks/service.lock       # 单实例锁
+  notifications/           # 可选外部通知（默认关闭；首次启用产生记录时创建）；多工作区下位于 <app-data>/workspaces/<id>/
+    deliveries.jsonl       # 投递记录（追加式，仅元数据，不含通知正文/凭证）
+    state.json             # 运行期状态（首次观察时间、对账时间）
 ```
 
 ### 3.2 项目级数据（`<project>/`）
@@ -396,9 +399,9 @@
 ### 10.3 当前边界（v0.11）
 
 - 已具备基础：项目文件状态、事件 journal 重放与重启恢复、`agent_lost_on_restart` 处理、问题/评审/人工门禁、手动重试、workflow coordinator、循环与预算、远程 worker、Agent 对话和 AI 组装。
-- 尚未具备完整超长任务运行时：**没有外部通知/提醒/升级**、owner 委托与交接、多用户身份与权限、成本账本；Agent 对话的未完成 turn 和工具轨迹不保证重启恢复或审计。
+- 尚未具备完整超长任务运行时：**没有提醒/升级**（外部通知默认关闭，显式配置通道后可启用，P0 仅单向通知 + 深链）、owner 委托与交接、多用户身份与权限、成本账本；Agent 对话的未完成 turn 和工具轨迹不保证重启恢复或审计。
 - 当前没有独立 Run 记录、产物/定义版本历史、diff 和回滚；长期可追溯仍依赖复制项目和手工备份。
-- 当前仍是单 owner、单机/受信网络，没有登录和多人角色；外部通知方向见 `docs/RESEARCH-IM-Owner-Notifications.md`（Draft，未实现）。
+- 当前仍是单 owner、单机/受信网络，没有登录和多人角色；外部通知默认关闭，显式配置通道（如 QQ 邮箱）后启用，P0 只做单向通知 + 深链，不做动作回传；需求见 `docs/PRD-Owner-Notifications-v0.12.md`，调研见 `docs/RESEARCH-IM-Owner-Notifications.md`。
 - **不承诺**一个 Agent 无人连续运行数天或一个月。超长任务始终由 owner 负责，保留人工门禁，单次 Agent 会话有界。
 - 这些缺口不影响准则 04 作为长期目标，但任何“已支持月级超长任务”的对外表述都必须以实际能力为准。
 

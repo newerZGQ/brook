@@ -8,12 +8,14 @@ import {
   type AgentRuntimeConfig,
   type AppConfig,
   type DeploymentConfig,
+  type NotificationsConfig,
   type RuntimeConfig,
   type WorkspaceConfig,
   type WorkspaceRuntimeOverride,
 } from '@brook/contracts';
 import { badRequest } from './errors.js';
 import { atomicWrite, ensureDir, toYaml } from './fs.js';
+import { defaultNotificationsConfig } from './notifications/settings.js';
 import { WorkspaceRegistry } from './workspace-registry.js';
 import { workspacePaths } from './workspace-paths.js';
 
@@ -488,6 +490,9 @@ export function mergeWorkspaceRuntimeConfig(args: MergeArgs): RuntimeConfig {
     workspaceId,
     workspaceRoot: path.resolve(workspaceRoot),
     appDataDir: path.resolve(appDataDir),
+    ...(workspace.notifications !== undefined
+      ? { notifications: workspace.notifications }
+      : {}),
   });
 }
 
@@ -524,6 +529,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     context: { prompt: '', paths: [] },
     assistant: { runtime: '', model: '', provider: '', reasoningEffort: '' },
     ai: { concurrency: 1 },
+    notifications: defaultNotificationsConfig(),
     paths: {
       workflows: path.join(resolved, 'workflows'),
       agents: path.join(resolved, 'agents'),
@@ -722,6 +728,9 @@ export async function loadAppConfig(appDataDir: string): Promise<AppConfig> {
     path.join(appDataDir, 'mcp-servers'),
   );
   config.paths.projects = resolvePath(appDataDir, parsed.paths.projects, path.join(appDataDir, 'projects'));
+  if (parsed.notifications !== undefined) {
+    config.notifications = parsed.notifications;
+  }
   return applyEnvOverrides(config);
 }
 
@@ -840,3 +849,15 @@ export async function saveAiSettings(
   });
 }
 
+/**
+ * Persist only the workspace's `notifications` section. Credentials live in
+ * `channel.credentials` inside that section (never in `environment`).
+ */
+export async function saveWorkspaceNotifications(
+  workspaceRoot: string,
+  notifications: NotificationsConfig,
+): Promise<void> {
+  await patchWorkspaceConfigFile(workspaceRoot, (raw) => {
+    raw.notifications = notifications;
+  });
+}

@@ -47,6 +47,10 @@ grants. The documents are:
 - `docs/TECH-DESIGN-Agent-Assembled-Workflows-v0.10.md`
 - `docs/TECH-DESIGN-MCP-Management-v0.11.md` (application-level MCP server library, Agent
   tool grants, project snapshots, DSH/Codex injection, and Agent authoring support)
+- `docs/PRD-Owner-Notifications-v0.12.md` (optional external notifications: off by default,
+  QQ email channel + pluggable channel architecture, one-way alerts with deep links)
+- `docs/TECH-DESIGN-Owner-Notifications-v0.12.md` (attention derivation, channel SPI,
+  delivery pipeline, settings, and the QQ email provider)
 - `docs/PRINCIPLES.md` (core principles: files are the source of truth, all project content
   is visible to the user, captured experience is executed through workflows and agents,
   the AI assembles managed context, skills, MCP servers, agents, and workflows into an
@@ -120,12 +124,15 @@ The goal requires the project to be:
   escalation rules.
 
 Current v0.11 implements the single-owner, file-based core with event journal replay, restart
-recovery, human gates, coordinator retries, loops, and remote workers. It does not yet implement
-the complete long-horizon runtime: there are no external notifications, reminders, or escalation,
-no owner delegation, no multi-user roles, and no cost ledger; unfinished Agent conversation turns
-and tool traces are not guaranteed to survive a restart. Principle 04 in
-[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) records the goal and its current boundary; the IM
-notification direction is researched in
+recovery, human gates, coordinator retries, loops, remote workers, and optional external
+notifications. External notifications are off by default: once a channel (QQ email in P0) is
+configured they send one-way alerts with a deep link back to Brook, while actions always happen
+in Brook. The complete long-horizon runtime is not there yet: there are no reminders, escalation,
+notification action callbacks, owner delegation, multi-user roles, or cost ledger; unfinished
+Agent conversation turns and tool traces are not guaranteed to survive a restart. Principle 04
+in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) records the goal and its current boundary; the
+notification design is in
+[`docs/PRD-Owner-Notifications-v0.12.md`](docs/PRD-Owner-Notifications-v0.12.md) and
 [`docs/RESEARCH-IM-Owner-Notifications.md`](docs/RESEARCH-IM-Owner-Notifications.md).
 
 Long-horizon projects are still owner-accountable and retain human gates. Brook does not promise
@@ -169,10 +176,11 @@ Useful environment variables:
 
 A deployment (`app-data` root) can host several **workspaces**. Each workspace is a
 self-contained directory `workspaces/<workspaceId>/` that owns its configuration
-(`context`, `environment`, `assistant`, `ai.concurrency`, `paths`), its asset libraries
+(`context`, `environment`, `assistant`, `ai.concurrency`, `paths`, optional
+`notifications`), its asset libraries
 (`skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/ worker-presets.json`),
 its projects (`projects.json`, `projects/<prj_id>/`), its conversations, its DSH profile
-home (`dsh-home/`) and its `locks/`.
+home (`dsh-home/`), its optional `notifications/` delivery log and its `locks/`.
 
 ```text
 <app-data>/                        # deployment level
@@ -182,11 +190,12 @@ home (`dsh-home/`) and its `locks/`.
   workspaces/
     ws_default/                    # default workspace (created on first start / migration)
       workspace.yaml               # workspace/v1: id, name, createdAt, copiedFrom?
-      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, agentRuntimes(overrides)
+      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, agentRuntimes(overrides), notifications
       skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/
       worker-presets.json
       projects.json                # projects-registry/v1 (existing "projects")
       projects/<prj_id>/           # workspace/ + progress/ (unchanged layout)
+      notifications/               # optional external notifications (created only once enabled)
       conversations/
       dsh-home/
       locks/
@@ -1151,8 +1160,10 @@ progress/
     dsh/sessions/...
 ```
 
-There is no `runs/`, no artifact versions, no participant/role/reviewer list, and no
-notification or @mention subsystem.
+There is no `runs/`, no artifact versions, no participant/role/reviewer list, and no @mention
+subsystem. Optional external notifications live in the current workspace's data directory
+(`notifications/deliveries.jsonl` and `notifications/state.json`) — the `app-data` root in a
+legacy single-workspace layout — and never inside a project.
 
 ## API overview
 
@@ -1220,6 +1231,9 @@ Main endpoints (all JSON except SSE):
 - Files: `GET /api/projects/:id/files`, `GET .../files/content`,
   `GET .../files/download`, `PUT .../files/content`, `POST .../files`
 - Inbox: `GET /api/inbox`, `GET /api/projects/:id/inbox`
+- Notifications (off by default): `GET/PUT /api/notifications/settings` (credentials are
+  masked and a masked value keeps the stored credential), `GET /api/notifications/deliveries`
+  (metadata only, default 50), `POST /api/notifications/channels/:id/test`
 - Internal Attempt Tool API: `POST /internal/attempts/:attemptId/tool` with per-attempt
   bearer token and `X-Agent-Protocol-Version`; only the owning active attempt can use it.
   It serves the workflow I/O tools, the blocking `askUser`/`workflow_ask_user` question
@@ -1337,7 +1351,9 @@ pnpm e2e
 
 This is the v0.11 single-owner product: no login/accounts, no participants/roles/reviewers,
 no multi-user permissions, no realtime collaboration, no artifact versions/diff/rollback,
-no Run layer, no Office/PDF generation, and no external notifications. MCP support is for
+no Run layer, no Office/PDF generation, and no reminders, escalation, or notification action
+callbacks; external notifications are off by default and, once a channel (e.g. QQ email) is
+configured, send one-way alerts with a deep link back to Brook. MCP support is for
 stdio and Streamable HTTP tools with pre-provisioned environment tokens; interactive OAuth,
 resource/prompt templates, and persistent MCP connection pools are out of scope. Agent conversations
 have no durable turn/tool audit, no enforced approval UI, and no conversation rename/delete. Agent and

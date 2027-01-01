@@ -155,7 +155,7 @@ Brook 中的多 Agent 是**由工作流组织的多 Agent 执行**，不是没�
 - Agent 对话的写入通过 `ProductService` 校验，但当前没有服务端强制审批 UI；破坏性动作确认依赖内置操作 Skill 的模型指令。
 - 多人协作和权限是未来规模化能力，只在服务于经验沉淀与执行闭环时进入路线图；它们不是 Brook 的产品目的本身。
 - 当前具备项目文件状态、journal 重放与重启恢复、人工门禁、手动重试、coordinator、循环和远程 worker；但完整的超长任务运行时尚未实现。
-- 尚没有外部通知/提醒/升级、owner 委托与交接、多用户身份与权限、成本账本；Agent 对话的未完成 turn 和工具轨迹不保证重启恢复或审计。
+- 外部通知默认关闭，显式配置通道（P0：QQ 邮箱）后启用，仅单向通知 + 深链；仍没有提醒/升级、动作回传、owner 委托与交接、多用户身份与权限、成本账本；Agent 对话的未完成 turn 和工具轨迹不保证重启恢复或审计。
 - 不承诺一个 Agent 无人连续运行数天或一个月；超长任务仍是 owner 负责、保留人工门禁、单次 Agent 会话有界。
 
 ## 8. 文档关系
@@ -163,6 +163,6 @@ Brook 中的多 Agent 是**由工作流组织的多 Agent 执行**，不是没�
 - `README.md` 说明如何安装、运行和使用 Brook，并概述产品闭环。
 - `docs/PRINCIPLES.md` 记录不可违反的核心准则，其中准则 01 是文件事实来源，准则 02 是经验到执行的产品闭环，准则 03 是管理资产并由 AI 按用户目的组装工作流/蓝图并执行的核心能力，准则 04 是跨天到数周的超长任务目标。
 - `docs/PRD-Coordinator-Retry-v0.9.md` 记录当前的 coordinator、重试与人工门锁语义。
-- `docs/RESEARCH-IM-Owner-Notifications.md` 调研长时等待中的 owner 通知与动作通道；当前为 Draft，不代表已实现。
+- `docs/PRD-Owner-Notifications-v0.12.md` / `docs/TECH-DESIGN-Owner-Notifications-v0.12.md` 定义可选的外部通知（默认关闭、QQ 邮箱通道 + 可扩展通道架构、单向通知 + 深链）；`docs/RESEARCH-IM-Owner-Notifications.md` 是调研素材。
 - `docs/PRD-*.md` 是按版本累积的需求和实现边界；早期版本的局部非目标不代表 Brook 的长期目标。
 - `docs/IMPLEMENTATION-*.md` 记录历史实现与验收结果。

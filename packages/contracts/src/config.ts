@@ -115,6 +115,7 @@ export const legacyAppConfigSchema = z
         projects: z.string().optional(),
       })
       .default({}),
+    notifications: z.unknown().optional(),
   })
   .passthrough();
 export type LegacyAppConfig = z.infer<typeof legacyAppConfigSchema>;
@@ -153,6 +154,13 @@ export const workspaceConfigSchema = z.object({
     .default({}),
   paths: workspacePathsSchema.default({}),
   agentRuntimes: z.record(z.string(), workspaceRuntimeOverrideSchema).optional(),
+  /**
+   * External notification settings. Carried as `unknown` here so a damaged
+   * `notifications` section can never make the workspace config unreadable
+   * (which would block startup); core's `parseNotificationsConfig()` validates
+   * it strictly and degrades to disabled with a readable problem list.
+   */
+  notifications: z.unknown().optional(),
 });
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
 
@@ -181,6 +189,8 @@ export interface RuntimeConfig {
   workspaceRoot: string;
   /** Deployment root: diagnostics and logs only; never exposed to models. */
   appDataDir: string;
+  /** Workspace-scoped external notification settings (validated by core). */
+  notifications?: unknown;
 }
 
 /**

@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | Draft，待产品确认 |
+| 状态 | Draft 调研素材；P0 已进入 PRD/技术方案（`docs/PRD-Owner-Notifications-v0.12.md`、`docs/TECH-DESIGN-Owner-Notifications-v0.12.md`） |
 | 日期 | 2026-12-29 |
 | 基线 | README v0.9（单 owner、文件存储、Inbox、Agent questions、Coordinator） |
 | 范围 | 市场调研 + Brook 接入方案；不包含实现 |

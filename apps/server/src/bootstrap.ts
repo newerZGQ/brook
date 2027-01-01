@@ -11,12 +11,14 @@ import type {
 import {
   loadAppConfig,
   ProductService,
+  type NotificationChannelProvider,
   type ProductServiceOptions,
 } from '@brook/core';
 import { SseHub } from './sse.js';
 import { agentAdapterCatalog } from './agent-adapters.js';
 import { ConversationManager } from './conversations.js';
 import { probeMcpServer as probeMcpServerConnection } from '@brook/agent-adapter-kit';
+import { qqEmailProvider } from './notification-channels/qq-email.js';
 import { WorkspaceWatcher } from './watcher.js';
 
 export type BrookLog = (message: string, details?: Record<string, unknown>) => void;
@@ -27,6 +29,8 @@ export interface CreateServiceOptions {
   hub?: SseHub;
   toolApiBase: string;
   deferScheduling?: boolean;
+  /** Notification channel providers; defaults to the production `qq-email` provider. */
+  notificationChannelProviders?: NotificationChannelProvider[];
   log?: BrookLog;
 }
 
@@ -61,6 +65,8 @@ export interface CreateWorkspaceRuntimeOptions {
   hub: SseHub;
   toolApiBase: string;
   workspaceInfo?: ProductServiceOptions['workspaceInfo'];
+  /** Notification channel providers; defaults to the production `qq-email` provider. */
+  notificationChannelProviders?: NotificationChannelProvider[];
   log?: BrookLog;
 }
 
@@ -152,6 +158,7 @@ export async function createWorkspaceRuntime(
     ...(options.workspaceInfo ? { workspaceInfo: options.workspaceInfo } : {}),
     config: options.config,
     runtimes,
+    notificationChannelProviders: options.notificationChannelProviders ?? [qqEmailProvider],
     emitSse,
     toolApiBase: options.toolApiBase,
     createRuntime,
@@ -213,6 +220,7 @@ export async function createService(options: CreateServiceOptions): Promise<Crea
     workspaceRoot: config.workspaceRoot ?? options.appDataDir,
     config,
     runtimes,
+    notificationChannelProviders: options.notificationChannelProviders ?? [qqEmailProvider],
     emitSse,
     toolApiBase: options.toolApiBase,
     createRuntime,

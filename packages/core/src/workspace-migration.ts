@@ -48,6 +48,7 @@ export const MIGRATED_ITEMS = [
   'agent-skills',
   'dsh-home',
   'worker-presets.json',
+  'notifications',
 ] as const;
 
 /** Directories every workspace contains. */
@@ -482,6 +483,9 @@ function splitWorkspaceConfig(
       ...(typeof concurrencyRaw === 'number' ? { concurrency: concurrencyRaw } : {}),
     },
     paths,
+    // Keep the optional notifications section with its workspace (it carries
+    // per-owner channel settings and masked credentials).
+    ...(rootRaw.notifications !== undefined ? { notifications: rootRaw.notifications } : {}),
   };
   const result = workspaceConfigSchema.safeParse(config);
   if (!result.success) {

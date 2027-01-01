@@ -35,6 +35,7 @@ import {
   PageHeader,
   relativeTime,
 } from '../components';
+import { NotificationsCard } from '../notifications-card';
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -903,6 +904,8 @@ export function SettingsPage() {
         </div>
       </div>
 
+      <NotificationsCard />
+
       <div className="card">
         <div className="card-head">
           <h2>System</h2>
@@ -1006,7 +1009,12 @@ export function SettingsPage() {
             <li>Single owner, local trusted machine; there is no login or multi-user access control.</li>
             <li>No artifact versions, diffs, or rollback; overwritten content is gone.</li>
             <li>No Run layer; rounds count executions and each workflow coordinator can retry one agent.</li>
-            <li>No realtime collaboration, mentions, or external notifications.</li>
+            <li>
+              External notifications are off by default and, once a channel (e.g. QQ email) is
+              configured, send one-way alerts with a deep link back to Brook; actions always happen
+              in Brook. There is no realtime collaboration, @mention, group chat, reminder, or
+              action callback.
+            </li>
             <li>No user/team/permission management UI or API.</li>
             <li>
               Sessions and attempt traces live under each project&apos;s <code>progress/runtime/</code>. Runtime

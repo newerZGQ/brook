@@ -78,6 +78,7 @@ export const sseEventSchema = z.object({
     'mcp.changed',
     'worker.changed',
     'conversation.changed',
+    'notifications.changed',
   ]),
   projectId: z.string().optional(),
   agentId: z.string().optional(),
