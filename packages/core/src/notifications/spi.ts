@@ -6,10 +6,19 @@ import type {
 } from '@brook/contracts';
 
 /**
+ * One extra whitelisted fact of a notification (label + already-truncated
+ * value). Channels lay these out however they like (text lines, card fields).
+ */
+export interface NotificationDetailFact {
+  label: string;
+  value: string;
+}
+
+/**
  * The already-minimized notification handed to a channel. It only carries the
  * whitelisted fields (project name, agent title, kind, round, truncated
- * summary, optional deep link, time) and never the project snapshot,
- * `environment`, credentials, or project files.
+ * summary, whitelisted detail facts, optional deep link, time) and never the
+ * project snapshot, `environment`, credentials, or project files.
  */
 export interface OutboundNotification {
   /** `${itemId}:${channelId}` — stable across retries (idempotency key). */
@@ -21,6 +30,12 @@ export interface OutboundNotification {
   round: number;
   /** Already truncated to min(policy.summaryMaxChars, capabilities.maxBodyChars). */
   summary: string;
+  /**
+   * Richer per-kind text: what the state means and what the owner can do
+   * about it. Every value is already truncated like `summary`; a channel that
+   * only wants one line can ignore it.
+   */
+  details: NotificationDetailFact[];
   /** Only present when `publicBaseUrl` is configured. */
   link?: string;
   createdAt: string;

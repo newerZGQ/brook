@@ -7,7 +7,7 @@ import {
   type NotificationsConfig,
 } from '@brook/contracts';
 import { AppError, notFound } from '../errors.js';
-import type { AttentionProjectInput } from './attention.js';
+import type { AttentionProjectInput } from '../attention.js';
 import { NotificationDispatcher } from './dispatcher.js';
 import type { NotificationChannelRegistry } from './registry.js';
 import { truncateText } from './render.js';

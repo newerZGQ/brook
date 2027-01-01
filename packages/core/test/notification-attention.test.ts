@@ -8,7 +8,11 @@ import type {
 import { analyzeGraph, type WorkflowGraphInfo } from '../src/workflow.js';
 import type { ProjectSnapshot } from '../src/project-actor.js';
 import { buildInbox } from '../src/projections.js';
-import { deriveAttention, type AttentionProjectInput } from '../src/notifications/attention.js';
+import {
+  deriveAttention,
+  deriveAttentionItems,
+  type AttentionProjectInput,
+} from '../src/attention.js';
 import {
   buildNotificationLink,
   buildOutboundNotification,
@@ -496,6 +500,7 @@ describe('notification rendering', () => {
         'agentTitle',
         'createdAt',
         'deliveryKey',
+        'details',
         'itemId',
         'kind',
         'link',
@@ -553,5 +558,194 @@ describe('notification rendering', () => {
     );
     expect(notification.summary).not.toMatch(/stack|Error:/i);
     expect(kindLabel('agent_failed')).toBe('节点失败');
+  });
+});
+
+describe('one attention dimension, two presentations', () => {
+  function mixedProject(): AttentionProjectInput {
+    return makeProject({
+      agents: [
+        workflowAgent({ id: 'intake', title: 'Intake' }),
+        workflowAgent({ id: 'rev', title: 'Review', pass_method: 'review' }),
+        workflowAgent({
+          id: 'draft',
+          title: 'Draft',
+          pass_method: 'owner_submit',
+          ai: { agent: 'fake', prompt: 'p', skills: [], mcp: [] } as never,
+        }),
+        workflowAgent({ id: 'gate', title: 'Gate' }),
+        workflowAgent({ id: 'worker', title: 'Worker' }),
+        workflowAgent({ id: 'bad', title: 'Bad' }),
+      ],
+      states: {
+        intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer', round: 3 }),
+        rev: agentState({ agent_id: 'rev', phase: 'awaiting_review', round: 2 }),
+        draft: agentState({
+          agent_id: 'draft',
+          phase: 'human_work',
+          round: 4,
+          ai: { attempt: 1, completed_round: 4, active_attempt_id: null },
+        }),
+        gate: agentState({
+          agent_id: 'gate',
+          phase: 'awaiting_gate',
+          round: 1,
+          gate: {
+            role: 'requester',
+            returns: 1,
+            max_returns: 1,
+            blocked_reason: 'max_returns_reached',
+          } as never,
+        }),
+        worker: agentState({
+          agent_id: 'worker',
+          phase: 'waiting_for_worker',
+          waiting_reason: 'worker_unavailable',
+          round: 2,
+        }),
+        bad: agentState({
+          agent_id: 'bad',
+          status: 'failed',
+          phase: null,
+          failure_reason: 'missing_outputs',
+        }),
+      },
+      questions: { intake: [question('q1', 'intake', 'Which region?', 'open')] },
+    });
+  }
+
+  it('derives every kind once, including gate_blocked, and Inbox is a projection of the same items', () => {
+    const project = mixedProject();
+    const derived = deriveAttentionItems({ projects: [project], now: NOW });
+    expect(derived.map((item) => `${item.kind}:${item.itemId}`)).toEqual([
+      'agent_question:prj1:intake:question:q1',
+      'review_due:prj1:rev:review:2',
+      'draft_ready:prj1:draft:draft:4',
+      'gate_blocked:prj1:gate:gate:1',
+      'agent_failed:prj1:bad:failed:1',
+      'waiting_for_worker:prj1:worker:waiting:2',
+    ]);
+
+    const inbox = buildInbox(
+      project.snapshot.project,
+      project.snapshot.workflow,
+      new Map(Object.entries(project.snapshot.agents)),
+      NOW,
+      new Map(Object.entries(project.snapshot.questions)),
+    );
+    const inboxKinds = new Set([
+      'agent_question',
+      'review_due',
+      'draft_ready',
+      'gate_blocked',
+      'agent_failed',
+    ]);
+    // Inbox shows exactly the attention items of the kinds it presents
+    // (`waiting_for_worker` stays notification-only).
+    expect(inbox.items.map((item) => item.id).sort()).toEqual(
+      derived
+        .filter((item) => inboxKinds.has(item.kind))
+        .map((item) => item.itemId)
+        .sort(),
+    );
+    // Interactive Inbox fields still come from the same item.
+    const questionItem = inbox.items.find((item) => item.kind === 'agent_question');
+    expect(questionItem).toMatchObject({
+      id: 'prj1:intake:question:q1',
+      agentId: 'intake',
+      round: 1,
+      questionId: 'q1',
+      questionPreview: 'Which region?',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    expect(inbox.items.find((item) => item.kind === 'draft_ready')).toMatchObject({
+      aiDraft: true,
+    });
+    expect(inbox.items.find((item) => item.kind === 'review_due')).toMatchObject({
+      aiDraft: false,
+    });
+    // Non-question Inbox items keep the generation time stamp.
+    expect(inbox.items.find((item) => item.kind === 'gate_blocked')?.createdAt).toBe(NOW);
+  });
+
+  it('notifies every inbox kind, gate_blocked included', () => {
+    const project = mixedProject();
+    const items = deriveAttention({ projects: [project], now: NOW });
+    expect(items.map((item) => item.kind)).toEqual([
+      'agent_question',
+      'review_due',
+      'draft_ready',
+      'gate_blocked',
+      'agent_failed',
+      'waiting_for_worker',
+    ]);
+  });
+
+  it('renders richer text-only details for each kind', () => {
+    const project = mixedProject();
+    const byKind = new Map(
+      deriveAttentionItems({ projects: [project], now: NOW }).map((item) => [item.kind, item]),
+    );
+    const render = (kind: string) =>
+      buildOutboundNotification({
+        item: byKind.get(kind)!,
+        channelId: 'owner-qq-email',
+        capabilities: { supportsUpdate: false, supportsActions: false, maxBodyChars: 1000 },
+        publicBaseUrl: 'https://brook.example.com',
+        summaryMaxChars: 500,
+      });
+
+    const gate = render('gate_blocked');
+    expect(gate.kind).toBe('gate_blocked');
+    expect(gate.summary).toContain('max_returns_reached');
+    expect(gate.details).toEqual([
+      { label: '阻塞原因', value: '达到最大退回次数（max_returns_reached）' },
+      {
+        label: '处理方式',
+        value: 'gate 已停下等你决定：在 Brook 里打开该节点，接受放行 / 再给一次退回机会 / 停止节点。',
+      },
+    ]);
+    expect(kindLabel('gate_blocked')).toBe('等待你决定');
+
+    const failed = render('agent_failed');
+    expect(failed.details).toEqual([
+      { label: '失败原因', value: '缺少声明的产出（missing_outputs）' },
+      { label: '处理方式', value: 'coordinator 已不再自动重试；在 Brook 里决定 Retry 还是 Stop。' },
+    ]);
+
+    const waiting = render('waiting_for_worker');
+    expect(waiting.details).toEqual([
+      { label: '等待原因', value: '没有可用的 worker（worker_unavailable）' },
+      { label: '处理方式', value: '在 Brook 里查看 worker 状态，或取消这次等待。' },
+    ]);
+
+    for (const kind of ['agent_question', 'review_due', 'draft_ready']) {
+      const built = render(kind);
+      expect(built.details).toHaveLength(2);
+      for (const fact of built.details) {
+        expect(fact.value.length).toBeLessThanOrEqual(500);
+        expect(fact.label.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('truncates detail values with the same channel limits as the summary', () => {
+    const long = 'Q'.repeat(4000);
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'intake', title: 'Intake' })],
+      states: { intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer' }) },
+      questions: { intake: [question('q1', 'intake', long, 'open')] },
+    });
+    const item = deriveAttention({ projects: [project], now: NOW })[0]!;
+    const notification = buildOutboundNotification({
+      item,
+      channelId: 'owner-qq-email',
+      capabilities: { supportsUpdate: false, supportsActions: false, maxBodyChars: 120 },
+      publicBaseUrl: '',
+      summaryMaxChars: 500,
+    });
+    for (const fact of notification.details) {
+      expect(fact.value.length).toBeLessThanOrEqual(120);
+    }
   });
 });

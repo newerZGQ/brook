@@ -5,6 +5,7 @@ export const notificationKindSchema = z.enum([
   'agent_question',
   'review_due',
   'draft_ready',
+  'gate_blocked',
   'agent_failed',
   'waiting_for_worker',
 ]);

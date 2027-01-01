@@ -119,7 +119,7 @@ import { ContextManager, buildContextView } from './context.js';
 import { EnvironmentManager } from './environment.js';
 import { removeGitWorktree } from './git-worktree.js';
 import type { WorkflowGraphInfo } from './workflow.js';
-import type { AttentionProjectInput } from './notifications/attention.js';
+import type { AttentionProjectInput } from './attention.js';
 import {
   NotificationChannelRegistry,
   NotificationService,

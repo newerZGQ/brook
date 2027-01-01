@@ -765,3 +765,20 @@ notifications:
 | `sent` / `unknown` / `fatal_config` / `fatal_recipient` | 投递结果与错误分类语义（见 FR-4 / FR-6） |
 | Implicit TLS | 465 端口上连接建立即开始 TLS 握手（与 587 的 STARTTLS 不同） |
 | 授权码 | QQ 邮箱 SMTP 使用的专用凭证，不是 QQ 登录密码 |
+
+---
+
+## 11. 增补（2027-01-01，业主反馈：Inbox 与外部通知是一个维度的两种表现）
+
+### 11.1 业主预期
+
+> 「进入 Inbox 的通知都会通过通知渠道发送；Inbox 和 QQ 邮箱是同一维度的两种表现，两种表现的 UI 和内容不一样，QQ 邮箱的内容更丰富一点。」「当前 Inbox 的能力不允许被影响（比如输入回复提交这种），邮箱通知可以只有文本做通知。」
+
+### 11.2 结论与口径
+
+- **一个维度、一个来源**：`packages/core/src/attention.ts` 的 `deriveAttentionItems()` 是唯一的「需要 owner 处理」派生（6 类 kind：`agent_question` / `review_due` / `draft_ready` / `gate_blocked` / `agent_failed` / `waiting_for_worker`），带稳定 `itemId` 与投递策略事实（`paused` / `humanLocked` / `coordinatorAutoRecoveryPending`）。
+- **Inbox 是其中一种表现**：`buildInbox()` 由该派生投影而成（过滤为 Inbox 展示的 5 类 + Inbox 自己的字段、时间戳与排序）。`inbox/v1`、`inboxItemKindSchema`、`buildInbox()` 的输出与 Inbox 页交互（回答问题的输入框与提交、Review/Submit 跳转等）**完全不变**。
+- **外部通知是另一种表现**：`deriveAttention()` = 同一派生减去投递策略（paused 项目不发；`agent_failed` 在 coordinator 仍可自动恢复或由 owner 触发时不发），渲染为**纯文本**通知；内容比 Inbox 一行更丰富（摘要 + 「当前状态 / 阻塞原因 / 失败原因 / 等待原因」+「处理方式」+ 项目/节点/类型/轮次/深链/时间），但动作始终在 Brook 里完成。
+- **`gate_blocked` 纳入通知**（补上此前「Inbox 有、通知不发」的空档，`NotificationKind` 新增该枚举，itemId 与 Inbox 一致：`${projectId}:${agentId}:gate:${round}`）。
+- **`waiting_for_worker` 保持「只在通知里」**：Inbox 现有契约与 UI 不因本次增补改变（§9.2 Q2 / A-2 的口径不变）。
+- **仍是纯文本、单向**：不做邮件动作回传、不做邮件内回复；`FR-8` 的白名单边界不变（仍只发枚举、固定文案与问题文本，不发 `environment` / `records/` / 文件内容 / secret）。

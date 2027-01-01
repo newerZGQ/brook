@@ -4,8 +4,8 @@ import type {
   NotificationsConfig,
   SendErrorClass,
 } from '@brook/contracts';
-import type { AttentionItem, AttentionProjectInput } from './attention.js';
-import { deriveAttention } from './attention.js';
+import type { AttentionItem, AttentionProjectInput } from '../attention.js';
+import { deriveAttention } from '../attention.js';
 import { buildOutboundNotification, truncateText } from './render.js';
 import type { NotificationChannel, SendResult } from './spi.js';
 import type { NotificationChannelRegistry } from './registry.js';

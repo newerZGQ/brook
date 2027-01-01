@@ -1,6 +1,5 @@
 export * from './spi.js';
 export * from './registry.js';
-export * from './attention.js';
 export * from './render.js';
 export * from './store.js';
 export * from './settings.js';

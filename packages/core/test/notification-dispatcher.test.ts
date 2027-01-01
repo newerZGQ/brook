@@ -13,7 +13,7 @@ import {
 } from '@brook/contracts';
 import { analyzeGraph } from '../src/workflow.js';
 import type { ProjectSnapshot } from '../src/project-actor.js';
-import type { AttentionProjectInput } from '../src/notifications/attention.js';
+import type { AttentionProjectInput } from '../src/attention.js';
 import {
   createFakeNotificationChannelProvider,
   type FakeNotificationChannelProvider,
@@ -82,17 +82,31 @@ function makeProject(options: {
   projectId?: string;
   questions?: boolean;
   waiting?: boolean;
+  gate?: boolean;
 }): AttentionProjectInput {
   const projectId = options.projectId ?? 'p';
   const agents: WorkflowAgent[] = [
     { id: 'a', title: 'Agent A', pass_method: 'ai_ready', inputs: [], outputs: [] } as WorkflowAgent,
     { id: 'w', title: 'Agent W', pass_method: 'ai_ready', inputs: [], outputs: [] } as WorkflowAgent,
+    { id: 'g', title: 'Agent G', pass_method: 'ai_ready', inputs: [], outputs: [] } as WorkflowAgent,
   ];
   const states: Record<string, AgentState> = {};
   const questions: Record<string, AgentQuestion[]> = {};
   if (options.questions) {
     states.a = agentState({ agent_id: 'a', phase: 'awaiting_answer' });
     questions.a = [openQuestion('q1', 'SENTINEL_QUESTION_TEXT which option?')];
+  }
+  if (options.gate) {
+    states.g = agentState({
+      agent_id: 'g',
+      phase: 'awaiting_gate',
+      gate: {
+        role: 'requester',
+        returns: 1,
+        max_returns: 1,
+        blocked_reason: 'max_returns_reached',
+      } as never,
+    });
   }
   if (options.waiting) {
     states.w = agentState({
@@ -219,6 +233,23 @@ async function readLines(dir: string): Promise<Array<Record<string, unknown>>> {
 }
 
 describe('NotificationDispatcher', () => {
+  it('notifies gate_blocked — the same item the Inbox shows — with text details', async () => {
+    const h = await createHarness();
+    h.world.projects = [makeProject({ gate: true })];
+    await h.dispatcher.evaluateNow();
+    expect(h.fake.sent).toHaveLength(1);
+    const sent = h.fake.sent[0]!;
+    expect(sent.kind).toBe('gate_blocked');
+    expect(sent.itemId).toBe('p:g:gate:1');
+    expect(sent.details.map((fact) => fact.label)).toEqual(['阻塞原因', '处理方式']);
+    expect(sent.details[0]!.value).toContain('max_returns_reached');
+    const lines = await readLines(h.dir);
+    expect(lines.map((line) => line.status)).toEqual(['pending', 'sending', 'sent']);
+    // The item is stable: a second evaluation does not send it again.
+    await h.dispatcher.evaluateNow();
+    expect(h.fake.sent).toHaveLength(1);
+  });
+
   it('AC-10: a config without notifications has zero side effects', async () => {
     const h = await createHarness({ enabled: false });
     h.world.projects = [makeProject({ questions: true })];

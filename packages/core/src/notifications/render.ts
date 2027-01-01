@@ -1,18 +1,59 @@
-import type { NotificationChannelCapabilities, NotificationKind } from '@brook/contracts';
-import type { AttentionItem } from './attention.js';
-import type { OutboundNotification } from './spi.js';
+import type {
+  FailureReason,
+  GateBlockedReason,
+  NotificationChannelCapabilities,
+  NotificationKind,
+  WaitingReason,
+} from '@brook/contracts';
+import type { AttentionItem, AttentionItemKind } from '../attention.js';
+import type { NotificationDetailFact, OutboundNotification } from './spi.js';
 
 /** Short, human-readable labels (whitelisted notification fields). */
-const KIND_LABELS: Record<NotificationKind, string> = {
+const KIND_LABELS: Record<AttentionItemKind, string> = {
   agent_question: '需要回答',
   review_due: '等待评审',
   draft_ready: '草稿待提交',
+  gate_blocked: '等待你决定',
   agent_failed: '节点失败',
   waiting_for_worker: '等待 worker',
 };
 
 export function kindLabel(kind: NotificationKind): string {
   return KIND_LABELS[kind] ?? kind;
+}
+
+/** Fixed wording for each failure reason enum (never free text). */
+const FAILURE_REASON_LABELS: Record<FailureReason, string> = {
+  rejected: '评审被驳回',
+  aborted_by_owner: '被 owner 停止',
+  dispatch_cancelled: '等待被取消',
+  missing_inputs: '缺少所需输入',
+  missing_outputs: '缺少声明的产出',
+  agent_failed: '节点执行失败',
+  loop_stopped: '循环段被停止',
+};
+
+const GATE_BLOCKED_LABELS: Record<GateBlockedReason, string> = {
+  max_returns_reached: '达到最大退回次数',
+  coordinator_unavailable: '没有可用的 coordinator',
+  coordinator_no_decision: 'coordinator 没有给出决策',
+  coordinator_noop: 'coordinator 决定不再重试',
+  invalid_target: '重试目标无效',
+  owner_stopped: '被 owner 停止',
+};
+
+const WAITING_REASON_LABELS: Record<WaitingReason, string> = {
+  worker_unavailable: '没有可用的 worker',
+};
+
+function reasonText<T extends string>(
+  labels: Record<T, string> | undefined,
+  reason: T | null | undefined,
+  fallback: string,
+): string {
+  if (!reason) return fallback;
+  const label = labels?.[reason];
+  return label ? `${label}（${reason}）` : reason;
 }
 
 /** Truncate to at most `maxChars` characters, ending with `…` when shortened. */
@@ -51,12 +92,97 @@ export function summarySource(item: AttentionItem): string {
       return `节点已完成本轮工作，等待你评审。${detail.aiDraft ? 'AI 已产出草稿。' : ''}`;
     case 'draft_ready':
       return 'AI 草稿已完成，等待你检查并提交。';
+    case 'gate_blocked':
+      return `节点在 coordinator gate 阻塞（原因：${detail.blockedReason}），等待你的决定。`;
     case 'agent_failed':
       return `节点失败（原因：${detail.failureReason ?? 'agent_failed'}），coordinator 已不再自动重试。`;
     case 'waiting_for_worker':
       return `节点在等待可用的 worker（${detail.waitingReason ?? 'worker_unavailable'}）。`;
     default:
       return '';
+  }
+}
+
+/**
+ * The richer, text-only part of a notification: what the state means and what
+ * the owner can do about it. Still whitelisted — only enums (turned into fixed
+ * wording), fixed sentences and the already-minimized question text; the owner
+ * can only act inside Brook, so every action hint points there.
+ */
+export function detailFacts(item: AttentionItem): NotificationDetailFact[] {
+  const detail = item.detail;
+  switch (detail.kind) {
+    case 'agent_question':
+      return [
+        {
+          label: '当前状态',
+          value: `节点在等待你回答问题（第 ${item.round} 轮），回答后会继续这一轮。`,
+        },
+        {
+          label: '处理方式',
+          value: '在 Brook 的 Inbox 或节点页回答它；直接回复本邮件不会被处理。',
+        },
+      ];
+    case 'review_due':
+      return [
+        {
+          label: '当前状态',
+          value: detail.aiDraft
+            ? `AI 已完成第 ${item.round} 轮草稿，等待你评审。`
+            : `节点已完成第 ${item.round} 轮工作，等待你评审。`,
+        },
+        {
+          label: '处理方式',
+          value: '在 Brook 里打开该节点评审并 Approve 或 Reject；本邮件只做通知。',
+        },
+      ];
+    case 'draft_ready':
+      return [
+        {
+          label: '当前状态',
+          value: `AI 草稿已完成（第 ${item.round} 轮），等待你检查并提交。`,
+        },
+        {
+          label: '处理方式',
+          value: '在 Brook 里打开该节点检查草稿并提交本轮内容；本邮件只做通知。',
+        },
+      ];
+    case 'gate_blocked':
+      return [
+        {
+          label: '阻塞原因',
+          value: reasonText(GATE_BLOCKED_LABELS, detail.blockedReason, 'coordinator gate 已阻塞'),
+        },
+        {
+          label: '处理方式',
+          value:
+            'gate 已停下等你决定：在 Brook 里打开该节点，接受放行 / 再给一次退回机会 / 停止节点。',
+        },
+      ];
+    case 'agent_failed':
+      return [
+        {
+          label: '失败原因',
+          value: reasonText(FAILURE_REASON_LABELS, detail.failureReason, '节点执行失败'),
+        },
+        {
+          label: '处理方式',
+          value: 'coordinator 已不再自动重试；在 Brook 里决定 Retry 还是 Stop。',
+        },
+      ];
+    case 'waiting_for_worker':
+      return [
+        {
+          label: '等待原因',
+          value: reasonText(WAITING_REASON_LABELS, detail.waitingReason, '没有可用的 worker'),
+        },
+        {
+          label: '处理方式',
+          value: '在 Brook 里查看 worker 状态，或取消这次等待。',
+        },
+      ];
+    default:
+      return [];
   }
 }
 
@@ -72,6 +198,10 @@ export function buildOutboundNotification(input: {
   const normalized = summarySource(item).replace(/\s+/g, ' ').trim();
   const summary = truncateText(normalized, effective);
   const link = buildNotificationLink(publicBaseUrl, item.projectId, item.agentId);
+  const details = detailFacts(item).map((fact) => ({
+    label: fact.label,
+    value: truncateText(fact.value.replace(/\s+/g, ' ').trim(), effective),
+  }));
   return {
     deliveryKey: `${item.itemId}:${channelId}`,
     itemId: item.itemId,
@@ -80,6 +210,7 @@ export function buildOutboundNotification(input: {
     agentTitle: item.agentTitle,
     round: item.round,
     summary,
+    details,
     ...(link ? { link } : {}),
     createdAt: item.createdAt,
   };

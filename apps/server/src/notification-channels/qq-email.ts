@@ -226,6 +226,10 @@ export function buildQqEmailBody(notification: OutboundNotification): string {
   const lines: string[] = [];
   lines.push(notification.summary);
   lines.push('');
+  for (const fact of notification.details ?? []) {
+    lines.push(`${fact.label}：${fact.value}`);
+  }
+  if ((notification.details ?? []).length > 0) lines.push('');
   lines.push(`项目：${notification.projectName}`);
   lines.push(`节点：${notification.agentTitle}`);
   lines.push(`类型：${kindLabel(notification.kind)}`);

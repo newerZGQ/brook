@@ -8,7 +8,7 @@ import type {
   ProjectStatus,
   ProjectWorkflow,
 } from '@brook/contracts';
-import { hasAutomatedWorker } from './worker.js';
+import { deriveAttentionItems, selfOnlyGraph, type AttentionItem } from './attention.js';
 import type { ProjectSnapshot } from './project-actor.js';
 
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
@@ -137,76 +137,93 @@ export function buildInbox(
   now: string,
   questions?: Map<string, AgentQuestion[]>,
 ): InboxFile {
+  // The Inbox is a projection of the shared owner-attention derivation
+  // (`packages/core/src/attention.ts`), so an item that needs the owner is the
+  // same item in the Inbox and in external notifications. Only the Inbox
+  // presentation is built here: its own fields (`questionId` / `questionPreview`
+  // / `aiDraft`), its own `createdAt` (generation time except questions) and
+  // its own ordering stay exactly as before, and `inbox/v1` is unchanged.
+  const snapshot = {
+    project,
+    workflow,
+    agents: Object.fromEntries(agents),
+    loops: [],
+    comments: {},
+    questions: Object.fromEntries(questions ?? new Map<string, AgentQuestion[]>()),
+    inbox: { schema: 'inbox/v1', generated_at: now, items: [] },
+    status: 'running',
+    corrupt: false,
+  } as unknown as ProjectSnapshot;
   const items: InboxItem[] = [];
-  for (const def of workflow.agents) {
-    const agent = agents.get(def.id);
-    if (!agent) continue;
-    const base = {
-      projectId: project.id,
-      projectName: project.name,
-      agentId: def.id,
-      agentTitle: def.title,
-      createdAt: now,
-    };
-    if (agent.status === 'failed') {
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:failed:${agent.round}`,
-        kind: 'agent_failed',
-        round: agent.round,
-      });
-      continue;
-    }
-    if (agent.status !== 'running') continue;
-    if (agent.phase === 'awaiting_gate' && agent.gate?.blocked_reason) {
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:gate:${agent.round}`,
-        kind: 'gate_blocked',
-        round: agent.round,
-      });
-    }
-    for (const question of questions?.get(def.id) ?? []) {
-      if (question.status !== 'open') continue;
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:question:${question.id}`,
-        kind: 'agent_question',
-        round: question.round,
-        questionId: question.id,
-        questionPreview: question.question,
-        createdAt: question.asked_at,
-      });
-    }
-    if (def.pass_method === 'review' && agent.phase === 'awaiting_review') {
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:review:${agent.round}`,
-        kind: 'review_due',
-        round: agent.round,
-        aiDraft: hasAutomatedWorker(def) && agent.ai.completed_round === agent.round,
-      });
-    }
-    if (
-      def.pass_method === 'owner_submit' &&
-      agent.phase === 'human_work' &&
-      hasAutomatedWorker(def) &&
-      agent.ai.completed_round === agent.round
-    ) {
-      items.push({
-        ...base,
-        id: `${project.id}:${def.id}:draft:${agent.round}`,
-        kind: 'draft_ready',
-        round: agent.round,
-        aiDraft: true,
-      });
-    }
+  const derived = deriveAttentionItems({
+    projects: [
+      {
+        snapshot,
+        graph: selfOnlyGraph(workflow.agents.map((def) => def.id)),
+      },
+    ],
+    now,
+  });
+  for (const item of derived) {
+    const projected = projectInboxItem(item, now);
+    if (projected) items.push(projected);
   }
   items.sort(
     (a, b) =>
       inboxKindOrder[a.kind] - inboxKindOrder[b.kind] || a.agentTitle.localeCompare(b.agentTitle),
   );
   return { schema: 'inbox/v1', generated_at: now, items };
+}
+
+/**
+ * One presentation step: an attention item as an `InboxItem`. Kinds the Inbox
+ * does not show (`waiting_for_worker`) yield `null`; the interactive fields
+ * the Inbox needs (a question to answer, an AI draft flag) come from the same
+ * derived detail.
+ */
+function projectInboxItem(item: AttentionItem, now: string): InboxItem | null {
+  const base = {
+    projectId: item.projectId,
+    projectName: item.projectName,
+    agentId: item.agentId,
+    agentTitle: item.agentTitle,
+    // Inbox items are stamped with the generation time, except questions
+    // which keep the time they were asked.
+    createdAt: item.kind === 'agent_question' ? item.createdAt : now,
+  };
+  switch (item.detail.kind) {
+    case 'agent_question':
+      return {
+        ...base,
+        id: item.itemId,
+        kind: 'agent_question',
+        round: item.round,
+        questionId: item.detail.questionId,
+        questionPreview: item.detail.questionText,
+      };
+    case 'review_due':
+      return {
+        ...base,
+        id: item.itemId,
+        kind: 'review_due',
+        round: item.round,
+        aiDraft: item.detail.aiDraft,
+      };
+    case 'draft_ready':
+      return {
+        ...base,
+        id: item.itemId,
+        kind: 'draft_ready',
+        round: item.round,
+        aiDraft: true,
+      };
+    case 'gate_blocked':
+      return { ...base, id: item.itemId, kind: 'gate_blocked', round: item.round };
+    case 'agent_failed':
+      return { ...base, id: item.itemId, kind: 'agent_failed', round: item.round };
+    default:
+      return null;
+  }
 }
 
 const decisionLabels: Record<string, string> = {

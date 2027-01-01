@@ -27,6 +27,7 @@ function notification(overrides: Partial<OutboundNotification> = {}): OutboundNo
     agentTitle: 'Intake',
     round: 1,
     summary: '问题：Need the budget?',
+    details: [],
     link: 'https://brook.example.com/projects/prj1/agents/intake',
     createdAt: '2027-01-01T00:00:00.000Z',
     ...overrides,
@@ -159,6 +160,30 @@ describe('qq-email provider sending (stub transport)', () => {
     const noLink = buildQqEmailBody(notification({ link: undefined }));
     expect(noLink).toContain('未配置 publicBaseUrl');
     expect(noLink).not.toContain('https://brook.example.com');
+  });
+
+  it('renders the richer text facts of a notification as plain-text lines', () => {
+    const body = buildQqEmailBody(
+      notification({
+        kind: 'gate_blocked',
+        summary: '节点在 coordinator gate 阻塞（原因：max_returns_reached），等待你的决定。',
+        details: [
+          { label: '阻塞原因', value: '达到最大退回次数（max_returns_reached）' },
+          {
+            label: '处理方式',
+            value:
+              'gate 已停下等你决定：在 Brook 里打开该节点，接受放行 / 再给一次退回机会 / 停止节点。',
+          },
+        ],
+      }),
+    );
+    const lines = body.split('\n');
+    expect(lines[0]).toContain('coordinator gate 阻塞');
+    expect(body).toContain('阻塞原因：达到最大退回次数（max_returns_reached）');
+    expect(body).toContain('处理方式：gate 已停下等你决定');
+    expect(body.indexOf('阻塞原因：')).toBeLessThan(body.indexOf('项目：Payments PRD'));
+    expect(body).toContain('类型：等待你决定');
+    expect(body).toContain('直接回复本邮件不会被处理');
   });
 
   it('AC-23: authentication failures map to fatal_config with the auth-code hint', async () => {

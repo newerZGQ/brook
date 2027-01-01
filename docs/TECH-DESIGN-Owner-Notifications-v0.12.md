@@ -1734,3 +1734,33 @@ async runNotificationEvaluationNow(): Promise<void>;   // 立即评估一次并�
 | 版本 | 日期 | 类型 | 说明 |
 |---|---|---|---|
 | v0.1 | 2027-01-01 | 首次撰写（新建模式） | 依据 `artifacts/prd.md`（Round 1，已通过 `prd-direction-gate`）与代码基线 `/workspace/brook` 新建技术方案：需求追踪矩阵（FR-1 ~ FR-10 / AC-1 ~ AC-42）、现状分析（含 S-1 ~ S-19 代码事实）、总体架构、详细设计（attention 派生 / SPI / 渲染 / 投递记录 / 状态机 / 调度对账 / 设置与掩码 / `qq-email` / 服务接线 / HTTP API / Settings UI / 错误处理 / 配置项）、关键流程、备选方案与取舍（引用 `artifacts/sources.md` [1]–[36]）、兼容与回滚、安全/性能/可观测性/测试、任务拆解 T1–T12、风险与开放问题（Q-1 ~ Q-12、差异 1–8）。无旧版本文档，故无 [更新]/[删除] 标注。 |
+
+---
+
+## 13. 增补（2027-01-01）：Inbox 与外部通知同源
+
+### 13.1 模块与数据流
+
+| 变更 | 说明 |
+|---|---|
+| 新增 `packages/core/src/attention.ts`（原 `notifications/attention.ts` 上移） | 唯一派生 `deriveAttentionItems()`：6 类 kind（新增 `gate_blocked`），每条带 `paused` / `humanLocked` / `coordinatorAutoRecoveryPending` 三个**投递策略事实**；按 kind（`attentionKindOrder`）→ 项目名 → 节点标题排序，同分保持插入序。`deriveAttention()` 仍是「可投递」视图 = 该派生减去策略；dispatcher 只消费 `deriveAttention()`。 |
+| `packages/core/src/projections.ts` `buildInbox()` | 改为调用 `deriveAttentionItems()` 的投影 `projectInboxItem()`：过滤为 Inbox 展示的 5 类，映射出 Inbox 自己的字段（`questionId`、`questionPreview`、`aiDraft`）、自己的 `createdAt`（问题用 `asked_at`，其余用生成时间）与自己的排序（`inboxKindOrder` → `agentTitle`）。`inbox/v1`、`inboxItemKindSchema`、Inbox 页交互不变。 |
+| `packages/contracts/src/notifications.ts` | `notificationKindSchema` 增加 `gate_blocked`。 |
+| `packages/core/src/notifications/spi.ts` | `OutboundNotification` 新增 `details: { label, value }[]`（每个 `value` 与 `summary` 同样按 `min(summaryMaxChars, capabilities.maxBodyChars)` 截断），通道可只用 `summary`，也可排版 `details`。 |
+| `packages/core/src/notifications/render.ts` | `kindLabel` 增加 `gate_blocked`；`summarySource` 增加 `gate_blocked`；新增 `detailFacts()`（每类 kind 两条：状态/原因 + 处理方式，全部为枚举转固定文案或固定句）；`buildOutboundNotification()` 输出 `details`。 |
+| `apps/server/src/notification-channels/qq-email.ts` | `buildQqEmailBody()` 在摘要后追加 `label：value` 行（纯文本），其余行不变。 |
+
+### 13.2 两种表现的对照（同一 itemId）
+
+| 维度 | Inbox（UI） | 外部通知（纯文本） |
+|---|---|---|
+| 来源 | 同一 `AttentionItem` | 同一 `AttentionItem` |
+| kind 集合 | `agent_question` / `review_due` / `draft_ready` / `gate_blocked` / `agent_failed`（+ 5 类之间的 id 一致） | 上述 5 类 + `waiting_for_worker`（Inbox 不展示该降级态） |
+| 内容 | 类型标签、节点标题、轮次；问题预览与**回答输入框 + 提交**；`aiDraft` 标记；gate 提示；跳转链接 | 摘要 + 状态/原因 + 处理方式 + 项目/节点/类型/轮次/深链/时间 + 单向说明；**不含任何交互能力** |
+| 过滤 | 项目是否 paused 不影响 Inbox 展示 | paused 不发；`agent_failed` 在 coordinator 仍可自动恢复或 owner 触发时不发；通道去重 `itemId:channelId` 只发一次 |
+
+### 13.3 测试
+
+- `packages/core/test/notification-attention.test.ts`：6 类 kind 一次派生；`buildInbox()` 的 item id 与同源 attention item id 集合一致；Inbox 交互字段（`questionId` / `questionPreview` / `aiDraft` / 时间戳）保持原语义；`gate_blocked` 的摘要与 `details`；`details` 截断上限。AC-33 字段白名单新增 `details`。
+- `packages/core/test/notification-dispatcher.test.ts`：`gate_blocked` 走完 `pending → sending → sent` 且第二次评估不重发。
+- `apps/server/test/qq-email-channel.test.ts`：`details` 渲染为纯文本行并位于字段区之前。
