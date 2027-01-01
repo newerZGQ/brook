@@ -25,8 +25,16 @@ export function usePanelFocus(args: {
   modal: boolean;
   panelRef: RefObject<HTMLElement>;
   triggerRef: RefObject<HTMLElement>;
+  /**
+   * Initial focus target. `autofocus` prefers the `[data-panel-autofocus]`
+   * element and otherwise the first focusable element; `panel` focuses the
+   * panel container itself, so a panel that contains a text field does not put
+   * the caret in it (and does not raise the on-screen keyboard on touch
+   * devices) just because it was opened.
+   */
+  initialFocus?: 'autofocus' | 'panel';
 }): void {
-  const { open, modal, panelRef, triggerRef } = args;
+  const { open, modal, panelRef, triggerRef, initialFocus = 'autofocus' } = args;
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -34,6 +42,10 @@ export function usePanelFocus(args: {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
       if (!panel) return;
+      if (initialFocus === 'panel') {
+        panel.focus();
+        return;
+      }
       const autofocus = panel.querySelector<HTMLElement>('[data-panel-autofocus]');
       const target = autofocus ?? getFocusableElements(panel)[0] ?? panel;
       target.focus();
@@ -48,7 +60,7 @@ export function usePanelFocus(args: {
         triggerRef.current?.focus();
       }
     }
-  }, [open, panelRef, triggerRef]);
+  }, [open, panelRef, triggerRef, initialFocus]);
 
   useEffect(() => {
     if (!open || !modal) return;

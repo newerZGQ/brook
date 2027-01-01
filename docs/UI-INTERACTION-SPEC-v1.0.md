@@ -1109,7 +1109,8 @@
 
 **UI-R-72 · `Drawer` / `Overlay` / `Modal` 统一焦点与 ARIA**
 
-- 规则：所有模态覆盖层（`ShellDrawer`、窄屏 `MoreMenu`、`Modal`）必须复用 `usePanelFocus`（或行为等价实现）：打开时初始焦点进入面板（优先 `[data-panel-autofocus]`，否则首个可聚焦元素）、`Tab` 陷阱（模态时）、`Escape` 关闭、关闭后焦点回到触发按钮；`Modal` 必须：`aria-labelledby` 指向标题 `h2` 的 `id`（不再只有 `aria-label`）、关闭按钮为 `IconButton`（`CloseIcon`，`aria-label="Close"` + `title="Close"`）、footer 按钮顺序遵循 `UI-R-70`、删除类确认的初始焦点落在 `Cancel`（`data-panel-autofocus`）。
+- 规则：所有模态覆盖层（`ShellDrawer`、窄屏 `MoreMenu`、`Modal`）必须复用 `usePanelFocus`（或行为等价实现）：打开时初始焦点进入面板（优先 `[data-panel-autofocus]`，否则首个可聚焦元素；`initialFocus: 'panel'` 时落在面板容器本身）、`Tab` 陷阱（模态时）、`Escape` 关闭、关闭后焦点回到触发按钮；`Modal` 必须：`aria-labelledby` 指向标题 `h2` 的 `id`（不再只有 `aria-label`）、关闭按钮为 `IconButton`（`CloseIcon`，`aria-label="Close"` + `title="Close"`）、footer 按钮顺序遵循 `UI-R-70`、删除类确认的初始焦点落在 `Cancel`（`data-panel-autofocus`）。
+- `MoreMenu` 例外（业主反馈）：More 面板打开时焦点落在面板容器，**不得**聚焦 `Filter navigation` 输入框，`MoreMenu` 的 filter input 不标 `data-panel-autofocus`，以免触屏设备一开面板就弹起软键盘；`Tab` 仍可进入 filter input。
 - 为什么：`现状 UI-8`（20 处 `Modal` 只有 Escape，无焦点陷阱/初始焦点/回焦；`ShellDrawer`/`MoreMenu` 已有 `usePanelFocus`）；`现状 UI-4`（Modal 关闭按钮无 `title`）。
 - 怎么算合规：`components.tsx` 的 `Modal` 接入 `usePanelFocus`（或等价）；打开/关闭焦点可测（单测或 e2e）；`grep -n 'aria-label={title}' components.tsx` 不再作为唯一命名；关闭按钮有 `title`。
 - 反例：弹窗打开后焦点仍在背景页面；Esc 关闭后焦点落 `body`；关闭按钮仍是 `<button aria-label="Close">×</button>`。

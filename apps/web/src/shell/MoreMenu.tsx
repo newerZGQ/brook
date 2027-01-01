@@ -24,7 +24,9 @@ export function MoreMenu({
   const panelRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
 
-  usePanelFocus({ open, modal, panelRef, triggerRef });
+  // Focus the panel itself, never the filter input: opening More must not raise
+  // the on-screen keyboard on touch devices.
+  usePanelFocus({ open, modal, panelRef, triggerRef, initialFocus: 'panel' });
   useOutsidePointerClose({
     open,
     insideRefs: [panelRef, triggerRef],
@@ -74,7 +76,6 @@ export function MoreMenu({
           <div className="shell-search">
             <input
               type="text"
-              data-panel-autofocus
               aria-label="Filter navigation"
               placeholder="Filter navigation"
               value={filter}

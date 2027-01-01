@@ -318,6 +318,13 @@ p:last-child {
   display: none;
 }
 
+/* The panel container takes initial focus so the filter input keeps no caret
+   (no on-screen keyboard on open); it is not an interactive control, so it
+   shows no focus ring of its own. */
+.shell-more-panel:focus {
+  outline: none;
+}
+
 .shell-more-panel.is-modal {
   left: 0;
   right: 0;

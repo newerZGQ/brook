@@ -46,4 +46,13 @@ describe('MoreMenu', () => {
     expect(html).not.toContain('Reset layout');
     expect(html).not.toContain('onResetLayout');
   });
+
+  it('does not mark the filter input as the initial focus target', () => {
+    const html = renderMenu();
+    expect(html).toContain('aria-label="Filter navigation"');
+    expect(html).not.toContain('data-panel-autofocus');
+    // The panel container accepts programmatic focus instead, so opening More
+    // never puts the caret in the filter input (no on-screen keyboard).
+    expect(html).toMatch(/id="shell-more-panel"[^>]*tabindex="-1"|tabindex="-1"[^>]*id="shell-more-panel"/);
+  });
 });
