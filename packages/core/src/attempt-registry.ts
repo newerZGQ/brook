@@ -6,7 +6,10 @@ export interface AttemptRecord {
   attemptId: string;
   /** Coordinator attempts have their own auth and tool surface. */
   role: 'agent' | 'coordinator';
+  /** Existing "project" id (`prj_*`); not a workspace id. */
   projectId: string;
+  /** Owning workspace of this attempt (server-bound, never a tool argument). */
+  workspaceId?: string;
   agentId: string;
   round: number;
   /** Present on coordinator attempts: distinguishes failure answers from gate consultations. */

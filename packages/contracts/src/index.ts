@@ -14,3 +14,4 @@ export * from './skill.js';
 export * from './mcp.js';
 export * from './conversation.js';
 export * from './component.js';
+export * from './workspace.js';

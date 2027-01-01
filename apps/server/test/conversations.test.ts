@@ -384,7 +384,7 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('Operating a project from this conversation');
     expect(systemPrompt).toContain('You may NOT delete a project');
     expect(seen.at(-1)?.systemPrompt).toContain(
-      `Brook's application data directory is ${appDataDir}.`,
+      `Brook's workspace directory is ${appDataDir}.`,
     );
   });
 

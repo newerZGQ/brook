@@ -118,10 +118,13 @@ function ensureRecord(record: Record<string, unknown>, key: string): Record<stri
 
 export function buildAgentSettings(service: ProductService): AgentSettings {
   const config = service.getConfig();
+  const overrides = service.getWorkspaceRuntimeOverrides() ?? {};
+  const workspaceMode = Boolean(service.getDeploymentConfig());
   return {
     runtimes: Object.entries(config.agentRuntimes).map(([id, runtime]) => {
       const options = isRecord(runtime.options) ? runtime.options : {};
       const status = apiKeyStatus(runtime.adapter, options);
+      const overrideKeys = Object.keys(overrides[id]?.options ?? {});
       return {
         id,
         adapter: runtime.adapter,
@@ -129,6 +132,12 @@ export function buildAgentSettings(service: ProductService): AgentSettings {
         apiKeyConfigured: status.configured,
         apiKeySource: status.source,
         apiKeyStored: storedApiKey(runtime.adapter, options),
+        ...(workspaceMode
+          ? {
+              optionsSource: overrideKeys.length > 0 ? ('workspace' as const) : ('deployment' as const),
+              overriddenKeys: overrideKeys,
+            }
+          : {}),
       };
     }),
     profiles: Object.entries(config.agentProfiles).map(([id, profile]) => ({
@@ -157,6 +166,38 @@ export async function updateAgentSettings(
     const apiKey = normalizedOptional(update.apiKey);
     const baseUrl = normalizedOptional(update.baseUrl);
 
+    const workspaceMode = Boolean(service.getDeploymentConfig());
+    if (workspaceMode && update.home !== undefined && update.home !== null) {
+      // `home` (the deployment DSH_HOME) is deployment-level. A value equal to
+      // the inherited deployment value is accepted and simply not overridden;
+      // any other value is rejected.
+      const currentHome = isRecord(runtime.options) ? runtime.options.home : undefined;
+      const current = typeof currentHome === 'string' ? currentHome.trim() : '';
+      if (normalizedOptional(update.home) !== normalizedOptional(current) && update.home.trim() !== current) {
+        throw new AppError(
+          'bad_request',
+          'agentRuntimes.<id>.options.home is deployment-level and cannot be overridden per workspace',
+          undefined,
+          400,
+        );
+      }
+    }
+    if (workspaceMode && update.profileHome !== undefined && update.profileHome !== null) {
+      const root = service.workspaceIdentity().root;
+      const candidate = path.isAbsolute(update.profileHome)
+        ? path.resolve(update.profileHome)
+        : path.resolve(root, update.profileHome);
+      const rel = path.relative(path.resolve(root), candidate);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new AppError(
+          'bad_request',
+          'profileHome must stay inside the workspace directory',
+          undefined,
+          400,
+        );
+      }
+    }
+
     if (runtime.adapter === 'builtin:codex') {
       setOrDelete(options, 'apiKey', apiKey);
       setOrDelete(options, 'baseUrl', baseUrl);
@@ -170,7 +211,9 @@ export async function updateAgentSettings(
         env.DEEPSEEK_BASE_URL = baseUrl;
         delete env.DEEPSEEK_API_BASE;
       }
-      setOrDelete(options, 'home', normalizedOptional(update.home));
+      if (!workspaceMode) {
+        setOrDelete(options, 'home', normalizedOptional(update.home));
+      }
       setOrDelete(options, 'profileHome', normalizedOptional(update.profileHome));
       setOrDelete(options, 'workerProfile', normalizedOptional(update.workerProfile));
     } else if (

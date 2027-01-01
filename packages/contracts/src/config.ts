@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Mirrors `MAX_AI_CONCURRENCY` in settings.ts (kept here to avoid a module cycle). */
+const MAX_AI_CONCURRENCY_LIMIT = 64;
+
 export const environmentVariablesSchema = z.record(
   z
     .string()
@@ -52,35 +55,140 @@ export const assistantConfigSchema = z.object({
 });
 export type AssistantConfig = z.infer<typeof assistantConfigSchema>;
 
-export const appConfigSchema = z.object({
-  schema: z.literal('app-config/v1').default('app-config/v1'),
-  server: z
-    .object({
-      host: z.string().default('127.0.0.1'),
-      port: z.number().int().positive().default(8787),
-    })
-    .default({}),
-  agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
-  agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
-  /** Shared non-secret environment variables available to scripts, prompts, and MCP. */
-  environment: environmentVariablesSchema.default({}),
-  /** Shared Context: instance prompt and accessible paths. */
-  context: contextConfigSchema.default({}),
-  /** Default runtime/model route for new Assistant conversations. */
-  assistant: assistantConfigSchema.default({}),
-  ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
-  paths: z
-    .object({
-      workflows: z.string().optional(),
-      agents: z.string().optional(),
-      blueprints: z.string().optional(),
-      skills: z.string().optional(),
-      mcpServers: z.string().optional(),
-      projects: z.string().optional(),
-    })
-    .default({}),
+/**
+ * Deployment-level configuration (`<app-data>/config.yaml`, `app-config/v2`).
+ * It only carries deployment-scoped sections: server listener, runtime registry
+ * and model profiles. Workspace-scoped sections (`context`, `environment`,
+ * `assistant`, `ai.concurrency`, `paths`) belong to
+ * `workspaces/<workspaceId>/config.yaml`.
+ */
+export const appConfigSchema = z
+  .object({
+    schema: z.literal('app-config/v2').default('app-config/v2'),
+    server: z
+      .object({
+        host: z.string().default('127.0.0.1'),
+        port: z.number().int().positive().default(8787),
+      })
+      .default({}),
+    agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
+    agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
+    /** Reserved for a deployment-wide attempt cap (FR-17, P2). */
+    ai: z
+      .object({
+        maxConcurrency: z
+          .number()
+          .int()
+          .positive()
+          .max(MAX_AI_CONCURRENCY_LIMIT)
+          .optional(),
+      })
+      .strict()
+      .default({}),
+  })
+  .strict();
+export type DeploymentConfig = z.infer<typeof appConfigSchema>;
+
+/** Legacy `app-config/v1` file, read only by the one-time workspace migration. */
+export const legacyAppConfigSchema = z
+  .object({
+    schema: z.string().optional(),
+    server: z
+      .object({
+        host: z.string().default('127.0.0.1'),
+        port: z.number().int().positive().default(8787),
+      })
+      .default({}),
+    agentRuntimes: z.record(z.string(), agentRuntimeConfigSchema).default({}),
+    agentProfiles: z.record(z.string(), agentProfileConfigSchema).default({}),
+    environment: environmentVariablesSchema.default({}),
+    context: contextConfigSchema.default({}),
+    assistant: assistantConfigSchema.default({}),
+    ai: z.object({ concurrency: z.number().int().positive().default(1) }).default({}),
+    paths: z
+      .object({
+        workflows: z.string().optional(),
+        agents: z.string().optional(),
+        blueprints: z.string().optional(),
+        skills: z.string().optional(),
+        mcpServers: z.string().optional(),
+        projects: z.string().optional(),
+      })
+      .default({}),
+  })
+  .passthrough();
+export type LegacyAppConfig = z.infer<typeof legacyAppConfigSchema>;
+
+/** `paths.*` in a workspace config are declared relative to the workspace root. */
+export const workspacePathsSchema = z.object({
+  workflows: z.string().optional(),
+  agents: z.string().optional(),
+  blueprints: z.string().optional(),
+  skills: z.string().optional(),
+  mcpServers: z.string().optional(),
+  projects: z.string().optional(),
 });
-export type AppConfig = z.infer<typeof appConfigSchema>;
+export type WorkspacePathsConfig = z.infer<typeof workspacePathsSchema>;
+
+/**
+ * A workspace's override of the deployment `agentRuntimes` registry. Only
+ * `options` may be overridden (credentials / model routing / profileHome);
+ * `adapter` belongs to the deployment.
+ */
+export const workspaceRuntimeOverrideSchema = z.object({
+  options: z.record(z.unknown()).default({}),
+});
+export type WorkspaceRuntimeOverride = z.infer<typeof workspaceRuntimeOverrideSchema>;
+
+/** `<app-data>/workspaces/<workspaceId>/config.yaml` (`workspace-config/v1`). */
+export const workspaceConfigSchema = z.object({
+  schema: z.literal('workspace-config/v1').default('workspace-config/v1'),
+  context: contextConfigSchema.default({}),
+  environment: environmentVariablesSchema.default({}),
+  assistant: assistantConfigSchema.default({}),
+  ai: z
+    .object({
+      concurrency: z.number().int().positive().max(MAX_AI_CONCURRENCY_LIMIT).default(1),
+    })
+    .default({}),
+  paths: workspacePathsSchema.default({}),
+  agentRuntimes: z.record(z.string(), workspaceRuntimeOverrideSchema).optional(),
+});
+export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
+
+/** Fully resolved runtime configuration handed to one workspace's instances. */
+export interface ResolvedWorkspacePaths {
+  workflows: string;
+  agents: string;
+  blueprints: string;
+  skills: string;
+  mcpServers: string;
+  projects: string;
+}
+
+export interface RuntimeConfig {
+  schema: 'app-config/v1' | 'app-config/v2';
+  server: { host: string; port: number };
+  agentRuntimes: Record<string, AgentRuntimeConfig>;
+  agentProfiles: Record<string, AgentProfileConfig>;
+  /** Workspace-scoped sections (effective values). */
+  environment: EnvironmentVariables;
+  context: ContextConfig;
+  assistant: AssistantConfig;
+  ai: { concurrency: number; maxConcurrency?: number };
+  paths: ResolvedWorkspacePaths;
+  workspaceId: string;
+  workspaceRoot: string;
+  /** Deployment root: diagnostics and logs only; never exposed to models. */
+  appDataDir: string;
+}
+
+/**
+ * Effective configuration shape used by `ProductService` and friends. In a
+ * workspace-scoped deployment this is a `RuntimeConfig`; single-workspace
+ * embedding (tests, library use) may build the same shape directly.
+ */
+export type AppConfig = RuntimeConfig;
 
 /**
  * Optional file stored in the launch directory that redirects the next start to

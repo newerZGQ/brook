@@ -117,7 +117,7 @@ function rewritePathString(value: string, fromDir: string, toDir: string): strin
   return value;
 }
 
-function rewritePathReferences(value: unknown, fromDir: string, toDir: string): unknown {
+export function rewritePathReferences(value: unknown, fromDir: string, toDir: string): unknown {
   if (typeof value === 'string') return rewritePathString(value, fromDir, toDir);
   if (Array.isArray(value)) {
     return value.map((item) => rewritePathReferences(item, fromDir, toDir));
@@ -132,7 +132,7 @@ function rewritePathReferences(value: unknown, fromDir: string, toDir: string): 
   return value;
 }
 
-async function rewriteConfigFile(targetDir: string, fromDir: string): Promise<void> {
+async function rewriteConfigFile(targetDir: string, fromDir: string, toDir = targetDir): Promise<void> {
   const file = path.join(targetDir, 'config.yaml');
   let raw: string;
   try {
@@ -148,12 +148,12 @@ async function rewriteConfigFile(targetDir: string, fromDir: string): Promise<vo
     throw new Error(`cannot rewrite ${file}: ${(err as Error).message}`);
   }
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const rewritten = rewritePathReferences(parsed, fromDir, targetDir);
+    const rewritten = rewritePathReferences(parsed, fromDir, toDir);
     await atomicWrite(file, toYaml(rewritten));
   }
 }
 
-async function rewriteProjectsRegistry(targetDir: string, fromDir: string): Promise<void> {
+async function rewriteProjectsRegistry(targetDir: string, fromDir: string, toDir = targetDir): Promise<void> {
   const file = path.join(targetDir, 'projects.json');
   let raw: string;
   try {
@@ -168,7 +168,7 @@ async function rewriteProjectsRegistry(targetDir: string, fromDir: string): Prom
   } catch (err) {
     throw new Error(`cannot rewrite ${file}: ${(err as Error).message}`);
   }
-  const rewritten = rewritePathReferences(parsed, fromDir, targetDir);
+  const rewritten = rewritePathReferences(parsed, fromDir, toDir);
   await atomicWrite(file, `${JSON.stringify(rewritten, null, 2)}\n`);
 }
 
@@ -203,6 +203,58 @@ export async function copyAppDataDirectory(fromDir: string, toDir: string): Prom
   });
   await rewriteConfigFile(to, from);
   await rewriteProjectsRegistry(to, from);
+  await rewriteWorkspaceLayouts(to, from);
+}
+
+/**
+ * Rewrite the per-workspace `config.yaml` and `projects.json` after the whole
+ * app-data directory moved, so paths that pointed into the old root keep
+ * pointing at the same files under the new root.
+ */
+async function rewriteWorkspaceLayouts(targetDir: string, fromDir: string): Promise<void> {
+  const workspacesDir = path.join(targetDir, 'workspaces');
+  const entries = await fs.readdir(workspacesDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const workspaceRoot = path.join(workspacesDir, entry.name);
+    await rewriteConfigFile(workspaceRoot, fromDir, targetDir);
+    await rewriteProjectsRegistry(workspaceRoot, fromDir, targetDir);
+  }
+}
+
+/**
+ * Copy an application data directory as a faithful pre-migration backup.
+ * Unlike `copyAppDataDirectory` no path rewriting happens; deployment locks and
+ * the launch locator file are skipped, and the backup directory itself is never
+ * copied into.
+ */
+export async function backupAppDataDirectory(fromDir: string, toDir: string): Promise<void> {
+  const from = path.resolve(fromDir);
+  const to = path.resolve(toDir);
+  if (from === to) return;
+  if (isInside(from, to)) {
+    throw new Error(`cannot back up application data into a directory inside ${from}`);
+  }
+  const sourceStat = await fs.stat(from);
+  if (!sourceStat.isDirectory()) {
+    throw new Error(`application data source is not a directory: ${from}`);
+  }
+  await ensureDir(to);
+  await fs.chmod(to, 0o700).catch(() => undefined);
+  await fs.cp(from, to, {
+    recursive: true,
+    force: true,
+    filter: (source) => {
+      const abs = path.resolve(source);
+      if (abs === to || isInside(to, abs)) return false;
+      const rel = path.relative(from, abs);
+      if (!rel) return true;
+      const top = rel.split(path.sep)[0];
+      if (top === 'locks') return false;
+      if (rel === APP_DATA_LOCATION_FILE) return false;
+      return true;
+    },
+  });
 }
 
 /**

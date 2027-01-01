@@ -18,6 +18,10 @@ export const agentSettingsRuntimeSchema = z.object({
   apiKeySource: agentApiKeySourceSchema.nullable(),
   /** Whether the key edited by this runtime's settings field is stored in config.yaml. */
   apiKeyStored: z.boolean(),
+  /** Where the effective options come from: this workspace or the deployment default. */
+  optionsSource: z.enum(['workspace', 'deployment']).optional(),
+  /** Option keys overridden by the current workspace config. */
+  overriddenKeys: z.array(z.string()).optional(),
 });
 export type AgentSettingsRuntime = z.infer<typeof agentSettingsRuntimeSchema>;
 

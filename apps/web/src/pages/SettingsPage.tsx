@@ -12,6 +12,7 @@ import type {
 import { MAX_AI_CONCURRENCY } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
+import { useWorkspaceState } from '../workspace';
 import {
   conversationRuntimeChoices,
   conversationRuntimeLabel,
@@ -93,6 +94,8 @@ interface RuntimeDraft {
   apiKeyConfigured: boolean;
   apiKeySource: AgentApiKeySource | null;
   apiKeyStored: boolean;
+  optionsSource?: 'workspace' | 'deployment';
+  overriddenKeys: string[];
   apiKey: string;
   baseUrl: string;
   home: string;
@@ -133,6 +136,8 @@ function settingsDraft(settings: AgentSettings): SettingsDraft {
         apiKeyConfigured: runtime.apiKeyConfigured,
         apiKeySource: runtime.apiKeySource,
         apiKeyStored: runtime.apiKeyStored,
+        ...(runtime.optionsSource ? { optionsSource: runtime.optionsSource } : {}),
+        overriddenKeys: runtime.overriddenKeys ?? [],
         apiKey: runtime.apiKeyStored ? STORED_API_KEY_MASK : '',
         baseUrl,
         home: stringValue(options.home),
@@ -557,6 +562,7 @@ function AiConcurrencyCard() {
 export function SettingsPage() {
   const runtimes = useRuntimes();
   const system = useSystem();
+  const workspace = useWorkspaceState();
   const settingsQuery = useAgentSettings();
   const environmentQuery = useEnvironment();
   const mcpServersQuery = useMcpServers();
@@ -683,6 +689,22 @@ export function SettingsPage() {
         title="Settings"
         subtitle="Provider credentials, endpoints, AI concurrency, environment variables, and Assistant defaults."
       />
+      <p className="settings-workspace-line">
+        Current workspace:{' '}
+        <strong>{workspace.workspace?.name ?? system.data?.currentWorkspace?.name ?? '—'}</strong>
+        {workspace.workspace || system.data?.currentWorkspace ? (
+          <span className="muted small">
+            {' '}
+            ({workspace.workspace?.id ?? system.data?.currentWorkspace?.id})
+            {system.data?.currentWorkspace?.dir ? (
+              <>
+                {' · '}
+                <code>{system.data.currentWorkspace.dir}</code>
+              </>
+            ) : null}
+          </span>
+        ) : null}
+      </p>
       <ErrorBanner message={runtimes.error ? String((runtimes.error as Error).message) : null} />
 
       {settingsQuery.isLoading ? (
@@ -717,6 +739,13 @@ export function SettingsPage() {
                     </div>
                     <span className={`pill ${badge.tone}`}>{badge.label}</span>
                   </div>
+                  {runtime.optionsSource ? (
+                    <p className="muted small settings-options-source">
+                      {runtime.optionsSource === 'workspace'
+                        ? `Workspace override${runtime.overriddenKeys.length > 0 ? ` (${runtime.overriddenKeys.join(', ')})` : ''}`
+                        : 'Inherited from deployment'}
+                    </p>
+                  ) : null}
                   <ApiKeyField
                     runtime={runtime}
                     label="API key"
