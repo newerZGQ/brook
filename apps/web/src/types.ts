@@ -152,8 +152,14 @@ export interface AgentDetail {
   } | null;
   gate: {
     enabled: boolean;
+    /** Returns this agent already triggered as a requester in this iteration. */
     returns: number;
+    /** Effective return limit for this agent as a requester (`max_returns` + its bonus). */
     maxReturns: number;
+    /** Snapshot of the return that sent this agent back when `role === 'target'`. */
+    snapshotReturns: number | null;
+    /** Snapshot of that return's limit; matches ProjectPage's `GateBadge`. */
+    snapshotMaxReturns: number | null;
     consultations: number;
     role: 'requester' | 'target' | null;
     peerAgentId: string | null;

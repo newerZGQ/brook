@@ -422,3 +422,94 @@ describe('AgentPage attempts and coordinator (F-5 / F-6)', () => {
     expect(html).not.toContain('<h2>Coordinator</h2>');
   });
 });
+
+describe('AgentPage coordinator gate card (F-4 / AC-5 / CR-1)', () => {
+  function gateDetail(
+    gate: Partial<NonNullable<AgentDetail['gate']>>,
+    snapshot: AgentDetail['state']['gate'],
+  ): AgentDetail {
+    return makeDetail({
+      definition: makeDefinition({ pass_method: 'ai_ready' }),
+      state: {
+        ...makeDetail().state,
+        status: 'running',
+        phase: 'awaiting_gate',
+        gate: snapshot,
+      },
+      gate: {
+        enabled: true,
+        returns: 0,
+        maxReturns: 1,
+        snapshotReturns: 1,
+        snapshotMaxReturns: 1,
+        consultations: 1,
+        role: 'target',
+        peerAgentId: 'code-reviewer',
+        blockedReason: null,
+        ...gate,
+      },
+    });
+  }
+
+  it('shows a returned target the snapshot of the return that sent it back', () => {
+    const html = renderAgentPage(
+      gateDetail(
+        { returns: 0, maxReturns: 1, snapshotReturns: 1, snapshotMaxReturns: 1 },
+        {
+          role: 'target',
+          peer_agent_id: 'code-reviewer',
+          returns: 1,
+          max_returns: 1,
+          blocked_reason: null,
+        },
+      ),
+    );
+    const card = section(html, 'Coordinator gate', 'Blocked reason');
+    expect(card).toContain('Returned to re-run · 1 / 1');
+    expect(card).not.toContain('Returned to re-run · 0 / 1');
+    // The card header names the agent's own (trigger-side) quota explicitly.
+    expect(card).toContain('Triggered returns 0 / 1');
+  });
+
+  it('keeps showing a triggering agent its own used count and limit', () => {
+    const html = renderAgentPage(
+      gateDetail(
+        {
+          returns: 1,
+          maxReturns: 2,
+          snapshotReturns: 1,
+          snapshotMaxReturns: 1,
+          role: 'requester',
+          peerAgentId: 'prd-draft',
+        },
+        {
+          role: 'requester',
+          peer_agent_id: 'prd-draft',
+          returns: 1,
+          max_returns: 1,
+          blocked_reason: null,
+        },
+      ),
+    );
+    const card = section(html, 'Coordinator gate', 'Blocked reason');
+    expect(card).toContain('Requested upstream change · waiting for PRD Draft');
+    expect(card).toContain('Triggered returns 1 / 2');
+    expect(card).not.toContain('Returned to re-run');
+  });
+
+  it('falls back to the trigger quota when no gate snapshot is available', () => {
+    const html = renderAgentPage(
+      gateDetail(
+        {
+          returns: 1,
+          maxReturns: 2,
+          snapshotReturns: null,
+          snapshotMaxReturns: null,
+        },
+        null,
+      ),
+    );
+    const card = section(html, 'Coordinator gate', 'Blocked reason');
+    expect(card).toContain('Returned to re-run · 1 / 2');
+  });
+});

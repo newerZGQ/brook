@@ -1101,7 +1101,7 @@ export function AgentPage() {
                 <h2>Coordinator gate</h2>
                 <span className="muted small">
                   {agent.gate.enabled
-                    ? `Returns ${agent.gate.returns} / ${agent.gate.maxReturns} · Consultations ${agent.gate.consultations}`
+                    ? `Triggered returns ${agent.gate.returns} / ${agent.gate.maxReturns} · Consultations ${agent.gate.consultations}`
                     : 'Gate disabled'}
                 </span>
               </div>
@@ -1113,7 +1113,7 @@ export function AgentPage() {
                   {agent.gate.role === 'requester'
                     ? `Requested upstream change${agent.gate.peerAgentId ? ` · waiting for ${agentTitle(agent.gate.peerAgentId)}` : ''}`
                     : agent.gate.role === 'target'
-                      ? `Returned to re-run · ${agent.gate.returns} / ${agent.gate.maxReturns}`
+                      ? `Returned to re-run · ${agent.gate.snapshotReturns ?? agent.gate.returns} / ${agent.gate.snapshotMaxReturns ?? agent.gate.maxReturns}`
                       : '—'}
                 </dd>
                 <dt>Blocked reason</dt>

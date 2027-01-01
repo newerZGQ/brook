@@ -69,12 +69,17 @@ export const loopSegmentStateSchema = z.object({
   failure_reason: z.string().nullable().default(null),
   coordinator_calls: z.number().int().nonnegative().default(0),
   coordinator_tokens: z.number().int().nonnegative().default(0),
-  /** Coordinator gate: accepted send-backs in the current iteration (authoritative). */
-  returns: z.number().int().nonnegative().default(0),
+  /**
+   * Coordinator gate: accepted send-backs in the current iteration, keyed by
+   * the triggering (requesting) agent id. Every agent that triggers a return
+   * has its own quota, so exhausting one agent's returns never blocks another
+   * agent's returns.
+   */
+  gate_returns: z.record(z.string(), z.number().int().nonnegative()).default({}),
   /** Coordinator gate: gate consultations started in the current iteration. */
   gate_consultations: z.number().int().nonnegative().default(0),
-  /** Coordinator gate: extra returns granted by owner `reopen-gate`. */
-  return_bonus: z.number().int().nonnegative().default(0),
+  /** Coordinator gate: extra returns granted per triggering agent by owner `reopen-gate`. */
+  gate_return_bonus: z.record(z.string(), z.number().int().nonnegative()).default({}),
   updated_at: z.string(),
 });
 export type LoopSegmentState = z.infer<typeof loopSegmentStateSchema>;

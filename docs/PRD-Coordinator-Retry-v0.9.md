@@ -1,5 +1,9 @@
 # PRD — Single Retry Action and Workflow Coordinator (v0.9)
 
+> **历史文档，已被仓库 README 取代。** 其中按 segment 共享的回退额度描述已过时：gate 回退额度已改为
+> per triggering agent，每个触发回退的 Agent 有独立额度（权威字段为 `loops.yaml` 的
+> `gate_returns` / `gate_return_bonus`，见 README 的 Coordinator completion gate 一节）。
+
 This document replaces the v0.4 rework model. Earlier PRD and technical-design documents
 remain historical records; their `Request changes`, `Reopen`, generic rework, manual
 `Retry`, `max_rounds`, and automatic attempt-retry sections are superseded by this design.
