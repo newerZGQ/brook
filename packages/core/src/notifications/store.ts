@@ -13,14 +13,12 @@ export interface NotificationDeliveryLine extends NotificationDeliveryView {
 
 export interface NotificationRuntimeState {
   schema: 'notification-state/v1';
-  /** First time each itemId was observed (used by the waiting debounce). */
-  observedAt: Record<string, string>;
   /** When startup reconciliation last completed. */
   lastReconciledAt: string | null;
 }
 
 export function emptyRuntimeState(): NotificationRuntimeState {
-  return { schema: 'notification-state/v1', observedAt: {}, lastReconciledAt: null };
+  return { schema: 'notification-state/v1', lastReconciledAt: null };
 }
 
 /**
@@ -147,15 +145,11 @@ export class NotificationDeliveryStore {
     }
     try {
       const parsed = JSON.parse(raw) as Partial<NotificationRuntimeState>;
-      const observedAt: Record<string, string> = {};
-      if (parsed && typeof parsed === 'object' && parsed.observedAt && typeof parsed.observedAt === 'object') {
-        for (const [key, value] of Object.entries(parsed.observedAt)) {
-          if (typeof value === 'string') observedAt[key] = value;
-        }
-      }
+      // Older state files also carried an `observedAt` debounce map; it is no
+      // longer used (Inbox and notifications apply the same rules), so it is
+      // ignored and dropped on the next save.
       return {
         schema: 'notification-state/v1',
-        observedAt,
         lastReconciledAt:
           typeof parsed?.lastReconciledAt === 'string' ? parsed.lastReconciledAt : null,
       };

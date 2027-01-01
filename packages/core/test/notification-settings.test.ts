@@ -95,7 +95,7 @@ describe('parseNotificationsConfig', () => {
     expect(parsed.config.enabled).toBe(false);
     expect(parsed.config.channels).toEqual([]);
     expect(parsed.config.publicBaseUrl).toBe('');
-    expect(parsed.config.policy.waitingDebounceSeconds).toBe(60);
+    expect(parsed.config.policy.evaluationIntervalSeconds).toBe(5);
     expect(parsed.config.policy.maxRetries).toBe(3);
     expect(parsed.config.policy.summaryMaxChars).toBe(500);
   });
@@ -360,7 +360,7 @@ describe('validateAndMergeNotificationsSettings', () => {
 
   it('applies defaults and keeps the stored policy on save', () => {
     const current = savedConfig();
-    current.policy = { ...current.policy, waitingDebounceSeconds: 90, maxRetries: 1 };
+    current.policy = { ...current.policy, maxRetries: 1 };
     const merged = validateAndMergeNotificationsSettings(
       {
         enabled: true,
@@ -378,7 +378,6 @@ describe('validateAndMergeNotificationsSettings', () => {
       { registry: registry(), current },
     );
     expect(merged.publicBaseUrl).toBe('https://brook.example.com');
-    expect(merged.policy.waitingDebounceSeconds).toBe(90);
     expect(merged.policy.maxRetries).toBe(1);
     expect(merged.channels[0]!.config).toEqual({
       host: 'smtp.qq.com',

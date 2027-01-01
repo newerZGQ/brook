@@ -11,28 +11,31 @@ import type { ProjectSnapshot } from './project-actor.js';
 import type { WorkflowGraphInfo } from './workflow.js';
 import type { LoopSegmentRuntime } from './loops.js';
 import { coordinatorCanStartAttempt, coordinatorRetryBlockedBy } from './coordinator.js';
-import { isHumanLocked } from './state-machine.js';
 import { hasAutomatedWorker } from './worker.js';
 
 /**
- * `agent_question`, `review_due`, `draft_ready`, `agent_failed`,
- * `waiting_for_worker` and `gate_blocked` all come from one derivation
- * (`deriveAttentionItems`) — the *owner attention* dimension. Inbox
- * (`buildInbox`) and external notifications are two presentations of it:
- * - Inbox projects the same items into `InboxItem`s (its own kind order, its
- *   own fields and its own interactive abilities such as answering a question).
- * - Notifications apply the delivery policy (`deriveAttention`) and render a
- *   text-only, richer message.
- * `waiting_for_worker` has no Inbox projection (Inbox shows the existing kinds
- * only); `gate_blocked` has no interactive Inbox ability but is an attention
- * item in both presentations.
+ * The single *owner attention* dimension: every item that currently needs the
+ * owner, derived once by `deriveAttentionItems()`. Inbox (`buildInbox`) and
+ * external notifications are two presentations of **the same item set** — no
+ * presentation filters items the other one keeps:
+ * - Inbox projects each item into an `InboxItem` (its own kind order, its own
+ *   fields and its own interactive abilities such as answering a question).
+ * - Notifications render each item as a text-only, richer message.
+ *
+ * Whether an item belongs to the dimension is decided here and only here:
+ * - `agent_failed` waits while the coordinator may still recover the failure
+ *   automatically (it is not yet the owner's turn);
+ * - everything else that needs the owner is an item, including failures the
+ *   owner caused (the next move — Retry or Stop — is still the owner's), items
+ *   of a paused project, and a node waiting for an available worker.
  */
 export type AttentionItemKind = NotificationKind;
 
 export type AttentionDetail =
   | { kind: 'agent_question'; questionId: string; questionText: string }
-  | { kind: 'review_due'; aiDraft: boolean }
+  | { kind: 'review_due'; aiDraft: boolean; automatedWorker: boolean }
   | { kind: 'draft_ready' }
+  | { kind: 'owner_work_required' }
   | { kind: 'gate_blocked'; blockedReason: GateBlockedReason }
   | { kind: 'agent_failed'; failureReason: FailureReason | null }
   | { kind: 'waiting_for_worker'; waitingReason: WaitingReason | null };
@@ -49,23 +52,15 @@ export interface AttentionItem {
   detail: AttentionDetail;
   /** Display only; never part of the dedupe key. */
   createdAt: string;
-  /**
-   * Delivery-policy facts. They describe the same item for every
-   * presentation; only the notification policy reads them (Inbox ignores
-   * them, so its abilities and content are unaffected).
-   */
-  paused: boolean;
-  /** `agent_failed` only: the owner caused this failure (reject/stop/...). */
-  humanLocked: boolean;
-  /** `agent_failed` only: the coordinator may still recover automatically. */
-  coordinatorAutoRecoveryPending: boolean;
 }
 
 export interface AttentionProjectInput {
   snapshot: ProjectSnapshot;
   /**
    * Workflow graph of the project. When omitted only agent-local signals are
-   * available (used by the Inbox projection, which never reads the flags).
+   * available, so a coordinator retry that targets another agent cannot be
+   * analyzed (`coordinatorAutoRecoveryPending`). Callers that have the graph
+   * should always pass it.
    */
   graph?: WorkflowGraphInfo;
   /** True while a coordinator job for this agent is queued or running. */
@@ -82,9 +77,10 @@ export const attentionKindOrder: Record<AttentionItemKind, number> = {
   agent_question: 0,
   review_due: 1,
   draft_ready: 2,
-  gate_blocked: 3,
-  agent_failed: 4,
-  waiting_for_worker: 5,
+  owner_work_required: 3,
+  gate_blocked: 4,
+  agent_failed: 5,
+  waiting_for_worker: 6,
 };
 
 export interface CoordinatorRecoveryContext {
@@ -99,8 +95,8 @@ export interface CoordinatorRecoveryContext {
 }
 
 /**
- * True = the coordinator may still recover this failure automatically, so an
- * `agent_failed` notification must wait.
+ * True = the coordinator may still recover this failure automatically, so the
+ * failure is not yet an owner-attention item (no Inbox item, no notification).
  *
  * This is the shared budget check (`coordinatorCanStartAttempt`) plus the
  * "已停" signals: an active or queued coordinator job, a `noop` decision, a
@@ -154,9 +150,10 @@ export function selfOnlyGraph(agentIds: string[]): WorkflowGraphInfo {
 
 /**
  * The single derivation of the owner-attention dimension: every item that
- * currently needs the owner, across all kinds, with the delivery-policy facts
- * attached. Pure: it only reads the passed snapshot copies and callbacks — no
- * disk I/O, no state changes, no project events.
+ * currently needs the owner, across all kinds. Both presentations (Inbox and
+ * external notifications) consume exactly this list — there is no
+ * presentation-specific filtering. Pure: it only reads the passed snapshot
+ * copies and callbacks — no disk I/O, no state changes, no project events.
  */
 export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -165,7 +162,6 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
     if (snapshot.corrupt) continue;
     const graph = project.graph ?? selfOnlyGraph(snapshot.workflow.agents.map((def) => def.id));
     const isCoordinatorPending = project.isCoordinatorPending ?? (() => false);
-    const paused = Boolean(snapshot.project.paused_at);
     const projectId = snapshot.project.id;
     const projectName = snapshot.project.name;
     const workflow = snapshot.workflow;
@@ -181,9 +177,22 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
         projectName,
         agentId: def.id,
         agentTitle: def.title,
-        paused,
       };
       if (agent.status === 'failed') {
+        // A failure the coordinator can still recover on its own is not yet
+        // the owner's turn: no Inbox item and no notification until the
+        // coordinator stops trying (budget, noop, error, blocked target).
+        const autoRecoveryPending = coordinatorAutoRecoveryPending({
+          projectId,
+          workflow,
+          def,
+          agent,
+          agents,
+          loops,
+          graph,
+          isCoordinatorPending,
+        });
+        if (autoRecoveryPending) continue;
         items.push({
           ...base,
           itemId: `${projectId}:${def.id}:failed:${agent.round}`,
@@ -191,17 +200,6 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
           round: agent.round,
           detail: { kind: 'agent_failed', failureReason: agent.failure_reason ?? null },
           createdAt: agent.updated_at,
-          humanLocked: isHumanLocked(agent),
-          coordinatorAutoRecoveryPending: coordinatorAutoRecoveryPending({
-            projectId,
-            workflow,
-            def,
-            agent,
-            agents,
-            loops,
-            graph,
-            isCoordinatorPending,
-          }),
         });
         continue;
       }
@@ -219,8 +217,6 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
             questionText: question.question,
           },
           createdAt: question.asked_at,
-          humanLocked: false,
-          coordinatorAutoRecoveryPending: false,
         });
       }
       if (agent.phase === 'awaiting_gate' && agent.gate?.blocked_reason) {
@@ -231,11 +227,10 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
           round: agent.round,
           detail: { kind: 'gate_blocked', blockedReason: agent.gate.blocked_reason },
           createdAt: agent.updated_at,
-          humanLocked: false,
-          coordinatorAutoRecoveryPending: false,
         });
       }
       if (def.pass_method === 'review' && agent.phase === 'awaiting_review') {
+        const automatedWorker = hasAutomatedWorker(def);
         items.push({
           ...base,
           itemId: `${projectId}:${def.id}:review:${agent.round}`,
@@ -243,29 +238,39 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
           round: agent.round,
           detail: {
             kind: 'review_due',
-            aiDraft: hasAutomatedWorker(def) && agent.ai.completed_round === agent.round,
+            aiDraft: automatedWorker && agent.ai.completed_round === agent.round,
+            automatedWorker,
           },
           createdAt: agent.updated_at,
-          humanLocked: false,
-          coordinatorAutoRecoveryPending: false,
         });
       }
-      if (
-        def.pass_method === 'owner_submit' &&
-        agent.phase === 'human_work' &&
-        hasAutomatedWorker(def) &&
-        agent.ai.completed_round === agent.round
-      ) {
-        items.push({
-          ...base,
-          itemId: `${projectId}:${def.id}:draft:${agent.round}`,
-          kind: 'draft_ready',
-          round: agent.round,
-          detail: { kind: 'draft_ready' },
-          createdAt: agent.updated_at,
-          humanLocked: false,
-          coordinatorAutoRecoveryPending: false,
-        });
+      // `human_work` is the "the owner must produce this round" phase. When an
+      // automated worker already produced it the owner only has to check and
+      // submit (`draft_ready`); without one the owner has to do the work itself
+      // (`owner_work_required`). Both cases need the owner, so `human_work`
+      // always yields exactly one item.
+      if (def.pass_method === 'owner_submit' && agent.phase === 'human_work') {
+        const draftReady =
+          hasAutomatedWorker(def) && agent.ai.completed_round === agent.round;
+        items.push(
+          draftReady
+            ? {
+                ...base,
+                itemId: `${projectId}:${def.id}:draft:${agent.round}`,
+                kind: 'draft_ready',
+                round: agent.round,
+                detail: { kind: 'draft_ready' },
+                createdAt: agent.updated_at,
+              }
+            : {
+                ...base,
+                itemId: `${projectId}:${def.id}:work:${agent.round}`,
+                kind: 'owner_work_required',
+                round: agent.round,
+                detail: { kind: 'owner_work_required' },
+                createdAt: agent.updated_at,
+              },
+        );
       }
       if (
         agent.phase === 'waiting_for_worker' &&
@@ -278,8 +283,6 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
           round: agent.round,
           detail: { kind: 'waiting_for_worker', waitingReason: agent.waiting_reason },
           createdAt: agent.updated_at,
-          humanLocked: false,
-          coordinatorAutoRecoveryPending: false,
         });
       }
     }
@@ -293,22 +296,4 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
       a.agentTitle.localeCompare(b.agentTitle),
   );
   return items;
-}
-
-/**
- * The notification presentation of the same dimension: `deriveAttentionItems`
- * minus the delivery policy.
- *
- * Policy (no presentation-specific facts leak into the derivation):
- * - a paused project produces no new notifications;
- * - `agent_failed` waits while the coordinator may still recover, and never
- *   fires for owner-caused failures (`humanLocked`);
- * - every other kind is deliverable as-is (`gate_blocked` included).
- */
-export function deriveAttention(input: AttentionInput): AttentionItem[] {
-  return deriveAttentionItems(input).filter((item) => {
-    if (item.paused) return false;
-    if (item.kind !== 'agent_failed') return true;
-    return !item.humanLocked && !item.coordinatorAutoRecoveryPending;
-  });
 }

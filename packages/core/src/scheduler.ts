@@ -35,6 +35,8 @@ export interface AttemptEnqueuer {
     agentId: string,
     trigger?: CoordinatorTrigger,
   ): void;
+  /** True while a coordinator job for this agent is queued or running. */
+  hasPendingCoordinator?(projectId: string, agentId: string): boolean;
   pauseTimeout?(attemptId: string): void;
   resumeTimeout?(attemptId: string): void;
   abortAttempt?(attemptId: string): void;

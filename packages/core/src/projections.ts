@@ -10,13 +10,20 @@ import type {
 } from '@brook/contracts';
 import { deriveAttentionItems, selfOnlyGraph, type AttentionItem } from './attention.js';
 import type { ProjectSnapshot } from './project-actor.js';
+import type { WorkflowGraphInfo } from './workflow.js';
 
+/**
+ * Inbox ordering. Every attention kind is shown (the Inbox is the same item set
+ * as external notifications); only the order is the Inbox's own.
+ */
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
   review_due: 1,
   gate_blocked: 2,
   draft_ready: 3,
-  agent_failed: 4,
+  owner_work_required: 4,
+  agent_failed: 5,
+  waiting_for_worker: 6,
 };
 
 export function deriveProjectStatus(
@@ -130,19 +137,32 @@ export function deriveOwnerPending(snapshot: ProjectSnapshot): OwnerPendingItem[
   return items;
 }
 
+/**
+ * Optional inputs that make the Inbox derivation as precise as the notification
+ * one. Both derive from `deriveAttentionItems()`; supplying the project graph
+ * and the pending-coordinator check keeps the two item sets identical when a
+ * coordinator retry targets another agent.
+ */
+export interface InboxDerivationOptions {
+  graph?: WorkflowGraphInfo;
+  /** True while a coordinator job for this agent is queued or running. */
+  isCoordinatorPending?: (agentId: string) => boolean;
+}
+
 export function buildInbox(
   project: ProjectMeta,
   workflow: ProjectWorkflow,
   agents: Map<string, AgentState>,
   now: string,
   questions?: Map<string, AgentQuestion[]>,
+  options: InboxDerivationOptions = {},
 ): InboxFile {
   // The Inbox is a projection of the shared owner-attention derivation
-  // (`packages/core/src/attention.ts`), so an item that needs the owner is the
-  // same item in the Inbox and in external notifications. Only the Inbox
-  // presentation is built here: its own fields (`questionId` / `questionPreview`
-  // / `aiDraft`), its own `createdAt` (generation time except questions) and
-  // its own ordering stay exactly as before, and `inbox/v1` is unchanged.
+  // (`packages/core/src/attention.ts`): an item that needs the owner is the
+  // same item in the Inbox and in external notifications, in every kind. Only
+  // the Inbox presentation is built here: its own fields (`questionId` /
+  // `questionPreview` / `aiDraft`), its own `createdAt` (generation time except
+  // questions) and its own ordering, and `inbox/v1` is unchanged.
   const snapshot = {
     project,
     workflow,
@@ -159,7 +179,10 @@ export function buildInbox(
     projects: [
       {
         snapshot,
-        graph: selfOnlyGraph(workflow.agents.map((def) => def.id)),
+        graph: options.graph ?? selfOnlyGraph(workflow.agents.map((def) => def.id)),
+        ...(options.isCoordinatorPending
+          ? { isCoordinatorPending: options.isCoordinatorPending }
+          : {}),
       },
     ],
     now,
@@ -176,10 +199,9 @@ export function buildInbox(
 }
 
 /**
- * One presentation step: an attention item as an `InboxItem`. Kinds the Inbox
- * does not show (`waiting_for_worker`) yield `null`; the interactive fields
- * the Inbox needs (a question to answer, an AI draft flag) come from the same
- * derived detail.
+ * One presentation step: an attention item as an `InboxItem`. Every attention
+ * kind has an Inbox projection; the interactive fields the Inbox needs (a
+ * question to answer, an AI draft flag) come from the same derived detail.
  */
 function projectInboxItem(item: AttentionItem, now: string): InboxItem | null {
   const base = {
@@ -217,10 +239,19 @@ function projectInboxItem(item: AttentionItem, now: string): InboxItem | null {
         round: item.round,
         aiDraft: true,
       };
+    case 'owner_work_required':
+      return {
+        ...base,
+        id: item.itemId,
+        kind: 'owner_work_required',
+        round: item.round,
+      };
     case 'gate_blocked':
       return { ...base, id: item.itemId, kind: 'gate_blocked', round: item.round };
     case 'agent_failed':
       return { ...base, id: item.itemId, kind: 'agent_failed', round: item.round };
+    case 'waiting_for_worker':
+      return { ...base, id: item.itemId, kind: 'waiting_for_worker', round: item.round };
     default:
       return null;
   }

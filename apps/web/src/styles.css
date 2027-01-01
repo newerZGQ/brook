@@ -819,6 +819,16 @@ p:last-child {
   color: #0e7490;
 }
 
+.pill.kind-waiting_for_worker {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.pill.kind-owner_work_required {
+  background: var(--primary-soft);
+  color: #3730a3;
+}
+
 .question-preview,
 .flow-agent-question {
   margin-top: 4px;

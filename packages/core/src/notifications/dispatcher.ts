@@ -5,7 +5,7 @@ import type {
   SendErrorClass,
 } from '@brook/contracts';
 import type { AttentionItem, AttentionProjectInput } from '../attention.js';
-import { deriveAttention } from '../attention.js';
+import { deriveAttentionItems } from '../attention.js';
 import { buildOutboundNotification, truncateText } from './render.js';
 import type { NotificationChannel, SendResult } from './spi.js';
 import type { NotificationChannelRegistry } from './registry.js';
@@ -58,7 +58,6 @@ export class NotificationDispatcher {
   private readonly random: () => number;
   private state: NotificationRuntimeState = {
     schema: 'notification-state/v1',
-    observedAt: {},
     lastReconciledAt: null,
   };
   private storeLoaded = false;
@@ -169,14 +168,6 @@ export class NotificationDispatcher {
         });
       }
     }
-    let changed = false;
-    for (const key of Object.keys(this.state.observedAt)) {
-      if (key.startsWith(`${projectId}:`)) {
-        delete this.state.observedAt[key];
-        changed = true;
-      }
-    }
-    if (changed) await this.store.saveState(this.state);
   }
 
   // ---------------------------------------------------------------------------
@@ -229,7 +220,7 @@ export class NotificationDispatcher {
 
     const now = this.now();
     const firstEvaluation = !this.reconciled;
-    const items = deriveAttention({ projects: this.options.listProjects(), now });
+    const items = deriveAttentionItems({ projects: this.options.listProjects(), now });
     const itemsById = new Map(items.map((item) => [item.itemId, item]));
 
     // 1) Reconcile / resolve records whose item is no longer present.
@@ -249,18 +240,6 @@ export class NotificationDispatcher {
           (entry.status === 'sent' || entry.status === 'resolved' || entry.final === true)
         ) {
           continue;
-        }
-        if (item.kind === 'waiting_for_worker') {
-          if (!this.state.observedAt[item.itemId]) {
-            this.state.observedAt[item.itemId] = now;
-            this.stateDirty = true;
-          }
-          const observedMs = Date.parse(this.state.observedAt[item.itemId]!);
-          const elapsedMs = Date.parse(now) - observedMs;
-          if (!(elapsedMs >= config.policy.waitingDebounceSeconds * 1000)) {
-            if (!entry) await this.appendPending(item, channel.id, now);
-            continue;
-          }
         }
         if (entry) {
           if (entry.status === 'pending') {
@@ -302,13 +281,6 @@ export class NotificationDispatcher {
       }
     }
 
-    // 3) Prune debounce timestamps for items that are gone.
-    for (const key of Object.keys(this.state.observedAt)) {
-      if (!itemsById.has(key)) {
-        delete this.state.observedAt[key];
-        this.stateDirty = true;
-      }
-    }
     if (firstEvaluation) {
       this.state.lastReconciledAt = now;
       this.stateDirty = true;

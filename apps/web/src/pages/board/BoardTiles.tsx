@@ -7,6 +7,7 @@ import {
   PauseIcon,
   QuestionIcon,
   RunningIcon,
+  ScheduleIcon,
 } from '../../icons';
 import {
   BOARD_BUCKET_LABELS,
@@ -23,6 +24,8 @@ function TileGlyph({ glyph }: { glyph: BoardGlyph }) {
       return <QuestionIcon size={20} className="board-glyph" />;
     case 'gate':
       return <GateIcon size={20} className="board-glyph" />;
+    case 'waiting':
+      return <ScheduleIcon size={20} className="board-glyph" />;
     case 'failed':
       return <FailedIcon size={20} className="board-glyph" />;
     case 'running':

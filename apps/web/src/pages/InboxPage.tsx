@@ -164,6 +164,16 @@ export function InboxPage() {
                           {item.kind === 'review_due' && item.aiDraft && (
                             <div className="muted small">AI draft available</div>
                           )}
+                          {item.kind === 'review_due' && !item.aiDraft && (
+                            <div className="muted small">
+                              No automated worker — do the work, then review.
+                            </div>
+                          )}
+                          {item.kind === 'owner_work_required' && (
+                            <div className="muted small">
+                              No automated worker — do this step yourself, then submit.
+                            </div>
+                          )}
                           {item.kind === 'agent_question' && item.questionPreview && (
                             <div className="muted small">
                               {item.questionPreview.length > 240
@@ -174,6 +184,11 @@ export function InboxPage() {
                           {item.kind === 'gate_blocked' && (
                             <div className="muted small">
                               The coordinator gate stopped and waits for your decision.
+                            </div>
+                          )}
+                          {item.kind === 'waiting_for_worker' && (
+                            <div className="muted small">
+                              No worker is available for this node yet.
                             </div>
                           )}
                         </div>

@@ -13,6 +13,7 @@ const KIND_LABELS: Record<AttentionItemKind, string> = {
   agent_question: '需要回答',
   review_due: '等待评审',
   draft_ready: '草稿待提交',
+  owner_work_required: '需要你完成',
   gate_blocked: '等待你决定',
   agent_failed: '节点失败',
   waiting_for_worker: '等待 worker',
@@ -89,9 +90,15 @@ export function summarySource(item: AttentionItem): string {
     case 'agent_question':
       return `问题：${detail.questionText}`;
     case 'review_due':
-      return `节点已完成本轮工作，等待你评审。${detail.aiDraft ? 'AI 已产出草稿。' : ''}`;
+      return detail.aiDraft
+        ? '节点已完成本轮工作，等待你评审。AI 已产出草稿。'
+        : detail.automatedWorker
+          ? '节点已完成本轮工作，等待你评审。'
+          : '节点没有自动化 worker，等待你完成本轮工作并评审。';
     case 'draft_ready':
       return 'AI 草稿已完成，等待你检查并提交。';
+    case 'owner_work_required':
+      return '节点没有自动化 worker，等待你完成本轮工作并提交。';
     case 'gate_blocked':
       return `节点在 coordinator gate 阻塞（原因：${detail.blockedReason}），等待你的决定。`;
     case 'agent_failed':
@@ -129,7 +136,9 @@ export function detailFacts(item: AttentionItem): NotificationDetailFact[] {
           label: '当前状态',
           value: detail.aiDraft
             ? `AI 已完成第 ${item.round} 轮草稿，等待你评审。`
-            : `节点已完成第 ${item.round} 轮工作，等待你评审。`,
+            : detail.automatedWorker
+              ? `节点已完成第 ${item.round} 轮工作，等待你评审。`
+              : `节点没有自动化 worker，第 ${item.round} 轮工作需要你完成后评审。`,
         },
         {
           label: '处理方式',
@@ -145,6 +154,17 @@ export function detailFacts(item: AttentionItem): NotificationDetailFact[] {
         {
           label: '处理方式',
           value: '在 Brook 里打开该节点检查草稿并提交本轮内容；本邮件只做通知。',
+        },
+      ];
+    case 'owner_work_required':
+      return [
+        {
+          label: '当前状态',
+          value: `节点没有自动化 worker，第 ${item.round} 轮工作需要你亲自完成。`,
+        },
+        {
+          label: '处理方式',
+          value: '在 Brook 里打开该节点完成本轮工作并提交；本邮件只做通知。',
         },
       ];
     case 'gate_blocked':
