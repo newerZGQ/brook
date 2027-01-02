@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api';
-import { useBlueprints, useProjects, useWorkflows } from '../hooks';
+import { useBlueprints, useProjectsResponse, useWorkflows } from '../hooks';
 import {
   ChoiceGroup,
   ChoiceOption,
@@ -17,9 +17,11 @@ import {
   relativeTime,
 } from '../components';
 import type { ProjectResponse, ProjectSummary } from '../types';
+import { variantBaseStatusFor } from '../types';
 
 export function ProjectsPage() {
-  const projects = useProjects();
+  const projectsResponse = useProjectsResponse();
+  const projects = projectsResponse.data?.projects ?? [];
   const workflows = useWorkflows();
   const blueprints = useBlueprints();
   const navigate = useNavigate();
@@ -74,10 +76,10 @@ export function ProjectsPage() {
           </button>
         }
       />
-      <ErrorBanner message={projects.error ? errorMessage(projects.error) : null} />
-      {projects.isLoading ? (
+      <ErrorBanner message={projectsResponse.error ? errorMessage(projectsResponse.error) : null} />
+      {projectsResponse.isLoading ? (
         <Loading label="Loading projects…" />
-      ) : (projects.data ?? []).length === 0 ? (
+      ) : projects.length === 0 ? (
         <EmptyState
           title="No projects yet"
           action={
@@ -90,9 +92,20 @@ export function ProjectsPage() {
         </EmptyState>
       ) : (
         <div className="card-list">
-          {(projects.data ?? []).map((project) => (
-            <ProjectCard key={project.id} project={project} />
-          ))}
+          {projects.map((project) => {
+            const status = variantBaseStatusFor(
+              projectsResponse.data?.variant_base_status,
+              project.id,
+            )?.[0];
+            return (
+              <ProjectCard
+                key={project.id}
+                project={project}
+                variantOutdated={status?.outdated}
+                variantCurrentRevision={status?.current_revision ?? null}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -194,7 +207,15 @@ export function ProjectsPage() {
   );
 }
 
-function ProjectCard({ project }: { project: ProjectSummary }) {
+function ProjectCard({
+  project,
+  variantOutdated,
+  variantCurrentRevision,
+}: {
+  project: ProjectSummary;
+  variantOutdated?: boolean;
+  variantCurrentRevision?: number | null;
+}) {
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
   const refresh = () => {
@@ -235,6 +256,15 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
               ? `Blueprint: ${project.source.blueprint.name}`
               : `Workflow: ${project.source.segments[0]?.workflow.name ?? 'Unknown'}`}
           </div>
+          {project.source.segments[0]?.variant && (
+            <span
+              className="badge variant-badge"
+              title={project.source.segments[0].variant.diff.summary}
+            >
+              Temporary variant
+              {variantOutdated ? ` · base updated to r${variantCurrentRevision ?? '?'}` : ''}
+            </span>
+          )}
         </div>
         <ProjectStatusBadge status={project.status} />
       </div>

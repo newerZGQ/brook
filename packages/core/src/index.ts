@@ -1,6 +1,7 @@
 export * from './errors.js';
 export * from './fs.js';
 export * from './workflow.js';
+export * from './workflow-variant.js';
 export * from './blueprint.js';
 export * from './builtin-workflow.js';
 export * from './workflow-library.js';

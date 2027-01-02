@@ -30,6 +30,8 @@ import {
   relativeTime,
 } from '../components';
 import type { ProjectResponse } from '../types';
+import { variantBaseStatusFor } from '../types';
+import { SaveVariantButton, VariantDiffPanel } from '../variant-summary';
 
 interface FlowNodeData {
   title: string;
@@ -407,6 +409,9 @@ export function ProjectPage() {
   const canPause = Boolean(meta.started_at) && !paused && !finished;
 
   const sortedEvents = [...(events.data ?? [])].sort((a, b) => b.seq - a.seq).slice(0, 20);
+  const seg0 = meta.source.segments[0];
+  const variant = seg0?.variant;
+  const variantBaseStatus = variantBaseStatusFor(project.data.variant_base_status, meta.id)?.[0];
 
   return (
     <div>
@@ -416,7 +421,16 @@ export function ProjectPage() {
         subtitle={
           meta.source.blueprint
             ? <>Blueprint: {meta.source.blueprint.name}</>
-            : <>Workflow: {meta.source.segments[0]?.workflow.name ?? 'Unknown'}</>
+            : variant && seg0
+              ? (
+                <>
+                  Temporary variant (based on {seg0.workflow.name} r{seg0.workflow.revision})
+                  {variantBaseStatus?.outdated
+                    ? ` · base updated to r${variantBaseStatus.current_revision}`
+                    : ''}
+                </>
+              )
+              : <>Workflow: {meta.source.segments[0]?.workflow.name ?? 'Unknown'}</>
         }
         actions={
           <>
@@ -466,6 +480,20 @@ export function ProjectPage() {
           </>
         }
       />
+      {variant && seg0 && (
+        <div className="variant-section">
+          <VariantDiffPanel
+            diff={variant.diff}
+            validation={variant.validation}
+            gateAffected={variant.gate_affected}
+          />
+          <SaveVariantButton
+            conversationId={variant.conversation_id}
+            variantId={variant.id}
+            baseRef={{ name: seg0.workflow.name, revision: seg0.workflow.revision }}
+          />
+        </div>
+      )}
       {(meta.source.blueprint || meta.source.segments.length > 1) && (
         <div className="muted small" style={{ marginBottom: 12 }}>
           Sources:{' '}

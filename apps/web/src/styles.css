@@ -5242,3 +5242,70 @@ textarea:focus {
 [data-theme='dark'] .react-flow__edge-text {
   fill: var(--text);
 }
+
+/* Temporary workflow variant badges and diff panel */
+.variant-badge {
+  background: var(--indigo-bg);
+  color: var(--primary-ink);
+  border-color: var(--indigo-border);
+  margin-top: 4px;
+}
+
+.variant-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.variant-diff {
+  padding: 10px 12px;
+}
+
+.variant-diff-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.variant-diff-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.variant-diff-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.variant-gate-warning {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border-color: var(--amber-border);
+}
+
+.variant-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.variant-card {
+  padding: 10px 12px;
+}
+
+.variant-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.variant-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}

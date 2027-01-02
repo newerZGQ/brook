@@ -8,6 +8,7 @@ import {
   conversationMessageSchema,
   conversationRecommendationSchema,
   type AgentConversation,
+  type ConversationVariantBadge,
   type ConversationDetail,
   type ConversationMessage,
   type ConversationRecommendation,
@@ -18,6 +19,7 @@ import {
   type CreateConversationInput,
   type RecommendationCandidate,
   type SseEvent,
+  type WorkflowVariantSummary,
 } from '@brook/contracts';
 import {
   AGENT_PROTOCOL_VERSION,
@@ -41,6 +43,7 @@ import {
   agentSkillsDir,
   seedAgentSkills,
 } from './conversation-skills.js';
+import { VariantService } from './variants.js';
 import {
   ConversationToolbox,
   type BrookToolDefinition,
@@ -154,6 +157,7 @@ function conversationRuntimeRank(id: string, adapter: string): number {
  */
 export class ConversationManager {
   readonly toolbox: ConversationToolbox;
+  readonly variants: VariantService;
   private readonly conversationsDir: string;
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastErrors = new Map<string, { code: string; message: string }>();
@@ -162,6 +166,21 @@ export class ConversationManager {
 
   constructor(private readonly options: ConversationManagerOptions) {
     this.conversationsDir = path.join(options.workspaceRoot, 'conversations');
+    this.variants = new VariantService({
+      service: options.service,
+      workspaceRoot: options.workspaceRoot,
+      log: options.log,
+      enqueue: (id, task) => this.enqueueState(id, task),
+      notify: (id) => this.notify(id),
+      readTarget: (id) => this.getTarget(id),
+      setTarget: async (id, input) => {
+        await this.setTarget(id, { kind: input.kind, id: input.id, source: input.source });
+      },
+      conversationDir: (id) => this.conversationDir(id),
+      assertConversation: async (id) => {
+        await this.readMeta(id);
+      },
+    });
     const hooks: ConversationToolboxHooks = {
       resolveTarget: (id) => this.getTarget(id),
       bindTarget: async (id, input) => {
@@ -177,6 +196,18 @@ export class ConversationManager {
       },
       submitRecommendation: (id, input) => this.addRecommendation(id, input),
       recordProject: (id, projectId) => this.addProjectRef(id, projectId),
+      variants: {
+        list: (id) => this.variants.list(id),
+        get: (id, variantId) => this.variants.get(id, variantId),
+        create: (id, input) => this.variants.create(id, input),
+        update: (id, variantId, input) => this.variants.update(id, variantId, input),
+        discard: (id, variantId) => this.variants.discard(id, variantId),
+        saveAsWorkflow: (id, variantId, input) =>
+          this.variants.saveAsWorkflow(id, variantId, input),
+        baseStatusOf: (variant) => this.variants.baseStatusOf(variant),
+        appendUseEvent: (event) => this.variants.appendUseEvent(event),
+        listUseEvents: (filter) => this.variants.listUseEvents(filter),
+      },
     };
     this.toolbox = new ConversationToolbox(
       options.service,
@@ -375,7 +406,11 @@ export class ConversationManager {
     return messages;
   }
 
-  private summary(meta: AgentConversation, messages: ConversationMessage[]): ConversationSummary {
+  private summary(
+    meta: AgentConversation,
+    messages: ConversationMessage[],
+    badges?: ConversationVariantBadge[],
+  ): ConversationSummary {
     return {
       id: meta.id,
       title: deriveTitle(messages),
@@ -390,6 +425,7 @@ export class ConversationManager {
       updated_at: meta.updated_at,
       message_count: messages.length,
       running: this.activeTurns.has(meta.id),
+      ...(badges && badges.length > 0 ? { variants: badges } : {}),
     };
   }
 
@@ -407,7 +443,16 @@ export class ConversationManager {
       if (!conversationIdSchema.safeParse(entry.name).success) continue;
       try {
         const meta = await this.readMeta(entry.name);
-        summaries.push(this.summary(meta, await this.readMessages(entry.name)));
+        let badges: ConversationVariantBadge[] | undefined;
+        try {
+          badges = await this.variants.listBadges(entry.name);
+        } catch (error) {
+          this.options.log?.('skipping unreadable conversation variants', {
+            conversationId: entry.name,
+            error: String((error as Error).message ?? error),
+          });
+        }
+        summaries.push(this.summary(meta, await this.readMessages(entry.name), badges));
       } catch (error) {
         this.options.log?.('skipping unreadable conversation', {
           conversationId: entry.name,
@@ -426,8 +471,20 @@ export class ConversationManager {
     const error = this.lastErrors.get(id);
     const last = messages[messages.length - 1];
     const openRecommendation = currentOpenRecommendation(await this.readRecommendations(id));
+    let variants: WorkflowVariantSummary[] | undefined;
+    try {
+      const list = await this.variants.list(id);
+      if (list.length > 0) variants = list;
+    } catch (listError) {
+      this.options.log?.('failed to read conversation variants', {
+        conversationId: id,
+        error: String((listError as Error).message ?? listError),
+      });
+    }
+    const { variants: _badges, ...base } = this.summary(meta, messages);
     return {
-      ...this.summary(meta, messages),
+      ...base,
+      ...(variants ? { variants } : {}),
       messages,
       open_recommendation: openRecommendation,
       running,
@@ -1012,7 +1069,7 @@ export class ConversationManager {
       '',
       ...(meta.target
         ? [
-            `- This conversation is bound to ${meta.target.kind} \`${meta.target.id}\` (revision ${meta.target.revision}). Use only this target with brook_project_start / brook_create_project. To run a different Workflow or Blueprint, tell the owner which one and why; only after the owner confirms, call brook_bind_target, then start.`,
+            `- This conversation is bound to ${meta.target.kind} \`${meta.target.id}\` (revision ${meta.target.revision}). Use only this target with brook_project_start / brook_create_project. You may create a temporary variant of this bound workflow (brook_workflow_variant) and start the project with its \`variantId\`; you still must not start a Workflow or Blueprint unrelated to the bound target. To run a different Workflow or Blueprint, tell the owner which one and why; only after the owner confirms, call brook_bind_target, then start.`,
           ]
         : [
             '- No Workflow or Blueprint is bound to this conversation yet. brook_project_start and brook_create_project are rejected until a target is bound. Call brook_workflow_candidates, then brook_recommend_workflow so the owner can accept a recommendation.',
@@ -1028,6 +1085,16 @@ export class ConversationManager {
       '- After the owner agrees to a new or changed target, build it with the existing brook tools, validate it, bind it with brook_bind_target (source: generated), then start it with brook_project_start.',
       '- Execution only goes through the bound Workflow or Blueprint: call brook_project_start or brook_create_project with the bound target. Never start a different Workflow or Blueprint without the owner confirming the change and brook_bind_target succeeding first.',
       "- Offer to create and start a project from the recommended Workflow or Blueprint, but wait for the owner's confirmation before creating or starting it unless the owner already asked to execute. Do not create or modify assets merely to make a recommendation.",
+      '',
+      '### Temporary workflow variant vs. save as a new workflow',
+      '',
+      '- A stable, method-level preference (for example "every one of these needs a PRD step but no tech-design step") belongs in the library: save it as a new workflow (a new workflow r1; the base workflow and its agents are never modified).',
+      '- If the same kind of tweak has already come up twice in this conversation or in recent projects, or you expect the next project to need it too, suggest saving it as a new workflow instead of a temporary variant.',
+      '- Use a temporary variant (`brook_workflow_variant`) when only this one request is special: skip a step, add a review step, or change an input requirement for this project only. A variant is never written to the library and creates no library revision.',
+      '- If the change is only valid for this project or repository, use a temporary variant first; save it as a new workflow once it is stable.',
+      '- If you are not sure, ask the owner once, give your default recommendation (a temporary variant — it is reversible and can be saved later), and stop until the owner answers.',
+      '- A change that touches the gate, pass method or loop budget (`pass_method`, `coordinator.gate`, `coordinator.budget`, `loop`, `ai.ask_user_level`) must always be explained to the owner, and you must get an explicit yes and pass `confirmGateChange: true` when starting the project with the variant. Never loosen a gate silently.',
+      '- Whenever you use a temporary variant, your reply must state what changed relative to the base workflow, quoting the server `diff.summary` (never invent it), and tell the owner the variant can be saved as a new workflow later (`brook_save_variant_as_workflow`).',
       '',
       '### Analyze assets before assembling',
       '',

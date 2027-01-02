@@ -454,6 +454,95 @@ Load this before starting a workflow from the conversation (new project or exist
     missing_inputs, append the missing input and retry that agent (brook_project_start with
     projectId and mode retry, or brook_project_action retry with the agent revision). The
     Projects page flow, progress/ and records/ are never modified from here.
+11. Decide temporary variant vs. save as new workflow: a stable method-level preference or a
+    tweak that already came up twice belongs in the library (save as a new workflow); a change
+    only for this one request is a temporary workflow variant of the bound workflow. When you
+    are not sure, ask the owner once, give a default recommendation (a temporary variant), and
+    stop until the owner answers.
+12. To use a variant: call brook_workflow_variant({action:'create', baseWorkflowId, baseRevision,
+    patch}) with only the needed changes (add_agents / remove_agents / add_edges / remove_edges /
+    coordinator / loop / worker / description / agent_overrides). The server validates with the
+    same validator as the library; if it returns an error, stop and report the error, do not
+    create a project. Never write the variant into the library.
+13. Start a project from the variant with brook_project_start({variantId, name, files, ...}).
+    Before that, explain to the owner in your reply what changed relative to the base workflow,
+    quoting the server diff.summary exactly (never invent it). If the variant changes the gate,
+    pass method or loop budget (diff.gate_affected is true), explain the impact, get an explicit
+    yes from the owner, and only then pass confirmGateChange: true.
+14. When the owner wants to keep the change, call brook_save_variant_as_workflow({variantId,
+    name?}) — it creates a new library workflow revision 1 (never modifies the base workflow or
+    its agents) and rebinds the conversation when it is still bound to the base. It is
+    idempotent; saving an already saved variant returns the existing workflow.
+`,
+  },
+  {
+    id: 'brook-workflow-variant',
+    name: 'Temporary workflow variant',
+    description:
+      'When to use a temporary workflow variant, how to create and validate it, start a project from it, and save it as a new workflow.',
+    content: `# Temporary workflow variant
+
+A temporary workflow variant is a one-off change to one concrete revision of a library
+Workflow. It lives in this conversation (<conversation>/variants/<variantId>.yaml), is never
+written to the library and creates no library revision. Execution uses the same frozen
+snapshot and the same validator as a library workflow.
+
+## When to use a variant vs. save as a new workflow
+
+- Stable, method-level preference (for example "these always need a PRD step, never a
+  tech-design step") -> save as a new workflow (a new workflow revision 1; the base workflow
+  and its agents are never modified).
+- Same kind of tweak already happened twice, or you expect the next project to need it ->
+  suggest saving a new workflow instead of a temporary variant.
+- Only this request is special (skip a step, add a review step, change an input requirement for
+  this project only) -> temporary variant.
+- Only valid for this project or repository -> temporary variant first; save it once stable.
+- Not sure -> ask the owner once, recommend a temporary variant by default, and stop until the
+  owner answers.
+- Gate / pass / loop budget changes (pass_method, coordinator.gate, coordinator.budget, loop,
+  ai.ask_user_level) must always be explained to the owner; never loosen a gate silently.
+
+## Tools
+
+- brook_workflow_variant({action:'create', baseWorkflowId, baseRevision?, patch?}) -> creates a
+  variant of one concrete revision of a library workflow. baseRevision must match the current
+  library revision; otherwise the call fails with variant_base_revision_mismatch.
+  patch fields: add_agents[], remove_agents[], add_edges[{from,to}], remove_edges[{from,to}],
+  coordinator{agent?, model?, provider?, reasoningEffort?, maxTokens?, prompt?,
+  timeout_seconds?, budget?, gate?}, loop{count?, budget?} | null, worker | null,
+  description, agent_overrides[{agent_id, inputs?, outputs?, pass_method?, ai?{prompt?,
+  ask_user_level?}}]. agent_overrides replaces the whole override list when given.
+- brook_workflow_variant({action:'update', variantId, patch}) -> changes a draft variant.
+  Saved variants cannot change.
+- brook_workflow_variant({action:'get', variantId}) -> { variant, base_status }.
+- brook_workflow_variant({action:'list'}) -> { variants } (summaries).
+- brook_workflow_variant({action:'discard', variantId}) -> removes the variant file; library
+  and projects are untouched.
+- brook_project_start({variantId, name, files, params, confirmGateChange?}) -> creates the
+  project snapshot from the variant, writes inputs and starts it. The conversation must still
+  be bound to the variant's base workflow. Required entry inputs are computed from the
+  variant-resolved agents.
+- brook_create_project({variantId, name, confirmGateChange?}) -> snapshot only, no start.
+- brook_save_variant_as_workflow({variantId, name?, description?}) -> creates a new library
+  workflow (revision 1) and a new library Agent (revision 1) for every overridden agent. The
+  base workflow and its agents stay byte-identical. Idempotent: saving an already saved variant
+  returns the existing workflow (or saved_workflow_missing when it was deleted).
+- brook_variant_events({baseWorkflowId?, limit?}) -> read-only usage events.
+
+## Reporting and errors
+
+- Always quote the server diff.summary in your reply ("relative to <base> r<revision>: ...").
+  Never describe changes yourself from memory of the patch.
+- diff.gate_affected is computed by the server. When it is true you must explain the gate /
+  pass / loop impact to the owner, get an explicit yes, and then pass confirmGateChange: true;
+  without it the start fails with variant_gate_change_unconfirmed.
+- Validation failures come back with the same error codes as the library validator
+  (cycle_or_invalid_graph, agent_ref_missing, no_entry, gate_max_returns_invalid, ...). Report
+  them and do not create a project.
+- A variant file that is corrupt or missing is treated as not found (variant_not_found). Variants
+  are per-conversation; an id from another conversation does not exist here.
+- Variants disappear when the conversation is deleted; projects created from a variant keep
+  their frozen snapshot and source record (project.source.segments[].variant).
 `,
   },
 ];

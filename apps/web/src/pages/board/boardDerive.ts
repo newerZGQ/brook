@@ -106,6 +106,13 @@ function sourceOf(project: ProjectSummary): { text: string; title: string | null
   const segments = project.source.segments;
   if (segments.length === 0) return { text: 'Workflow: Unknown', title: null };
   const first = segments[0].workflow.name;
+  const variant = segments[0].variant;
+  if (variant) {
+    return {
+      text: `Temporary variant: ${first} r${segments[0].workflow.revision}`,
+      title: variant.diff.summary,
+    };
+  }
   if (segments.length === 1) return { text: `Workflow: ${first}`, title: null };
   return {
     text: `Workflow: ${first} +${segments.length - 1} more`,

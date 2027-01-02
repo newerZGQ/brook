@@ -5,6 +5,7 @@ import { ApiClientError, api, errorMessage } from '../../api';
 import { agentRuntimeIdLabel } from '../../agent-labels';
 import { EmptyState, ErrorBanner, Loading, formatDateTime } from '../../components';
 import { useConversation } from '../../hooks';
+import { VariantSection } from '../../variant-summary';
 import { ConversationMessages } from './ConversationMessages';
 import { RecommendationCard } from './RecommendationCard';
 
@@ -141,6 +142,8 @@ export function ConversationPanel({
       </div>
 
       <ConversationMessages conversation={conversation} />
+
+      <VariantSection conversationId={conversation.id} />
 
       {conversation.open_recommendation ? (
         <RecommendationCard

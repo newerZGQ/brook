@@ -4,6 +4,7 @@ import type {
   ValidationIssue,
   ValidationResult,
   WorkflowAgent,
+  WorkflowVariant,
 } from '@brook/contracts';
 import {
   AppError,
@@ -45,6 +46,9 @@ export interface ProjectStartRequest {
   workflowId?: string;
   blueprintId?: string;
   projectId?: string;
+  variantId?: string;
+  /** Filled by the toolbox from the loaded variant; never supplied by the model. */
+  variantSha256?: string;
   name?: string;
   files: ProjectStartFile[];
   params: ProjectStartParam[];
@@ -53,7 +57,12 @@ export interface ProjectStartRequest {
   note?: string;
   overwrite: boolean;
   acceptUndeclaredPaths: boolean;
+  confirmGateChange?: boolean;
   idempotencyKey?: string;
+}
+
+export interface ProjectStartContext {
+  variant?: WorkflowVariant;
 }
 
 export interface WrittenEntry {
@@ -215,11 +224,19 @@ export function parseProjectStartRequest(args: Record<string, unknown>): Project
   const workflowId = optionalNonEmptyString(args, 'workflowId');
   const blueprintId = optionalNonEmptyString(args, 'blueprintId');
   const projectId = optionalNonEmptyString(args, 'projectId');
-  const targets = [workflowId, blueprintId, projectId].filter(
+  const variantId = optionalNonEmptyString(args, 'variantId');
+  const targets = [workflowId, blueprintId, projectId, variantId].filter(
     (target) => target !== undefined,
   ).length;
   if (targets !== 1) {
-    throw badRequest('provide exactly one of projectId, workflowId or blueprintId');
+    throw badRequest('provide exactly one of projectId, workflowId, blueprintId or variantId');
+  }
+  const confirmGateChange =
+    args.confirmGateChange === undefined
+      ? undefined
+      : optionalBoolean(args, 'confirmGateChange');
+  if (confirmGateChange && !variantId) {
+    throw badRequest('confirmGateChange is only valid with variantId');
   }
   const files = parseFiles(args.files);
   const params = parseParams(args.params);
@@ -271,6 +288,8 @@ export function parseProjectStartRequest(args: Record<string, unknown>): Project
   return {
     ...(workflowId ? { workflowId } : {}),
     ...(blueprintId ? { blueprintId } : {}),
+    ...(variantId ? { variantId } : {}),
+    ...(confirmGateChange !== undefined ? { confirmGateChange } : {}),
     name,
     files,
     params,
@@ -300,7 +319,9 @@ export function projectStartIdempotencyKey(request: ProjectStartRequest): string
     ? { projectId: request.projectId }
     : request.workflowId
       ? { workflowId: request.workflowId }
-      : { blueprintId: request.blueprintId };
+      : request.blueprintId
+        ? { blueprintId: request.blueprintId }
+        : { variantId: request.variantId, variantSha256: request.variantSha256 };
   const files = request.files
     .map((file) => ({ path: pathForKey(file.path), sha256: sha256(file.content) }))
     .sort((a, b) => a.path.localeCompare(b.path) || a.sha256.localeCompare(b.sha256));
@@ -776,14 +797,70 @@ async function buildStartResult(
 async function performCreate(
   service: ProductService,
   request: ProjectStartRequest,
+  context: ProjectStartContext = {},
 ): Promise<ProjectStartResult> {
   const kind: 'workflow' | 'blueprint' = request.workflowId ? 'workflow' : 'blueprint';
-  const id = (request.workflowId ?? request.blueprintId)!;
+  const id = (request.workflowId ?? request.blueprintId ?? request.variantId)!;
   let entryRequirements: EntryInputRequirement[];
   let ruleAgents: RuleAgent[];
   let entryAgents: AgentLike[];
 
-  if (request.workflowId) {
+  if (request.variantId) {
+    const variant = context.variant;
+    if (!variant || variant.id !== request.variantId) {
+      throw new AppError(
+        'business_precondition',
+        `workflow variant not found: ${request.variantId}`,
+        { reason: 'variant_not_found', variantId: request.variantId },
+        422,
+      );
+    }
+    if (variant.diff.gate_affected && request.confirmGateChange !== true) {
+      throw new AppError(
+        'business_precondition',
+        'this variant changes gate / pass / loop semantics; explain the impact to the owner and confirm first',
+        { reason: 'variant_gate_change_unconfirmed', gate_affected: true, diff: variant.diff },
+        422,
+      );
+    }
+    const resolution = await service.resolveWorkflowVariant({
+      base: variant.base,
+      base_definition: variant.base_definition,
+      base_agents: variant.base_agents,
+      definition: variant.definition,
+      agent_overrides: variant.agent_overrides,
+    });
+    if (!resolution.validation.valid || !resolution.diff) {
+      throw new AppError(
+        'business_precondition',
+        'workflow variant is invalid',
+        {
+          reason: 'variant_invalid',
+          errors: resolution.validation.errors,
+          ...(resolution.base_validation.valid ? {} : { base_invalid: true }),
+        },
+        422,
+      );
+    }
+    const contract = entryInputsForAgents(resolution.agents, variant.definition.edges);
+    entryRequirements = contract.entry_inputs;
+    ruleAgents = resolution.agents.map((agent) => ({
+      id: agent.id,
+      title: agent.name,
+      inputs: agent.inputs,
+      ...(agent.string_params ? { string_params: agent.string_params } : {}),
+    }));
+    const entryIds = new Set(contract.entry_agents.map((entry) => entry.agent_id));
+    entryAgents = resolution.agents
+      .filter((agent) => entryIds.has(agent.id))
+      .map((agent) => ({
+        id: agent.id,
+        title: agent.name,
+        inputs: agent.inputs,
+        ...(agent.string_params ? { string_params: agent.string_params } : {}),
+        ...(agent.ai ? { ai: agent.ai } : {}),
+      }));
+  } else if (request.workflowId) {
     const workflows = await service.listWorkflows();
     const summary = workflows.find((workflow) => workflow.id === request.workflowId);
     if (!summary) {
@@ -894,12 +971,30 @@ async function performCreate(
     await service.checkAgentHealth(agent.ai);
   }
 
-  const snapshot = await service.createProject({
-    name: request.name!,
-    ...(request.workflowId
-      ? { workflowId: request.workflowId }
-      : { blueprintId: request.blueprintId! }),
-  });
+  const vary = context.variant;
+  const snapshot = request.variantId
+    ? await service.createProjectFromVariant({
+        name: request.name!,
+        variant: {
+          base: vary!.base,
+          base_definition: vary!.base_definition,
+          base_agents: vary!.base_agents,
+          definition: vary!.definition,
+          agent_overrides: vary!.agent_overrides,
+          conversation_id: vary!.conversation_id,
+          variant_id: vary!.id,
+          diff: vary!.diff,
+          validation: vary!.validation,
+          owner_confirmed: request.confirmGateChange === true,
+          created_at: vary!.created_at,
+        },
+      })
+    : await service.createProject({
+        name: request.name!,
+        ...(request.workflowId
+          ? { workflowId: request.workflowId }
+          : { blueprintId: request.blueprintId! }),
+      });
   const projectId = snapshot.project.id;
   const route = `/projects/${projectId}`;
   const written: WrittenEntry[] = [];
@@ -1213,7 +1308,8 @@ async function performExisting(
 export async function runProjectStart(
   service: ProductService,
   request: ProjectStartRequest,
+  context: ProjectStartContext = {},
 ): Promise<ProjectStartResult> {
   if (request.projectId) return performExisting(service, request);
-  return performCreate(service, request);
+  return performCreate(service, request, context);
 }

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { blueprintRefSchema } from './blueprint.js';
-import { workflowRefSchema } from './workflow.js';
+import { validationResultSchema, workflowRefSchema } from './workflow.js';
 import { projectMcpSnapshotSchema } from './mcp.js';
+import { variantBaseStatusSchema, workflowVariantDiffSchema } from './variant.js';
 
 export const ownerSchema = z.object({
   id: z.string().min(1),
@@ -9,9 +10,23 @@ export const ownerSchema = z.object({
 });
 export type Owner = z.infer<typeof ownerSchema>;
 
+/** Frozen record of the temporary workflow variant a project was created from. */
+export const projectSourceVariantSchema = z.object({
+  id: z.string(),
+  conversation_id: z.string(),
+  /** Difference summary frozen at project creation (same shape as the variant file). */
+  diff: workflowVariantDiffSchema,
+  validation: validationResultSchema,
+  gate_affected: z.boolean(),
+  owner_confirmed: z.boolean(),
+  created_at: z.string(),
+});
+export type ProjectSourceVariant = z.infer<typeof projectSourceVariantSchema>;
+
 export const projectSourceSegmentSchema = z.object({
   key: z.string().min(1),
   workflow: workflowRefSchema,
+  variant: projectSourceVariantSchema.optional(),
 });
 export type ProjectSourceSegment = z.infer<typeof projectSourceSegmentSchema>;
 
@@ -20,6 +35,16 @@ export const projectSourceSchema = z.object({
   segments: z.array(projectSourceSegmentSchema).default([]),
 });
 export type ProjectSource = z.infer<typeof projectSourceSchema>;
+
+/**
+ * Project-response map of variant base drift status, keyed by project id.
+ * Shared by GET /api/projects and GET /api/projects/:id (same type, same shape).
+ */
+export const projectVariantBaseStatusMapSchema = z.record(
+  z.string(),
+  z.array(variantBaseStatusSchema),
+);
+export type ProjectVariantBaseStatusMap = z.infer<typeof projectVariantBaseStatusMapSchema>;
 
 export const projectSkillSnapshotSchema = z.object({
   id: z.string().min(1),

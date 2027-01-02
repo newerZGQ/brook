@@ -32,6 +32,7 @@ import {
   setCurrentWorkspaceBodySchema,
   rejectBodySchema,
   retryBodySchema,
+  saveVariantAsWorkflowBodySchema,
   updateCommentBodySchema,
   updateAppDataLocationSchema,
   writeFileBodySchema,
@@ -41,6 +42,7 @@ import {
   triggerActivityViewSchema,
   triggerActivityOrderSchema,
   type SseEvent,
+  type ProjectVariantBaseStatusMap,
 } from '@brook/contracts';
 import {
   AppError,
@@ -860,6 +862,64 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return conversations.dismissRecommendation(id, recommendationId);
   });
 
+  // ---------------------------------------------------------------------------
+  // Temporary workflow variants (session-scoped; never written to the library)
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/conversations/:id/variants', async (req) => {
+    const { conversations } = rt(req);
+    const { id } = req.params as { id: string };
+    return { conversation_id: id, variants: await conversations.variants.list(id) };
+  });
+
+  app.get('/api/conversations/:id/variants/:variantId', async (req) => {
+    const { conversations } = rt(req);
+    const { id, variantId } = req.params as { id: string; variantId: string };
+    const variant = await conversations.variants.get(id, variantId);
+    const base_status = await conversations.variants.baseStatusOf(variant);
+    return { variant, base_status };
+  });
+
+  app.post(
+    '/api/conversations/:id/variants/:variantId/save-as-workflow',
+    async (req) => {
+      const { conversations } = rt(req);
+      const { id, variantId } = req.params as { id: string; variantId: string };
+      const body = saveVariantAsWorkflowBodySchema.parse(req.body ?? {});
+      return conversations.variants.saveAsWorkflow(id, variantId, body);
+    },
+  );
+
+  app.delete('/api/conversations/:id/variants/:variantId', async (req) => {
+    const { conversations } = rt(req);
+    const { id, variantId } = req.params as { id: string; variantId: string };
+    await conversations.variants.discard(id, variantId);
+    return { deleted: true, variant_id: variantId };
+  });
+
+  app.get('/api/variant-events', async (req) => {
+    const { conversations } = rt(req);
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const baseId =
+      typeof query.baseId === 'string' && query.baseId.trim()
+        ? query.baseId.trim()
+        : undefined;
+    let limit: number | undefined;
+    if (query.limit !== undefined && query.limit !== '') {
+      const parsed = Number(query.limit);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+        throw new AppError('bad_request', 'limit must be an integer between 1 and 100', undefined, 400);
+      }
+      limit = parsed;
+    }
+    return {
+      events: await conversations.variants.listUseEvents({
+        ...(baseId ? { baseId } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    };
+  });
+
 
   // ---------------------------------------------------------------------------
   // Triggers
@@ -999,14 +1059,40 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   });
 
   app.get('/api/projects', async (req) => {
-    const { service } = rt(req);
-    return { projects: await service.listProjects() };
+    const { service, conversations } = rt(req);
+    const projects = await service.listProjects();
+    const withVariants = projects.filter((project) =>
+      project.source.segments.some((segment) => segment.variant),
+    );
+    if (withVariants.length === 0) return { projects };
+    const refs = await service.listWorkflowRefs();
+    const variant_base_status: ProjectVariantBaseStatusMap = {};
+    for (const project of withVariants) {
+      variant_base_status[project.id] =
+        await conversations.variants.projectVariantBaseStatus(project.source, refs);
+    }
+    return { projects, variant_base_status };
   });
 
   app.get('/api/projects/:id', async (req) => {
-    const { service } = rt(req);
+    const { service, conversations } = rt(req);
     const { id } = req.params as { id: string };
-    return projectResponse(service.getProjectSnapshot(id));
+    const snapshot = service.getProjectSnapshot(id);
+    const response = projectResponse(snapshot);
+    const variantSegments = snapshot.project.source.segments.filter(
+      (segment) => segment.variant,
+    );
+    if (variantSegments.length === 0) return response;
+    const refs = await service.listWorkflowRefs();
+    return {
+      ...response,
+      variant_base_status: {
+        [snapshot.project.id]: await conversations.variants.projectVariantBaseStatus(
+          snapshot.project.source,
+          refs,
+        ),
+      },
+    };
   });
 
   app.post('/api/projects/:id/start', async (req) => {

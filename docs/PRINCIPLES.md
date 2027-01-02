@@ -119,6 +119,11 @@
   notifications/           # 可选外部通知（默认关闭；首次启用产生记录时创建）；多工作区下位于 <app-data>/workspaces/<id>/
     deliveries.jsonl       # 投递记录（追加式，仅元数据，不含通知正文/凭证）
     state.json             # 运行期状态（首次观察时间、对账时间）
+  variants/                # 临时工作流变体的使用事件（首次使用时创建）
+    events.jsonl           # 追加式变体事件（只有 id / 摘要 / 时间，不含凭据或文件内容）
+  conversations/<conversation-id>/   # 会话数据
+    conversation.yaml / messages.jsonl / recommendations.jsonl / target_history.jsonl
+    variants/<variant-id>.yaml       # 临时工作流变体（workflow-variant/v1；随会话删除，不进库、不产生库 revision）
 ```
 
 ### 3.2 项目级数据（`<project>/`）
@@ -151,6 +156,7 @@
 - 只有 `workspace/records/` 是系统保留路径；节点输入和工作区文件可以使用任意工作区相对路径。
 - 编辑库之间只存引用：节点引用 Skill 和 MCP server，工作流引用节点，蓝图引用工作流；被引用对象在编辑处共享同一份定义。
 - 项目创建时把引用链解析为完整的 `progress/workflow.yaml`，并把用到的 Skill 复制到 `progress/skills/`、MCP 连接复制到 `progress/mcp-servers/`，记录摘要；后续库编辑不影响已有项目，外部改动流程副本会被检测为配置损坏。
+- 临时工作流变体（`workflow-variant/v1`）只存在会话目录 `conversations/<id>/variants/`，不写 `workflows/` / `agents/`，不产生库 revision；用它创建项目时冻结进 `progress/workflow.yaml`，来源记录在 `project.yaml` 的 `source.segments[].variant`（`segments[].workflow` 仍是基准 ref）。只有显式「保存为新工作流」才新增库文件（新工作流 r1；被覆盖的 Agent 新建为库 Agent r1，原 Agent 与基准工作流不变）。
 
 ---
 

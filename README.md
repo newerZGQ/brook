@@ -84,6 +84,17 @@ runtime profiles; `docs/` and `docs-site/` hold the documentation sources.
   reach the conversation's own workspace and share the `/api/triggers` schemas, revisions and
   error semantics. The tools have no built-in confirmation step: a delete or pause applies in
   one call and cannot be undone, so the assistant asks the owner in the conversation first.
+- **Temporary workflow variants.** For a one-off change to a library Workflow (add or remove an
+  agent or edge, patch the coordinator/loop/worker, override an Agent's `inputs`/`outputs`/
+  `pass_method`/`ai.prompt`/`ai.ask_user_level`) the assistant can create a session-scoped
+  variant with `brook_workflow_variant`. It is validated by the same validator as the library,
+  lives only in `conversations/<id>/variants/<variantId>.yaml`, never creates a library
+  revision, and can start a project directly (`brook_project_start` with `variantId`). The
+  project source records the base workflow plus the server-computed diff
+  (`source.segments[].variant`). Gate / pass / loop changes (`gate_affected`) require an
+  explicit `confirmGateChange: true` after explaining the impact. A variant can later be saved
+  as a new library workflow revision 1 (`brook_save_variant_as_workflow`; overridden Agents are
+  created as new library Agents r1, the base workflow and its Agents are never modified).
 - **Owner attention in one place.** An Inbox lists everything that needs the owner, and optional
   external notifications (off by default, e.g. QQ email) send one-way alerts with a deep link
   back to Brook.

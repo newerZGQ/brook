@@ -30,6 +30,15 @@ export const createProjectSchema = z.object({
 });
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 
+/** Body of POST /api/conversations/:id/variants/:variantId/save-as-workflow. */
+export const saveVariantAsWorkflowBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    description: z.string().trim().min(1).max(2000).optional(),
+  })
+  .strict();
+export type SaveVariantAsWorkflowInput = z.infer<typeof saveVariantAsWorkflowBodySchema>;
+
 export const actionBodySchema = z.object({}).strict();
 
 /**
