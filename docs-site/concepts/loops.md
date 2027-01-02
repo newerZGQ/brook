@@ -6,7 +6,9 @@ source: docs/README-FULL.md#workflow-level-loops
 # Workflow-level loops
 
 A workflow definition may set `loop: { count, budget? }`. `count` is a positive integer
-up to 1000; omitting `loop` means one execution. The whole workflow segment runs `count`
+with a default upper limit of 1000, which can be raised with `workflow.maxLoopCount` in the
+workspace `config.yaml` (hard upper limit 1,000,000); omitting `loop` means one execution.
+The whole workflow segment runs `count`
 times. Every agent, including owner gates, reruns on every iteration; workspace files are
 shared across iterations, and an attempt prompt includes its iteration number and count.
 Agent `round` remains an execution counter and keeps increasing.

@@ -124,6 +124,15 @@ export const aiSettingsUpdateSchema = z
   .strict();
 export type AiSettingsUpdate = z.infer<typeof aiSettingsUpdateSchema>;
 
+/**
+ * Read-only workspace workflow settings. Returns the effective
+ * `workflow.maxLoopCount` (default `DEFAULT_MAX_LOOP_COUNT`).
+ */
+export const workflowSettingsSchema = z.object({
+  maxLoopCount: z.number().int().positive(),
+});
+export type WorkflowSettings = z.infer<typeof workflowSettingsSchema>;
+
 /** Application-level environment variables (secrets are masked by the API). */
 export const environmentSettingsSchema = z.object({
   env: environmentVariablesSchema,

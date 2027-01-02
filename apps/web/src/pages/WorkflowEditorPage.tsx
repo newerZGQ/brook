@@ -37,6 +37,7 @@ import {
   useAgents,
   useRuntimes,
   useWorkflow,
+  useWorkflowSettings,
   useWorkerPresets,
   useWorkers,
 } from '../hooks';
@@ -121,10 +122,16 @@ export function WorkflowEditorPage() {
   const agentsQuery = useAgents();
   const workersQuery = useWorkers();
   const workerPresetsQuery = useWorkerPresets();
+  const workflowSettingsQuery = useWorkflowSettings();
   const queryClient = useQueryClient();
   const narrowLayout = useMediaQuery('(max-width: 760px)');
   const resolvedTheme = useResolvedTheme();
   const graphColors = useMemo(() => flowGraphColors(resolvedTheme), [resolvedTheme]);
+  const configuredMaxLoopCount = workflowSettingsQuery.data?.maxLoopCount;
+  const maxLoopCount =
+    typeof configuredMaxLoopCount === 'number' && configuredMaxLoopCount > 0
+      ? configuredMaxLoopCount
+      : MAX_LOOP_COUNT;
 
   const [draft, setDraft] = useState<WorkflowLibraryEntry | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -608,17 +615,17 @@ export function WorkflowEditorPage() {
                 </p>
                 <Field
                   label="Loop count"
-                  hint={`Integer from 1 to ${MAX_LOOP_COUNT}. The loop starts when the project starts.`}
+                  hint={`Integer from 1 to ${maxLoopCount}. The loop starts when the project starts.`}
                 >
                   <input
                     type="number"
                     min={1}
-                    max={MAX_LOOP_COUNT}
+                    max={maxLoopCount}
                     value={draft.loop?.count ?? 1}
                     onChange={(event) =>
                       updateLoop({
                         count: Math.min(
-                          MAX_LOOP_COUNT,
+                          maxLoopCount,
                           Math.max(1, Math.floor(Number(event.target.value)) || 1),
                         ),
                       })

@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import {
+  DEFAULT_MAX_LOOP_COUNT,
   appConfigSchema,
   legacyAppConfigSchema,
   workspaceConfigSchema,
@@ -193,6 +194,7 @@ export function defaultWorkspaceConfig(_workspaceId?: string): WorkspaceConfig {
     environment: {},
     assistant: { runtime: '', model: '', provider: '', reasoningEffort: '' },
     ai: { concurrency: 1 },
+    workflow: { maxLoopCount: DEFAULT_MAX_LOOP_COUNT },
     paths: { ...DEFAULT_WORKSPACE_PATH_KEYS },
   });
 }
@@ -487,6 +489,7 @@ export function mergeWorkspaceRuntimeConfig(args: MergeArgs): RuntimeConfig {
         ? { maxConcurrency: deployment.ai.maxConcurrency }
         : {}),
     },
+    workflow: { maxLoopCount: workspace.workflow.maxLoopCount },
     paths,
     workspaceId,
     workspaceRoot: path.resolve(workspaceRoot),
@@ -530,6 +533,7 @@ export function defaultAppConfig(appDataDir: string): AppConfig {
     context: { prompt: '', paths: [] },
     assistant: { runtime: '', model: '', provider: '', reasoningEffort: '' },
     ai: { concurrency: 1 },
+    workflow: { maxLoopCount: DEFAULT_MAX_LOOP_COUNT },
     notifications: defaultNotificationsConfig(),
     paths: {
       workflows: path.join(resolved, 'workflows'),

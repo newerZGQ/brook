@@ -321,10 +321,11 @@ Load this before creating or editing a Workflow.
   "code-implementer must fix I-1..I-3 in artifacts/code-review.md"). Keep return points
   before side-effect nodes (commit, publish) because a return re-runs the target and every
   downstream Agent.
-- A Workflow may carry \`loop: { count, budget? }\`. Count is a positive integer up to 1000
-  (default 1). Every Agent, including owner gates, reruns each iteration; a Blueprint
-  handoff releases only after the final iteration passes. \`budget\` optionally caps total
-  coordinator calls/tokens across all iterations.
+- A Workflow may carry \`loop: { count, budget? }\`. Count is a positive integer (default 1)
+  whose effective upper limit is the workspace \`config.yaml\` \`workflow.maxLoopCount\`
+  (default 1000, hard cap 1,000,000). Every Agent, including owner gates, reruns each
+  iteration; a Blueprint handoff releases only after the final iteration passes. \`budget\`
+  optionally caps total coordinator calls/tokens across all iterations.
 - In a Blueprint, each referenced Workflow loops independently before its handoffs release.
   A Blueprint has no loop of its own.
 - Read the Workflow with brook_get (kind workflows). Modify the \`workflow\` object from the
