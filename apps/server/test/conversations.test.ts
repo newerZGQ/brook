@@ -370,6 +370,13 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('## Core functions');
     expect(systemPrompt).toContain('Maintain Brook assets');
     expect(systemPrompt).toContain('Recommend or assemble a workflow');
+    expect(systemPrompt).toContain('### Change code only through a workflow');
+    expect(systemPrompt).toContain('quick-change');
+    expect(systemPrompt).toContain('inputs/change-request.md');
+    expect(systemPrompt).toContain('do not switch or create branches');
+    expect(systemPrompt).toContain('do not create Git worktrees');
+    expect(systemPrompt).toContain('do not run git commit, push, rebase');
+    expect(systemPrompt).toContain('Never fix it yourself in the conversation');
     expect(systemPrompt).toContain('### Recommend a suitable workflow proactively');
     expect(systemPrompt).toContain('Proactively name the best fit');
     expect(systemPrompt).toContain(

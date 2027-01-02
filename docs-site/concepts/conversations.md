@@ -99,6 +99,12 @@ Conversation storage is deliberately small:
   boundary. MVP has no server-enforced confirmation UI — the guides ask the agent to confirm
   destructive actions with the owner in the conversation, while validation, revisions,
   retry/coordinator gates, and state-machine rules are enforced server-side.
+- **Conversations never change repository code or Git state.** The system prompt and the
+  core guide forbid switching or creating branches, creating Git worktrees, editing files
+  under the shared Context paths, and running commit, push, rebase or any other write Git
+  command from the conversation — even when the analysis shows the change is trivial. The
+  analyzed change always goes through a workflow; a small, already-analyzed change uses the
+  `quick-change` workflow with its `inputs/change-request.md` change request.
 - **UI messages only.** The Agent drawer is mounted at the app shell, so it remains available
   on every page. It picks a conversation from the selector, creates a new one, shows the
   final message transcript, polls while `running`, and offers Send / Stop. It does not show
