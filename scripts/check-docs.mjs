@@ -10,11 +10,12 @@
 //   E-PARITY-LINKS, E-PARITY-IMAGES, E-PARITY-SWITCHER, E-MAPPING,
 //   E-MAPPING-PREAMBLE, E-SIDEBAR-COVERAGE, E-LOCALE-MIRROR, E-BLACKLIST,
 //   E-SOURCE, E-ASSET-SYNC, E-BADGE, E-MERMAID-FENCE, E-FACT-STATES,
-//   E-NO-VERSION, W-TABLE, W-EXTERNAL, W-RULE-INACTIVE.
+//   E-NO-VERSION, E-WORKFLOW-YAML, W-TABLE, W-EXTERNAL, W-RULE-INACTIVE.
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { collectWorkflowYamlProblems } from './check-docs-yaml.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -799,6 +800,32 @@ if (exists(overviewImg) && exists(boardImg)) {
   }
 } else {
   inactiveRule('E-ASSET-SYNC', 'docs-site/public/screenshots/overview.png')
+}
+
+// ---------------------------------------------------------------------------
+// E-WORKFLOW-YAML: .github/workflows/*.yml must parse as YAML
+// A workflow file a YAML parser rejects never creates any job (the run fails with
+// `jobs total = 0`), so syntax errors are caught here instead of on push to main.
+// ---------------------------------------------------------------------------
+const workflowsDir = path.join(ROOT, '.github', 'workflows')
+const workflowFiles = exists(workflowsDir)
+  ? fs
+      .readdirSync(workflowsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.ya?ml$/i.test(entry.name))
+      .map((entry) => entry.name)
+      .sort()
+  : []
+if (workflowFiles.length === 0) {
+  inactiveRule('E-WORKFLOW-YAML', '.github/workflows/*.yml')
+} else {
+  for (const entry of collectWorkflowYamlProblems(ROOT)) {
+    problem(
+      entry.file,
+      entry.line,
+      'E-WORKFLOW-YAML',
+      `workflow file is not valid YAML: ${entry.message} (line ${entry.line}, column ${entry.column})`,
+    )
+  }
 }
 
 // ---------------------------------------------------------------------------
