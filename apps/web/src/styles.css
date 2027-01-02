@@ -4147,6 +4147,7 @@ textarea:focus {
 .board-livebar-right {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
 }
 
 .board-conn {
@@ -4534,7 +4535,10 @@ textarea:focus {
     align-items: center;
     justify-content: flex-end;
     gap: var(--space-2);
-    margin-bottom: var(--space-2);
+    /* The narrow header carries no visible content once its actions move into
+       the live card (h1 is sr-only, subtitle hidden), so it must not add a
+       blank band above the first card. */
+    margin-bottom: 0;
   }
 
   .board-page .page-header h1 {
@@ -4570,6 +4574,9 @@ textarea:focus {
 
   .board-page .board-livebar-right {
     width: 100%;
+    /* Actions sit on the same row as the Reduce motion pill; never wrap them
+       onto an extra row that would add height to the live bar. */
+    flex-wrap: nowrap;
   }
 
   .board-page .board-toolbar {

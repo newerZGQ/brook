@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { InboxItem, InboxItemKind } from '@brook/contracts';
 import { Loading, EmptyState, PageHeader } from '../../components';
-import { useInbox, useProjects } from '../../hooks';
+import { useInbox, useMediaQuery, useProjects } from '../../hooks';
 import { IconButton, PauseIcon, PlayIcon, RefreshIcon } from '../../icons';
 import { useStreamStatus } from '../../streamStatus';
 import type { ProjectSummary } from '../../types';
@@ -45,6 +45,11 @@ export function BoardPage() {
   const inboxQuery = useInbox();
   const stream = useStreamStatus();
   const motion = useBoardMotion();
+  // Narrow layouts move the two page actions into the live card, so the top of
+  // the page is not an actions-only row. The buttons are rendered exactly once:
+  // in the live card when it exists, otherwise (loading / fatal error) they stay
+  // in the header so Refresh and Resume never disappear.
+  const narrowLayout = useMediaQuery('(max-width: 760px)');
 
   const [selectedBucket, setSelectedBucket] = useState<BoardBucket | null>(null);
   const [search, setSearch] = useState('');
@@ -177,29 +182,33 @@ export function BoardPage() {
     setDismissedTokens((current) => ({ ...current, [key]: token }));
   };
 
+  // The two page actions exist once; narrow layouts only relocate them.
+  const pageControls = (
+    <>
+      <IconButton
+        label="Refresh"
+        title="Reload data"
+        icon={<RefreshIcon />}
+        loading={projectsQuery.isFetching}
+        onClick={handleRefresh}
+      />
+      <IconButton
+        label={frozen ? 'Resume live updates' : 'Pause live updates'}
+        title={frozen ? 'Resume live updates' : 'Pause live updates'}
+        icon={frozen ? <PlayIcon /> : <PauseIcon />}
+        disabled={freezeDisabled}
+        onClick={handleToggleFreeze}
+      />
+    </>
+  );
+  const controlsInLiveBar = narrowLayout && showData;
+
   return (
     <div className="board-page" data-motion={motion.reduced ? 'reduced' : undefined}>
       <PageHeader
         title="Board"
         subtitle="Live status of every project."
-        actions={
-          <>
-            <IconButton
-              label="Refresh"
-              title="Reload data"
-              icon={<RefreshIcon />}
-              loading={projectsQuery.isFetching}
-              onClick={handleRefresh}
-            />
-            <IconButton
-              label={frozen ? 'Resume live updates' : 'Pause live updates'}
-              title={frozen ? 'Resume live updates' : 'Pause live updates'}
-              icon={frozen ? <PlayIcon /> : <PauseIcon />}
-              disabled={freezeDisabled}
-              onClick={handleToggleFreeze}
-            />
-          </>
-        }
+        actions={controlsInLiveBar ? undefined : pageControls}
       />
 
       {pageLoading ? null : (
@@ -230,6 +239,7 @@ export function BoardPage() {
           frozen={frozen}
           motion={motion}
           announcement={announcement}
+          controls={controlsInLiveBar ? pageControls : undefined}
         />
       ) : null}
 

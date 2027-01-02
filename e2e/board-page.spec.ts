@@ -570,3 +570,66 @@ test('every interactive control on the 390px board meets the 44px touch target',
     expect(box.width, box.label).toBeGreaterThanOrEqual(43.5);
   }
 });
+
+test('on a 390px board the two page actions live in the live card, not the header', async ({
+  page,
+}) => {
+  await mockBoard(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/board');
+  await expect(page.locator('.board-row')).toHaveCount(7);
+
+  // No actions-only row above the live card: the narrow header renders none.
+  await expect(page.locator('.page-actions')).toHaveCount(0);
+
+  const right = page.locator('.board-livebar-right');
+  const refresh = right.getByRole('button', { name: 'Refresh', exact: true });
+  const pause = right.getByRole('button', { name: 'Pause live updates' });
+  await expect(refresh).toBeVisible();
+  await expect(pause).toBeVisible();
+
+  // Each action exists once on the page (no duplicate for screen readers).
+  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Pause live updates' })).toHaveCount(1);
+
+  // Same row as the Reduce motion pill, in the order pill → Refresh → Pause.
+  const pillBox = await right.getByRole('button', { name: 'Reduce motion' }).boundingBox();
+  const refreshBox = await refresh.boundingBox();
+  const pauseBox = await pause.boundingBox();
+  expect(pillBox && refreshBox && pauseBox).toBeTruthy();
+  const centers = [pillBox!, refreshBox!, pauseBox!].map((box) => box.y + box.height / 2);
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(4);
+  expect(refreshBox!.x).toBeGreaterThanOrEqual(pillBox!.x + pillBox!.width);
+  expect(pauseBox!.x).toBeGreaterThanOrEqual(refreshBox!.x + refreshBox!.width - 1);
+
+  // The live card is the first visible block: the empty narrow header adds no band.
+  const livebarBox = await page.locator('.board-livebar').boundingBox();
+  const pageBox = await page.locator('.board-page').boundingBox();
+  expect(livebarBox!.y - pageBox!.y).toBeLessThanOrEqual(20);
+
+  // The relocated controls still work: pause freezes, resume restores, refresh refetches.
+  await pause.click();
+  const resume = right.getByRole('button', { name: 'Resume live updates' });
+  await expect(resume).toBeVisible();
+  await resume.click();
+  await expect(right.getByRole('button', { name: 'Pause live updates' })).toBeVisible();
+  await refresh.click();
+});
+
+test('on a 390px board without data the two page actions fall back to the header', async ({
+  page,
+}) => {
+  // Never fulfil /api/projects so the board stays in its first-load state.
+  await page.route('**/api/projects', () => {});
+  await page.route('**/api/inbox', (route) => route.fulfill({ json: inboxPayload([]) }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/board');
+
+  await expect(page.locator('.board-page .loading-spinner')).toBeVisible();
+  await expect(page.locator('.board-livebar')).toHaveCount(0);
+  const actions = page.locator('.page-actions');
+  await expect(actions.locator('.icon-button')).toHaveCount(2);
+  await expect(actions.locator('button[aria-label="Refresh"]')).toBeVisible();
+  await expect(actions.locator('button[aria-label="Pause live updates"]')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(1);
+});
