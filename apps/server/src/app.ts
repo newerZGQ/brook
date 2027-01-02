@@ -797,11 +797,6 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     return service.updateAiSettings(body);
   });
 
-  app.get('/api/workflow-settings', async (req) => {
-    const { service } = rt(req);
-    return service.workflowSettings();
-  });
-
   // ---------------------------------------------------------------------------
   // Agent conversations (lightweight: session pointer + UI message mirror)
   // ---------------------------------------------------------------------------

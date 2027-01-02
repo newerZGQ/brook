@@ -19,7 +19,6 @@ import type {
   CoordinatorGate,
   CoordinatorSpec,
   LoopBudget,
-  LoopSpec,
   AgentSummary,
   ValidationIssue,
   ValidationResult,
@@ -28,7 +27,6 @@ import type {
 import {
   DEFAULT_GATE_MAX_RETURNS,
   MAX_GATE_RETURNS,
-  MAX_LOOP_COUNT,
 } from '@brook/contracts';
 import { api, errorMessage } from '../api';
 import { agentAdapterLabel } from '../agent-labels';
@@ -37,7 +35,6 @@ import {
   useAgents,
   useRuntimes,
   useWorkflow,
-  useWorkflowSettings,
   useWorkerPresets,
   useWorkers,
 } from '../hooks';
@@ -49,6 +46,50 @@ interface WorkflowFlowData {
   passMethod: string;
   automation: string | null;
   selected: boolean;
+}
+
+/**
+ * Loop block of a workflow draft. `draft.loop` being present means the workflow
+ * is allowed to loop; `count` (the loop's upper limit of iterations) stays
+ * empty until the owner fills it in.
+ */
+export interface LoopDraft {
+  count?: number;
+  budget?: LoopBudget;
+}
+
+/** Editable workflow: the loop may be half-filled while the owner edits it. */
+export type WorkflowDraft = Omit<WorkflowLibraryEntry, 'loop'> & { loop?: LoopDraft };
+
+export const LOOP_COUNT_REQUIRED_ERROR = 'Loop count is required when looping is allowed';
+export const LOOP_COUNT_POSITIVE_ERROR = 'Loop count must be a positive integer';
+
+/** Field error for the Loop block, or `null` when the loop draft is acceptable. */
+export function loopDraftIssue(loop: LoopDraft | undefined): string | null {
+  if (!loop) return null;
+  if (loop.count === undefined || Number.isNaN(loop.count)) return LOOP_COUNT_REQUIRED_ERROR;
+  if (!Number.isInteger(loop.count) || loop.count < 1) return LOOP_COUNT_POSITIVE_ERROR;
+  return null;
+}
+
+/** Read-only summary shown in the workflow configuration card. */
+export function loopSummary(loop: LoopDraft | undefined): string {
+  if (!loop) return 'Loop: not allowed';
+  const count = loop.count;
+  if (count === undefined || !Number.isInteger(count) || count < 1) {
+    return 'Loop: allowed · loop count required';
+  }
+  return `Loop: allowed · up to ${count} iteration${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * Save/validate payload: omit `loop` when looping is not allowed and never
+ * send a loop without its count.
+ */
+export function workflowPayloadFromDraft(draft: WorkflowDraft): WorkflowLibraryEntry {
+  const { loop, ...rest } = draft;
+  if (!loop || loop.count === undefined) return rest;
+  return { ...rest, loop: { ...loop, count: loop.count } };
 }
 
 function WorkflowFlowAgent({ data }: NodeProps<WorkflowFlowData>) {
@@ -66,7 +107,7 @@ function WorkflowFlowAgent({ data }: NodeProps<WorkflowFlowData>) {
 const nodeTypes = { workflow: WorkflowFlowAgent };
 
 function autoLayout(
-  workflow: WorkflowLibraryEntry,
+  workflow: Pick<WorkflowLibraryEntry, 'agents' | 'edges'>,
   vertical: boolean,
 ): Record<string, { x: number; y: number }> {
   const ids = workflow.agents;
@@ -122,18 +163,12 @@ export function WorkflowEditorPage() {
   const agentsQuery = useAgents();
   const workersQuery = useWorkers();
   const workerPresetsQuery = useWorkerPresets();
-  const workflowSettingsQuery = useWorkflowSettings();
   const queryClient = useQueryClient();
   const narrowLayout = useMediaQuery('(max-width: 760px)');
   const resolvedTheme = useResolvedTheme();
   const graphColors = useMemo(() => flowGraphColors(resolvedTheme), [resolvedTheme]);
-  const configuredMaxLoopCount = workflowSettingsQuery.data?.maxLoopCount;
-  const maxLoopCount =
-    typeof configuredMaxLoopCount === 'number' && configuredMaxLoopCount > 0
-      ? configuredMaxLoopCount
-      : MAX_LOOP_COUNT;
 
-  const [draft, setDraft] = useState<WorkflowLibraryEntry | null>(null);
+  const [draft, setDraft] = useState<WorkflowDraft | null>(null);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
@@ -146,6 +181,8 @@ export function WorkflowEditorPage() {
   const [flowKey, setFlowKey] = useState(0);
   const loadedRevisionRef = useRef<number | null>(null);
   const layoutModeRef = useRef(narrowLayout);
+  /** Last loop count the owner entered, restored when the loop is re-enabled. */
+  const lastLoopCountRef = useRef<number | undefined>(undefined);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [agentFilter, setAgentFilter] = useState('');
 
@@ -156,6 +193,7 @@ export function WorkflowEditorPage() {
     loadedRevisionRef.current = data.workflow.revision;
     const clone = structuredClone(data.workflow);
     setDraft(clone);
+    lastLoopCountRef.current = clone.loop?.count;
     setPositions(autoLayout(clone, narrowLayout));
     setSelectedId(clone.agents[0] ?? null);
     setIssues([]);
@@ -208,7 +246,7 @@ export function WorkflowEditorPage() {
     setFormError(null);
   };
 
-  const updateDraft = (updater: (prev: WorkflowLibraryEntry) => WorkflowLibraryEntry) => {
+  const updateDraft = (updater: (prev: WorkflowDraft) => WorkflowDraft) => {
     setDraft((prev) => (prev ? updater(prev) : prev));
     markDirty();
   };
@@ -263,11 +301,14 @@ export function WorkflowEditorPage() {
       };
     });
   };
-  const updateLoop = (patch: Partial<LoopSpec>) => {
-    updateDraft((prev) => ({
-      ...prev,
-      loop: { count: prev.loop?.count ?? 1, ...prev.loop, ...patch },
-    }));
+  const updateLoop = (patch: Partial<LoopDraft>) => {
+    updateDraft((prev) => {
+      const next: LoopDraft = { ...prev.loop, ...patch };
+      if (patch.count !== undefined && Number.isInteger(patch.count) && patch.count >= 1) {
+        lastLoopCountRef.current = patch.count;
+      }
+      return { ...prev, loop: next };
+    });
   };
   const updateLoopBudget = (patch: Partial<LoopBudget>) => {
     updateDraft((prev) => {
@@ -275,14 +316,22 @@ export function WorkflowEditorPage() {
       if (next.max_calls === undefined) delete next.max_calls;
       if (next.max_tokens === undefined) delete next.max_tokens;
       const hasBudget = next.max_calls !== undefined || next.max_tokens !== undefined;
-      return {
-        ...prev,
-        loop: {
-          count: prev.loop?.count ?? 1,
-          ...prev.loop,
-          ...(hasBudget ? { budget: next } : { budget: undefined }),
-        },
-      };
+      const loop: LoopDraft = { ...prev.loop };
+      if (hasBudget) loop.budget = next;
+      else delete loop.budget;
+      return { ...prev, loop };
+    });
+  };
+  /** Allow or forbid looping for this workflow; forbidding drops `loop` and its budget. */
+  const toggleLoop = (allowed: boolean) => {
+    updateDraft((prev) => {
+      if (!allowed) {
+        const next: WorkflowDraft = { ...prev };
+        delete next.loop;
+        return next;
+      }
+      const remembered = lastLoopCountRef.current;
+      return { ...prev, loop: remembered === undefined ? {} : { count: remembered } };
     });
   };
   const coordinatorAgentOptions = (() => {
@@ -361,13 +410,15 @@ export function WorkflowEditorPage() {
 
   const save = async () => {
     if (!draft) return;
+    if (loopDraftIssue(draft.loop)) return;
+    const payload = workflowPayloadFromDraft(draft);
     setSaving(true);
     setFormError(null);
     setFeedback(null);
     try {
       const validation = await api<ValidationResult>('/api/workflows/validate', {
         method: 'POST',
-        body: { workflow: draft },
+        body: { workflow: payload },
       });
         setIssues([...validation.errors, ...validation.warnings]);
         if (!validation.valid) {
@@ -378,7 +429,7 @@ export function WorkflowEditorPage() {
         `/api/workflows/${encodeURIComponent(workflowId)}`,
         {
           method: 'PUT',
-          body: draft,
+          body: payload,
           ifMatch: workflowQuery.data?.workflow.revision ?? draft.revision,
         },
       );
@@ -487,6 +538,9 @@ export function WorkflowEditorPage() {
   if (workflowQuery.error) return <ErrorBanner message={errorMessage(workflowQuery.error)} />;
   if (!draft) return null;
 
+  const loopIssue = loopDraftIssue(draft.loop);
+  const loopEnabled = draft.loop !== undefined;
+
   const flowActions = (
     <>
       <button
@@ -529,7 +583,8 @@ export function WorkflowEditorPage() {
           <button
             type="button"
             className="button primary"
-            disabled={saving || !dirty}
+            disabled={saving || !dirty || loopIssue !== null}
+            title={loopIssue ?? undefined}
             onClick={() => void save()}
           >
             {saving ? 'Saving…' : 'Save workflow'}
@@ -605,69 +660,84 @@ export function WorkflowEditorPage() {
                     ))}
                   </select>
                 </Field>
+                <p className="muted small">{loopSummary(draft.loop)}</p>
               </section>
               <section className="workflow-config-group">
                 <h3 className="workflow-config-group-title">Loop</h3>
                 <p className="muted small">
-                  Run every agent in this workflow this many times. Each iteration reruns all
-                  agents, including owner gates. Handoffs to other workflows release only after the
-                  final iteration passes. 1 means no loop.
+                  Each workflow decides for itself whether it loops. With looping allowed, the loop
+                  count is the upper limit of iterations: every agent, including owner gates, reruns
+                  on each iteration, and handoffs to other workflows release only after the final
+                  iteration passes.
                 </p>
                 <Field
-                  label="Loop count"
-                  hint={`Integer from 1 to ${maxLoopCount}. The loop starts when the project starts.`}
+                  label="Allow loop"
+                  hint="Turning this off removes the loop and its loop coordinator budget."
                 >
-                  <input
-                    type="number"
-                    min={1}
-                    max={maxLoopCount}
-                    value={draft.loop?.count ?? 1}
-                    onChange={(event) =>
-                      updateLoop({
-                        count: Math.min(
-                          maxLoopCount,
-                          Math.max(1, Math.floor(Number(event.target.value)) || 1),
-                        ),
-                      })
-                    }
-                  />
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={loopEnabled}
+                      onChange={(event) => toggleLoop(event.target.checked)}
+                    />
+                    <span>Allow this workflow to loop</span>
+                  </label>
                 </Field>
-                <Field
-                  label="Loop coordinator calls (optional)"
-                  hint="Total coordinator calls allowed across every iteration of this workflow. Leave blank for no loop-wide cap."
-                >
-                  <input
-                    type="number"
-                    min={1}
-                    value={draft.loop?.budget?.max_calls ?? ''}
-                    onChange={(event) =>
-                      updateLoopBudget({
-                        max_calls:
-                          event.target.value === ''
-                            ? undefined
-                            : Math.max(1, Math.floor(Number(event.target.value)) || 1),
-                      })
-                    }
-                  />
-                </Field>
-                <Field
-                  label="Loop coordinator tokens (optional)"
-                  hint="Total coordinator tokens allowed across every iteration of this workflow. Leave blank for no token cap."
-                >
-                  <input
-                    type="number"
-                    min={1}
-                    value={draft.loop?.budget?.max_tokens ?? ''}
-                    onChange={(event) =>
-                      updateLoopBudget({
-                        max_tokens:
-                          event.target.value === ''
-                            ? undefined
-                            : Math.max(1, Math.floor(Number(event.target.value)) || 1),
-                      })
-                    }
-                  />
-                </Field>
+                {loopEnabled && (
+                  <>
+                    <Field
+                      label="Loop count (upper limit)"
+                      hint="Required when looping is allowed. The loop starts when the project starts."
+                      error={loopIssue}
+                    >
+                      <input
+                        type="number"
+                        min={1}
+                        value={draft.loop?.count ?? ''}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          updateLoop({ count: raw === '' ? undefined : Number(raw) });
+                        }}
+                      />
+                    </Field>
+                    <Field
+                      label="Loop coordinator calls (optional)"
+                      hint="Total coordinator calls allowed across every iteration of this workflow. Leave blank for no loop-wide cap."
+                    >
+                      <input
+                        type="number"
+                        min={1}
+                        value={draft.loop?.budget?.max_calls ?? ''}
+                        onChange={(event) =>
+                          updateLoopBudget({
+                            max_calls:
+                              event.target.value === ''
+                                ? undefined
+                                : Math.max(1, Math.floor(Number(event.target.value)) || 1),
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field
+                      label="Loop coordinator tokens (optional)"
+                      hint="Total coordinator tokens allowed across every iteration of this workflow. Leave blank for no token cap."
+                    >
+                      <input
+                        type="number"
+                        min={1}
+                        value={draft.loop?.budget?.max_tokens ?? ''}
+                        onChange={(event) =>
+                          updateLoopBudget({
+                            max_tokens:
+                              event.target.value === ''
+                                ? undefined
+                                : Math.max(1, Math.floor(Number(event.target.value)) || 1),
+                          })
+                        }
+                      />
+                    </Field>
+                  </>
+                )}
               </section>
               <section className="workflow-config-group">
                 <h3 className="workflow-config-group-title">Coordinator</h3>

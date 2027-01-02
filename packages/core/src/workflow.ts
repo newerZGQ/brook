@@ -1,7 +1,6 @@
 import {
   DEFAULT_AI_TIMEOUT_SECONDS,
   DEFAULT_GATE_MAX_RETURNS,
-  DEFAULT_MAX_LOOP_COUNT,
   MAX_GATE_RETURNS,
   workflowLibraryEntrySchema,
   workflowDefinitionSchema,
@@ -31,8 +30,6 @@ export interface ValidateWorkflowOptions {
   mcpServerIds?: string[];
   /** Whether a runtime/profile id can enforce MCP tool grants. */
   mcpSupport?: (runtimeId: string) => boolean | undefined;
-  /** Workspace-configured loop limit (`workflow.maxLoopCount`); defaults to `DEFAULT_MAX_LOOP_COUNT`. */
-  maxLoopCount?: number;
 }
 
 export interface WorkflowValidationOutcome {
@@ -447,16 +444,6 @@ export function validateWorkflowDefinition(
     return { result: { valid: false, errors, warnings } };
   }
   const workflow = parsed.data;
-  const maxLoopCount = options.maxLoopCount ?? DEFAULT_MAX_LOOP_COUNT;
-  const loopCount = workflow.loop?.count;
-  if (loopCount !== undefined && loopCount > maxLoopCount) {
-    errors.push({
-      code: 'loop_count_exceeded',
-      message: `loop.count (${loopCount}) exceeds the effective limit of ${maxLoopCount}; raise workflow.maxLoopCount in the workspace config.yaml to allow a longer loop`,
-      path: 'loop.count',
-      severity: 'error',
-    });
-  }
   const agentIds = workflow.agents.map((n) => n.id);
   const agentMap = new Map<string, WorkflowAgent>();
 

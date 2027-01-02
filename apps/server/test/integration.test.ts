@@ -2459,19 +2459,12 @@ describe('AI concurrency settings', () => {
   });
 });
 
-describe('workflow settings', () => {
-  it('reports the default loop limit and applies a configured workflow.maxLoopCount', async () => {
-    const defaults = await setup();
-    const initial = await defaults.app.inject({ method: 'GET', url: '/api/workflow-settings' });
-    expect(initial.statusCode).toBe(200);
-    expect(initial.json()).toEqual({ maxLoopCount: 1000 });
-
-    const { app } = await setup((config) => {
-      config.workflow = { maxLoopCount: 5000 };
-    });
-    const configured = await app.inject({ method: 'GET', url: '/api/workflow-settings' });
-    expect(configured.statusCode).toBe(200);
-    expect(configured.json()).toEqual({ maxLoopCount: 5000 });
+describe('workflow loop settings', () => {
+  it('validates loop.count per workflow without a global limit', async () => {
+    const { app } = await setup();
+    // The workspace-level loop limit endpoint is gone: each workflow owns its loop count.
+    const settings = await app.inject({ method: 'GET', url: '/api/workflow-settings' });
+    expect(settings.statusCode).toBe(404);
 
     await ensureTestAgent(app, {
       id: 'draft',
@@ -2486,7 +2479,7 @@ describe('workflow settings', () => {
       id: 'looped',
       name: 'Looped workflow',
       revision: 1,
-      loop: { count: 5000 },
+      loop: { count: 10_000_000 },
       agents: ['draft'],
       edges: [],
       coordinator: TEST_COORDINATOR,
@@ -2499,15 +2492,18 @@ describe('workflow settings', () => {
     expect(accepted.statusCode).toBe(200);
     expect((accepted.json() as ValidationResult).valid).toBe(true);
 
-    const tooHigh = await app.inject({
+    const missingCount = await app.inject({
       method: 'POST',
       url: '/api/workflows/validate',
-      payload: { workflow: { ...workflow, loop: { count: 5001 } } },
+      payload: { workflow: { ...workflow, loop: {} } },
     });
-    expect(tooHigh.statusCode).toBe(200);
-    const result = tooHigh.json() as ValidationResult;
+    expect(missingCount.statusCode).toBe(200);
+    const result = missingCount.json() as ValidationResult;
     expect(result.valid).toBe(false);
-    expect(result.errors.map((error) => error.code)).toContain('loop_count_exceeded');
+    expect(result.errors.map((error) => error.code)).toContain('schema');
+    expect(result.errors.map((error) => error.message).join('\n')).toContain(
+      'loop count (upper limit) is required when looping is allowed',
+    );
   });
 });
 
