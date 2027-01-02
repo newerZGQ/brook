@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { InboxItem, ProjectStatus } from '@brook/contracts';
+import type { InboxItem, ProjectStatus, WorkflowVariantDiff } from '@brook/contracts';
 import {
   announcementFor,
   BOARD_BUCKET_LABELS,
@@ -82,6 +82,22 @@ function inboxItem(
 }
 
 const STATUSES: ProjectStatus[] = ['not_run', 'running', 'paused', 'passed', 'failed'];
+
+const VARIANT_DIFF: WorkflowVariantDiff = {
+  summary: '+1 节点 prd-from-code；coordinator.prompt 已改',
+  added_agents: ['prd-from-code'],
+  removed_agents: [],
+  added_edges: [{ from: 'draft', to: 'prd-from-code' }],
+  removed_edges: [],
+  changed_agents: [],
+  added_agents_overrides: [],
+  coordinator_fields: ['prompt'],
+  loop_fields: [],
+  worker_changed: false,
+  description_changed: false,
+  gate_affected: false,
+  cache_affected: false,
+};
 
 describe('bucketOf / countBuckets (AC-55)', () => {
   it('covers every ProjectStatus × pending count × inboxAvailable combination', () => {
@@ -331,6 +347,44 @@ describe('metaParts', () => {
     const source = metaParts(multiRow)[0];
     expect(source.text).toBe('Workflow: Discovery +2 more');
     expect(source.title).toBe('Workflow: Discovery, Build, Ship');
+  });
+
+  it('labels a variant project as Temporary variant: <workflow> r<N> with the diff summary as title (AC-34)', () => {
+    const variantProject = project('p1', 'not_run', {
+      source: {
+        segments: [
+          {
+            key: 'main',
+            workflow: { id: 'quick-feature', name: 'quick-feature', revision: 5 },
+            variant: {
+              id: 'var-1234abcd',
+              conversation_id: 'conv-variant0001',
+              diff: VARIANT_DIFF,
+              validation: { valid: true, errors: [], warnings: [] },
+              gate_affected: false,
+              owner_confirmed: false,
+              created_at: '2027-01-01T08:00:00.000Z',
+            },
+          },
+        ],
+      },
+    });
+    const row = buildRow(variantProject, [], true);
+    expect(row.source).toEqual({
+      text: 'Temporary variant: quick-feature r5',
+      title: '+1 节点 prd-from-code；coordinator.prompt 已改',
+    });
+    const source = metaParts(row)[0];
+    expect(source.key).toBe('source');
+    expect(source.text).toBe('Temporary variant: quick-feature r5');
+    expect(source.title).toBe('+1 节点 prd-from-code；coordinator.prompt 已改');
+
+    // A non-variant project keeps the existing source copy verbatim (AC-34).
+    const plain = buildRow(project('p2', 'not_run'), [], true);
+    expect(metaParts(plain)[0].text).toBe('Workflow: Unknown');
+    expect(buildRow(project('p3', 'not_run', {
+      source: { segments: [{ key: 'main', workflow: { id: 'wf', name: 'Delivery', revision: 2 } }] },
+    }), [], true).source).toEqual({ text: 'Workflow: Delivery', title: null });
   });
 
   it('falls back to Workflow: Unknown when there is no blueprint and no segment', () => {

@@ -394,6 +394,19 @@ describe('Agent conversations', () => {
       'ask the owner in the conversation before deleting or pausing a Trigger',
     );
     expect(systemPrompt).not.toContain('no extra confirmation mechanism');
+    // Temporary workflow variant guidance (FR-7 / AC-29): the seven criteria.
+    expect(systemPrompt).toContain('### Temporary workflow variant vs. save as a new workflow');
+    expect(systemPrompt).toContain('save it as a new workflow');
+    expect(systemPrompt).toContain('Use a temporary variant');
+    expect(systemPrompt).toContain('use a temporary variant first');
+    expect(systemPrompt).toContain('If you are not sure, ask the owner once');
+    expect(systemPrompt).toContain('give your default recommendation');
+    expect(systemPrompt).toContain('confirmGateChange: true');
+    expect(systemPrompt).toContain('Never loosen a gate silently');
+    expect(systemPrompt).toContain(
+      'your reply must state what changed relative to the base workflow',
+    );
+    expect(systemPrompt).toContain('brook_save_variant_as_workflow');
     expect(seen.at(-1)?.systemPrompt).toContain(
       `Brook's workspace directory is ${appDataDir}.`,
     );

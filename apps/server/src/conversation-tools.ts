@@ -7,12 +7,18 @@ import {
   triggerActivityViewSchema,
   triggerCreateSchema,
   triggerUpdateSchema,
+  workflowVariantPatchSchema,
   type ConversationRecommendation,
   type ConversationTarget,
   type ConversationTargetKind,
   type TriggerActivityOrder,
   type TriggerActivityViewFilter,
   type TriggerDetailView,
+  type VariantBaseStatus,
+  type VariantUseEvent,
+  type WorkflowVariant,
+  type WorkflowVariantPatch,
+  type WorkflowVariantSummary,
 } from '@brook/contracts';
 import {
   AppError,
@@ -31,6 +37,12 @@ import {
   projectStartIdempotencyKey,
   runProjectStart,
 } from './conversation-start.js';
+import type {
+  CreateVariantInput,
+  SaveAsWorkflowResult,
+  SaveVariantAsWorkflowInput,
+  UpdateVariantInput,
+} from './variants.js';
 
 type JsonRecord = Record<string, unknown>;
 type LibraryKind = 'skills' | 'agents' | 'workflows' | 'blueprints' | 'mcp-servers';
@@ -66,6 +78,26 @@ export interface ConversationToolboxHooks {
   ): Promise<ConversationRecommendation>;
   /** FR-10: record a project created or started from this conversation. */
   recordProject?(conversationId: string, projectId: string): Promise<void>;
+  /** Temporary workflow variant capabilities (injected VariantService). */
+  variants?: {
+    list(conversationId: string): Promise<WorkflowVariantSummary[]>;
+    get(conversationId: string, variantId: string): Promise<WorkflowVariant>;
+    create(conversationId: string, input: CreateVariantInput): Promise<WorkflowVariant>;
+    update(
+      conversationId: string,
+      variantId: string,
+      input: UpdateVariantInput,
+    ): Promise<WorkflowVariant>;
+    discard(conversationId: string, variantId: string): Promise<void>;
+    saveAsWorkflow(
+      conversationId: string,
+      variantId: string,
+      input: SaveVariantAsWorkflowInput,
+    ): Promise<SaveAsWorkflowResult>;
+    baseStatusOf(variant: WorkflowVariant): Promise<VariantBaseStatus>;
+    appendUseEvent(event: VariantUseEvent): Promise<void>;
+    listUseEvents(filter?: { baseId?: string; limit?: number }): Promise<VariantUseEvent[]>;
+  };
 }
 
 const START_RECEIPT_TTL_MS = 10 * 60 * 1000;
@@ -240,12 +272,22 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_create_project',
     description:
-      'Create a project from exactly one of workflowId or blueprintId. Creation snapshots the library; it does not start the project. Returns the project snapshot with its initial project revision.',
+      'Create a project from exactly one of workflowId, blueprintId or variantId. Creation snapshots the library (or the temporary variant); it does not start the project. A variant (from this conversation, based on the bound workflow) is validated by the same validator; its gate/pass/loop changes require confirmGateChange=true. Returns the project snapshot with its initial project revision.',
     inputSchema: schema(
       {
         name: STRING,
         workflowId: OPTIONAL_STRING,
         blueprintId: OPTIONAL_STRING,
+        variantId: {
+          type: 'string',
+          description:
+            'Create the project from a temporary workflow variant of THIS conversation instead of workflowId/blueprintId. The variant must be based on the conversation bound workflow.',
+        },
+        confirmGateChange: {
+          type: 'boolean',
+          description:
+            "Required (true) when the variant's diff.gate_affected is true (it changes pass_method, coordinator.gate, coordinator.budget, loop, or ai.ask_user_level). Only pass it after explaining the gate impact to the owner and getting an explicit yes.",
+        },
       },
       ['name'],
     ),
@@ -409,14 +451,100 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
     },
   },
   {
+    name: 'brook_workflow_variant',
+    description:
+      'Create, update, read, list or discard a temporary workflow variant in THIS conversation. A variant is based on one concrete revision of a library workflow; it is NOT written to the library and creates no library revision. It supports adding/removing agents and edges, patching coordinator/loop/worker, and per-agent field overrides (inputs, outputs, pass_method, ai.prompt, ai.ask_user_level). The server validates with the same validator as the library and computes the diff; an invalid variant is rejected and nothing is saved. Use it only when the owner needs a change that is special for this one project; otherwise offer to save as a new workflow (brook_save_variant_as_workflow). Always report the server diff.summary to the owner.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'update', 'get', 'list', 'discard'] },
+        variantId: { type: 'string' },
+        baseWorkflowId: { type: 'string' },
+        baseRevision: { type: 'integer' },
+        patch: {
+          type: 'object',
+          properties: {
+            add_agents: { type: 'array', items: { type: 'string' } },
+            remove_agents: { type: 'array', items: { type: 'string' } },
+            add_edges: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { from: { type: 'string' }, to: { type: 'string' } },
+                required: ['from', 'to'],
+              },
+            },
+            remove_edges: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { from: { type: 'string' }, to: { type: 'string' } },
+                required: ['from', 'to'],
+              },
+            },
+            coordinator: { type: 'object' },
+            loop: { type: ['object', 'null'] },
+            worker: { type: ['string', 'null'] },
+            description: { type: 'string' },
+            agent_overrides: { type: 'array', items: { type: 'object' } },
+          },
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'brook_save_variant_as_workflow',
+    description:
+      'Save a temporary workflow variant from THIS conversation as a new library workflow (revision 1). Creates a new library Agent (revision 1) for every overridden agent; the base workflow and its agents are never modified. Validates everything before writing and does nothing on failure. Idempotent: saving an already saved variant returns the existing workflow. This is an explicit owner action: call it only after the owner asked to keep this variant, or clicked Save as new workflow.',
+    inputSchema: schema(
+      {
+        variantId: STRING,
+        name: {
+          type: 'string',
+          description: 'New workflow name. Defaults to a free name derived from the base name.',
+        },
+        description: STRING,
+      },
+      ['variantId'],
+    ),
+  },
+  {
+    name: 'brook_variant_events',
+    description:
+      'List recent temporary-variant usage events (read-only) from the workspace event log: base workflow, revision, variant id, project id or saved workflow, gate_affected, summary. Use it to see whether the same kind of temporary change already happened twice (a sign that the change should be saved as a new workflow).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        baseWorkflowId: { type: 'string' },
+        limit: {
+          type: 'integer',
+          description: '1..100, default 50',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'brook_project_start',
     description:
-      'Create a project from a Workflow/Blueprint (snapshot), write the input files you pass, then start it — in one call. Or, with projectId, append inputs to an existing project and start it / retry its failed entry agent. Pre-checks run first and cause NO side effects when they fail. It never calls submit/approve/reject and never starts a project that is already running. Pass overwrite=true only when the owner explicitly agreed to overwrite an existing file in this turn.',
+      'Create a project from a Workflow/Blueprint or a temporary variant of this conversation (snapshot), write the input files you pass, then start it — in one call. Or, with projectId, append inputs to an existing project and start it / retry its failed entry agent. Pre-checks run first and cause NO side effects when they fail. It never calls submit/approve/reject and never starts a project that is already running. Pass overwrite=true only when the owner explicitly agreed to overwrite an existing file in this turn.',
     inputSchema: {
       type: 'object',
       properties: {
         workflowId: { type: 'string' },
         blueprintId: { type: 'string' },
+        variantId: {
+          type: 'string',
+          description:
+            'Create the project from a temporary workflow variant of THIS conversation instead of workflowId/blueprintId. The variant must be based on the conversation bound workflow. Pre-checks (required entry inputs, declared paths, runtime health) run on the variant-resolved definition.',
+        },
+        confirmGateChange: {
+          type: 'boolean',
+          description:
+            "Required (true) when the variant's diff.gate_affected is true (it changes pass_method, coordinator.gate, coordinator.budget, loop, or ai.ask_user_level). Only pass it after explaining the gate impact to the owner and getting an explicit yes.",
+        },
         projectId: { type: 'string' },
         name: { type: 'string', description: 'Project name. Required in create mode.' },
         files: {
@@ -596,6 +724,15 @@ function requiredObject(args: JsonRecord, key: string): JsonRecord {
 
 function requiredBoolean(args: JsonRecord, key: string): boolean {
   const value = args[key];
+  if (typeof value !== 'boolean') {
+    throw new AppError('bad_request', `${key} must be a boolean`);
+  }
+  return value;
+}
+
+function optionalBooleanArg(args: JsonRecord, key: string): boolean | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
   if (typeof value !== 'boolean') {
     throw new AppError('bad_request', `${key} must be a boolean`);
   }
@@ -986,6 +1123,16 @@ export class ConversationToolbox {
       case 'brook_create_project': {
         const workflowId = optionalString(args, 'workflowId');
         const blueprintId = optionalString(args, 'blueprintId');
+        const variantId = optionalString(args, 'variantId');
+        if (variantId) {
+          if (workflowId || blueprintId) {
+            throw new AppError(
+              'bad_request',
+              'provide exactly one of workflowId, blueprintId or variantId',
+            );
+          }
+          return this.createProjectFromVariantTool(args, context, variantId);
+        }
         const parsed = createProjectSchema.safeParse({
           name: requiredString(args, 'name'),
           ...(workflowId ? { workflowId } : {}),
@@ -1054,6 +1201,12 @@ export class ConversationToolbox {
       }
       case 'brook_project_start':
         return this.projectStart(args, context);
+      case 'brook_workflow_variant':
+        return this.workflowVariantTool(args, context);
+      case 'brook_save_variant_as_workflow':
+        return this.saveVariantAsWorkflowTool(args, context);
+      case 'brook_variant_events':
+        return this.variantEventsTool(args);
       case 'brook_recommend_workflow':
         return this.recommendWorkflow(args, context);
       case 'brook_bind_target':
@@ -1193,16 +1346,277 @@ export class ConversationToolbox {
     }
   }
 
+  private variantHooks(): NonNullable<ConversationToolboxHooks['variants']> {
+    const variants = this.hooks?.variants;
+    if (!variants) {
+      throw new AppError(
+        'internal_error',
+        'conversation hooks are not configured for workflow variants',
+        undefined,
+        500,
+      );
+    }
+    return variants;
+  }
+
+  /** Normalize VariantService 404s into the tool-layer 422 business_precondition shape. */
+  private async callVariant<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (err) {
+      if (
+        err instanceof AppError &&
+        err.code === 'not_found' &&
+        (err.details?.reason === 'variant_not_found' ||
+          err.details?.reason === 'conversation_not_found')
+      ) {
+        throw new AppError(
+          'business_precondition',
+          err.message,
+          { ...(err.details ?? {}), reason: 'variant_not_found' },
+          422,
+        );
+      }
+      throw err;
+    }
+  }
+
+  private variantConversationId(context: ToolExecutionContext): string {
+    const conversationId = context.conversationId;
+    if (!conversationId) {
+      throw new AppError(
+        'business_precondition',
+        'this action needs a conversation context for a workflow variant',
+        { reason: 'variant_not_found' },
+        422,
+      );
+    }
+    return conversationId;
+  }
+
+  private parseVariantPatch(raw: unknown): WorkflowVariantPatch {
+    const parsed = workflowVariantPatchSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new AppError('bad_request', 'invalid variant patch', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  private async loadVariant(
+    conversationId: string,
+    variantId: string,
+  ): Promise<WorkflowVariant> {
+    const variants = this.variantHooks();
+    return this.callVariant(() => variants.get(conversationId, variantId));
+  }
+
+  private async appendVariantProjectEvent(
+    variant: WorkflowVariant,
+    projectId: string,
+  ): Promise<void> {
+    const variants = this.hooks?.variants;
+    if (!variants) return;
+    try {
+      await variants.appendUseEvent({
+        schema: 'variant-event/v1',
+        at: new Date().toISOString(),
+        type: 'variant_project_created',
+        base: variant.base,
+        variant_id: variant.id,
+        variant_sha256: variant.content_sha256,
+        conversation_id: variant.conversation_id,
+        project_id: projectId,
+        gate_affected: variant.diff.gate_affected,
+        summary: variant.diff.summary,
+      });
+    } catch (error) {
+      this.logger?.('variant event append failed', {
+        conversationId: variant.conversation_id,
+        variantId: variant.id,
+        error: String((error as Error).message ?? error),
+      });
+    }
+  }
+
+  private async workflowVariantTool(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
+    const action = requiredString(args, 'action');
+    const conversationId = this.variantConversationId(context);
+    const variants = this.variantHooks();
+    const optionalVariantId = optionalString(args, 'variantId');
+    switch (action) {
+      case 'create': {
+        if (optionalVariantId) {
+          throw new AppError('bad_request', 'variantId is not allowed with action create');
+        }
+        const baseWorkflowId = requiredString(args, 'baseWorkflowId');
+        const baseRevision = optionalInteger(args, 'baseRevision');
+        const patch =
+          args.patch !== undefined ? this.parseVariantPatch(args.patch) : undefined;
+        const variant = await this.callVariant(() =>
+          variants.create(conversationId, {
+            baseWorkflowId,
+            ...(baseRevision !== undefined ? { baseRevision } : {}),
+            ...(patch ? { patch } : {}),
+          }),
+        );
+        const base_status = await variants.baseStatusOf(variant);
+        this.logger?.('variant create', { conversationId, variantId: variant.id, ok: true });
+        return { variant, base_status };
+      }
+      case 'update': {
+        if (!optionalVariantId) {
+          throw new AppError('bad_request', 'update requires variantId');
+        }
+        if (args.patch === undefined) {
+          throw new AppError('bad_request', 'update requires patch');
+        }
+        const patch = this.parseVariantPatch(args.patch);
+        const variant = await this.callVariant(() =>
+          variants.update(conversationId, optionalVariantId, { patch }),
+        );
+        const base_status = await variants.baseStatusOf(variant);
+        this.logger?.('variant update', {
+          conversationId,
+          variantId: optionalVariantId,
+          ok: true,
+        });
+        return { variant, base_status };
+      }
+      case 'get': {
+        if (!optionalVariantId) {
+          throw new AppError('bad_request', 'get requires variantId');
+        }
+        const variant = await this.loadVariant(conversationId, optionalVariantId);
+        const base_status = await variants.baseStatusOf(variant);
+        return { variant, base_status };
+      }
+      case 'list': {
+        const list = await this.callVariant(() => variants.list(conversationId));
+        return { variants: list };
+      }
+      case 'discard': {
+        if (!optionalVariantId) {
+          throw new AppError('bad_request', 'discard requires variantId');
+        }
+        await this.callVariant(() => variants.discard(conversationId, optionalVariantId));
+        this.logger?.('variant discard', {
+          conversationId,
+          variantId: optionalVariantId,
+          ok: true,
+        });
+        return { deleted: true, variant_id: optionalVariantId };
+      }
+      default:
+        throw new AppError(
+          'bad_request',
+          'action must be one of create, update, get, list, discard',
+        );
+    }
+  }
+
+  private async saveVariantAsWorkflowTool(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
+    const variantId = requiredString(args, 'variantId');
+    const conversationId = this.variantConversationId(context);
+    const variants = this.variantHooks();
+    const name = optionalString(args, 'name');
+    const description = optionalString(args, 'description');
+    const result = await this.callVariant(() =>
+      variants.saveAsWorkflow(conversationId, variantId, {
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }),
+    );
+    this.logger?.('variant save', { conversationId, variantId, ok: true });
+    return result;
+  }
+
+  private async variantEventsTool(args: JsonRecord): Promise<unknown> {
+    const variants = this.variantHooks();
+    const baseWorkflowId = optionalString(args, 'baseWorkflowId');
+    let limit: number | undefined;
+    if (args.limit !== undefined) {
+      if (
+        typeof args.limit !== 'number' ||
+        !Number.isInteger(args.limit) ||
+        args.limit < 1 ||
+        args.limit > 100
+      ) {
+        throw new AppError('bad_request', 'limit must be an integer between 1 and 100');
+      }
+      limit = args.limit;
+    }
+    const events = await variants.listUseEvents({
+      ...(baseWorkflowId ? { baseId: baseWorkflowId } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return { events };
+  }
+
+  private async createProjectFromVariantTool(
+    args: JsonRecord,
+    context: ToolExecutionContext,
+    variantId: string,
+  ): Promise<unknown> {
+    const conversationId = this.variantConversationId(context);
+    const confirmGateChange = optionalBooleanArg(args, 'confirmGateChange') === true;
+    const variant = await this.loadVariant(conversationId, variantId);
+    await this.assertTargetForStart(context, { kind: 'workflow', id: variant.base.id });
+    if (variant.diff.gate_affected && !confirmGateChange) {
+      throw new AppError(
+        'business_precondition',
+        'this variant changes gate / pass / loop semantics; explain the impact to the owner and confirm first',
+        { reason: 'variant_gate_change_unconfirmed', gate_affected: true, diff: variant.diff },
+        422,
+      );
+    }
+    const name = requiredString(args, 'name');
+    const snapshot = await this.service.createProjectFromVariant({
+      name,
+      variant: {
+        base: variant.base,
+        base_definition: variant.base_definition,
+        base_agents: variant.base_agents,
+        definition: variant.definition,
+        agent_overrides: variant.agent_overrides,
+        conversation_id: variant.conversation_id,
+        variant_id: variant.id,
+        diff: variant.diff,
+        validation: variant.validation,
+        owner_confirmed: confirmGateChange,
+        created_at: variant.created_at,
+      },
+    });
+    await this.recordProjectRef(context.conversationId, snapshot.project.id);
+    await this.appendVariantProjectEvent(variant, snapshot.project.id);
+    return projectView(this.service, snapshot);
+  }
+
   private async projectStart(
     args: JsonRecord,
     context: ToolExecutionContext,
   ): Promise<unknown> {
     const request = parseProjectStartRequest(args);
-    const requestedTarget = request.workflowId
-      ? { kind: 'workflow' as const, id: request.workflowId }
-      : request.blueprintId
-        ? { kind: 'blueprint' as const, id: request.blueprintId }
-        : undefined;
+    let variant: WorkflowVariant | undefined;
+    if (request.variantId) {
+      const conversationId = this.variantConversationId(context);
+      variant = await this.loadVariant(conversationId, request.variantId);
+      request.variantSha256 = variant.content_sha256;
+    }
+    const requestedTarget = variant
+      ? { kind: 'workflow' as const, id: variant.base.id }
+      : request.workflowId
+        ? { kind: 'workflow' as const, id: request.workflowId }
+        : request.blueprintId
+          ? { kind: 'blueprint' as const, id: request.blueprintId }
+          : undefined;
     await this.assertTargetForStart(context, requestedTarget);
     const key = projectStartIdempotencyKey(request);
     const conversationId = context.conversationId;
@@ -1226,7 +1640,7 @@ export class ConversationToolbox {
       return inFlight;
     }
     const task = Promise.resolve()
-      .then(() => runProjectStart(this.service, request))
+      .then(() => runProjectStart(this.service, request, variant ? { variant } : {}))
       .then(
         async (result) => {
           this.startReceipts.set(mapKey, {
@@ -1237,6 +1651,7 @@ export class ConversationToolbox {
           const projectId = (result as { project_id?: unknown } | undefined)?.project_id;
           if (typeof projectId === 'string') {
             await this.recordProjectRef(conversationId, projectId);
+            if (variant) await this.appendVariantProjectEvent(variant, projectId);
           }
           return result;
         },

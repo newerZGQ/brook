@@ -23,6 +23,43 @@ Rules:
 `;
 
 describe('seedAgentSkills', () => {
+  it('documents temporary workflow variants in the start guide and the dedicated skill', () => {
+    const start = AGENT_SKILLS.find((skill) => skill.id === 'brook-start-workflow');
+    expect(start?.content).toContain('brook_workflow_variant');
+    expect(start?.content).toContain('brook_save_variant_as_workflow');
+    expect(start?.content).toContain('variantId');
+    expect(start?.content).toContain('confirmGateChange');
+    expect(start?.content).toContain('diff.summary');
+    const variant = AGENT_SKILLS.find((skill) => skill.id === 'brook-workflow-variant');
+    expect(variant?.name).toBe('Temporary workflow variant');
+    expect(variant?.content).toContain('When to use a variant vs. save as a new workflow');
+    expect(variant?.content).toContain('brook_workflow_variant');
+    expect(variant?.content).toContain('brook_project_start({variantId');
+    expect(variant?.content).toContain('brook_save_variant_as_workflow');
+    expect(variant?.content).toContain('confirmGateChange');
+    expect(variant?.content).toContain('diff.summary');
+  });
+
+  it('seeds the new variant skill without overwriting existing skill files (AC-31)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'brook-agent-skills-'));
+    dirs.push(dir);
+    await fs.mkdir(path.join(dir, 'agent-skills'), { recursive: true });
+    const customStart = '# My custom start guide\n\nDo it my way.\n';
+    await fs.writeFile(path.join(dir, 'agent-skills', 'brook-start-workflow.md'), customStart);
+
+    await seedAgentSkills(dir);
+
+    expect(
+      await fs.readFile(path.join(dir, 'agent-skills', 'brook-start-workflow.md'), 'utf8'),
+    ).toBe(customStart);
+    const variantSkill = await fs.readFile(
+      path.join(dir, 'agent-skills', 'brook-workflow-variant.md'),
+      'utf8',
+    );
+    expect(variantSkill).toContain('# Temporary workflow variant');
+    expect(variantSkill).toContain('brook_workflow_variant');
+  });
+
   it('documents pause/resume and the no-delete policy in the operate-project guide', () => {
     const guide = AGENT_SKILLS.find((skill) => skill.id === 'brook-operate-project');
     expect(guide?.content).toContain('`pause` and `resume` are project actions');

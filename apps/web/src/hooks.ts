@@ -19,6 +19,7 @@ import type {
   NotificationTestResult,
   ProjectEvent,
   WorkflowDefinition,
+  WorkflowLibraryEntry,
   TriggerSummaryView,
   TriggerDetailView,
   TriggerActivityView,
@@ -50,10 +51,12 @@ import type {
   WorkerPreset,
   ProjectResponse,
   ProjectSummary,
+  ProjectVariantBaseStatusMap,
   RuntimeInfo,
   SystemInfo,
   WorkflowSummary,
   WorkflowDetail,
+  WorkflowVariantSummary,
   BlueprintDetail,
   Skill,
   SkillSummary,
@@ -89,6 +92,11 @@ export interface UseProjectsOptions {
   refetchInterval?: (projects: readonly ProjectSummary[]) => number | false;
 }
 
+export interface ProjectsResponse {
+  projects: ProjectSummary[];
+  variant_base_status?: ProjectVariantBaseStatusMap;
+}
+
 export function useProjects(options: UseProjectsOptions = {}) {
   const { refetchInterval } = options;
   return useQuery({
@@ -97,6 +105,63 @@ export function useProjects(options: UseProjectsOptions = {}) {
     refetchInterval: refetchInterval
       ? (query) => (query.state.data ? refetchInterval(query.state.data) : false)
       : false,
+  });
+}
+
+/**
+ * Full `GET /api/projects` response, including variant base drift status.
+ * Uses a child query key so `invalidateQueries(['projects'])` refreshes both.
+ */
+export function useProjectsResponse(options: UseProjectsOptions = {}) {
+  const { refetchInterval } = options;
+  return useQuery({
+    queryKey: ['projects', 'response'],
+    queryFn: async (): Promise<ProjectsResponse> => api<ProjectsResponse>('/api/projects'),
+    refetchInterval: refetchInterval
+      ? (query) => (query.state.data ? refetchInterval(query.state.data.projects) : false)
+      : false,
+  });
+}
+
+export function useConversationVariants(conversationId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ['conversation', conversationId ?? 'none', 'variants'],
+    queryFn: () =>
+      api<{ conversation_id: string; variants: WorkflowVariantSummary[] }>(
+        `/api/conversations/${encodeURIComponent(conversationId ?? '')}/variants`,
+      ),
+    enabled: Boolean(conversationId) && enabled,
+    retry: false,
+  });
+}
+
+export interface SaveVariantAsWorkflowResult {
+  workflow: WorkflowLibraryEntry | null;
+  new_agents: AgentDefinition[];
+  variant: {
+    id: string;
+    status: 'draft' | 'saved';
+    saved_workflow?: { id: string; name: string; revision: number };
+  };
+  already_saved: boolean;
+  saved_workflow_missing?: boolean;
+  recovered?: boolean;
+}
+
+export function useSaveVariantAsWorkflow(conversationId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { variantId: string; name?: string; description?: string }) =>
+      api<SaveVariantAsWorkflowResult>(
+        `/api/conversations/${encodeURIComponent(conversationId ?? '')}/variants/${encodeURIComponent(input.variantId)}/save-as-workflow`,
+        { method: 'POST', body: JSON.stringify({ name: input.name, description: input.description }) },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId ?? 'none'] });
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['workflows'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
   });
 }
 

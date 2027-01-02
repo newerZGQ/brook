@@ -1,4 +1,5 @@
 export * from './workflow.js';
+export * from './variant.js';
 export * from './blueprint.js';
 export * from './worker.js';
 export * from './agent.js';

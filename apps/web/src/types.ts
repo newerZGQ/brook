@@ -38,6 +38,11 @@ import type {
   GithubTriggerConfig,
   TriggerCreateBody,
   TriggerUpdateBody,
+  WorkflowVariant,
+  WorkflowVariantSummary,
+  WorkflowVariantDiff,
+  VariantBaseStatus,
+  ProjectVariantBaseStatusMap,
 } from '@brook/contracts';
 
 export type {
@@ -51,7 +56,18 @@ export type {
   GithubTriggerConfig,
   TriggerCreateBody,
   TriggerUpdateBody,
+  WorkflowVariant,
+  WorkflowVariantSummary,
+  WorkflowVariantDiff,
+  VariantBaseStatus,
+  ProjectVariantBaseStatusMap,
 };
+
+/** Base drift statuses for one project (first entry is the main segment). */
+export const variantBaseStatusFor = (
+  map: ProjectVariantBaseStatusMap | undefined,
+  projectId: string,
+): VariantBaseStatus[] | undefined => map?.[projectId];
 
 export interface ProjectResponse {
   project: ProjectMeta;
@@ -64,6 +80,7 @@ export interface ProjectResponse {
   inbox: { generated_at: string; items: InboxItem[] };
   status: ProjectStatus;
   corrupt: boolean;
+  variant_base_status?: ProjectVariantBaseStatusMap;
 }
 
 export interface ProjectAgentSummary {

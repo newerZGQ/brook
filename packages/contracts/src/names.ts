@@ -21,3 +21,19 @@ export function nextCopyName(baseName: string, existingNames: Iterable<string>):
   }
   return candidate;
 }
+
+/**
+ * Default name for a workflow variant saved as a new library asset:
+ * `<baseName> (variant)`, then `<baseName> (variant 2)`, `(variant 3)` ...
+ */
+export function nextVariantName(baseName: string, existingNames: Iterable<string>): string {
+  const taken = new Set<string>();
+  for (const name of existingNames) taken.add(nameKey(name));
+  let candidate = `${baseName} (variant)`;
+  let index = 2;
+  while (taken.has(nameKey(candidate))) {
+    candidate = `${baseName} (variant ${index})`;
+    index += 1;
+  }
+  return candidate;
+}

@@ -1019,7 +1019,10 @@ describe('internal conversation tool bridge for the new tools', () => {
     expect(names).toContain('brook_trigger_create');
     expect(names).toContain('brook_trigger_update');
     expect(names).toContain('brook_trigger_delete');
-    expect(names).toHaveLength(29);
+    expect(names).toContain('brook_workflow_variant');
+    expect(names).toContain('brook_save_variant_as_workflow');
+    expect(names).toContain('brook_variant_events');
+    expect(names).toHaveLength(32);
 
     const callTool = (tool: string, args: Record<string, unknown>) =>
       harness.app.inject({

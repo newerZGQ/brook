@@ -70,6 +70,15 @@ export function ConversationList({
     const projectBadge = runningProjectBadge(
       runningConversationProjects(conversation.projects, projects),
     );
+    const badges = conversation.variants ?? [];
+    const variantSuffix =
+      badges.length === 0
+        ? ''
+        : badges.length === 1
+          ? ` · temporary variant (based on ${badges[0].base.name} r${badges[0].base.revision})`
+          : ` · ${badges.length} temporary variants (based on ${badges
+              .map((variant) => `${variant.base.name} r${variant.base.revision}`)
+              .join(', ')})`;
     return (
       <div
         key={conversation.id}
@@ -111,8 +120,8 @@ export function ConversationList({
           </span>
           <span className="conversations-list-target muted small">
             {conversation.target
-              ? `${targetKindLabel(conversation.target.kind)} · ${conversation.target.name}`
-              : 'Unbound'}
+              ? `${targetKindLabel(conversation.target.kind)} · ${conversation.target.name}${variantSuffix}`
+              : `Unbound${variantSuffix}`}
           </span>
         </Link>
         {onDelete ? (

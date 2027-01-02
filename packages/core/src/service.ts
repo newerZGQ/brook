@@ -29,6 +29,9 @@ import type {
   WorkflowDefinition,
   WorkflowDetail,
   WorkflowLibraryEntry,
+  WorkflowRef,
+  WorkflowVariantAgentOverride,
+  WorkflowVariantDiff,
   ContextUpdate,
   ContextView,
   AiSettings,
@@ -62,6 +65,7 @@ import type {
 import {
   blueprintSchema,
   MAX_AI_CONCURRENCY,
+  nextVariantName,
   triggerActivityViewSchema,
   triggerActivityOrderSchema,
   triggerCreateSchema,
@@ -112,6 +116,14 @@ import {
   saveWorkspaceRuntimeOverrides,
 } from './config.js';
 import { projectWorkflowFromWorkflow } from './workflow.js';
+import { validateAgent } from './agent-definition.js';
+import { assertUniqueName, generateLibraryId } from './library-ids.js';
+import {
+  applyAgentOverride,
+  buildVariantAgentMap,
+  computeVariantDiff,
+  validateVariantOverrides,
+} from './workflow-variant.js';
 import {
   compileBlueprint,
   sourceFromWorkflow,
@@ -305,6 +317,57 @@ export interface BlueprintDetail {
   blueprint: Blueprint;
   segments: ResolvedBlueprintSegmentView[];
   validation: ValidationResult;
+}
+
+/** Resolved temporary workflow variant: base + variant validation and diff. */
+export interface VariantResolution {
+  /** Resolved base workflow (base_definition + base_agents). */
+  base_workflow?: WorkflowDefinition;
+  /** Resolved variant workflow (definition + overrides). */
+  workflow?: WorkflowDefinition;
+  /** Variant-resolved agent definitions (with overrides), in definition.agents order. */
+  agents: AgentDefinition[];
+  /** Combined result: overrides issues + base errors + variant errors. */
+  validation: ValidationResult;
+  /** Base-side outcome as-is, so callers can tell "base invalid" from "variant invalid". */
+  base_validation: ValidationResult;
+  diff?: WorkflowVariantDiff;
+}
+
+/** Frozen snapshot input shared by variant resolution, project creation and save. */
+export interface VariantSnapshotInput {
+  base: WorkflowRef;
+  base_definition: WorkflowLibraryEntry;
+  /** Union snapshot of base_definition.agents and definition.agents. */
+  base_agents: AgentDefinition[];
+  definition: WorkflowLibraryEntry;
+  agent_overrides: WorkflowVariantAgentOverride[];
+}
+
+export interface VariantProjectInput extends VariantSnapshotInput {
+  conversation_id: string;
+  variant_id: string;
+  diff: WorkflowVariantDiff;
+  validation: ValidationResult;
+  owner_confirmed: boolean;
+  created_at: string;
+}
+
+export interface SaveVariantInput extends VariantSnapshotInput {
+  name?: string;
+  description?: string;
+  /**
+   * Called once after every dry-run check passed and before the first library
+   * write. Throwing aborts the save with no library side effects.
+   */
+  onBeforeWrite?: (plan: { workflow_name: string; agent_names: string[] }) => Promise<void>;
+}
+
+export interface SaveVariantResult {
+  workflow: WorkflowLibraryEntry;
+  new_agents: AgentDefinition[];
+  /** Overridden old agent id -> newly created library agent id. */
+  agent_id_map: Record<string, string>;
 }
 
 export interface StartCandidateQuery {
@@ -1090,6 +1153,105 @@ export class ProductService {
     return out;
   }
 
+  /** Lightweight list of library workflow references (id / name / revision). */
+  async listWorkflowRefs(): Promise<Array<{ id: string; name: string; revision: number }>> {
+    const workflows = await this.workflows.list();
+    return workflows.map((workflow) => ({
+      id: workflow.id,
+      name: workflow.name,
+      revision: workflow.revision,
+    }));
+  }
+
+  /**
+   * Snapshot a library workflow: its entry, the agents it references, and the
+   * validation outcome. Invalid workflows return their validation instead of
+   * throwing so variants can be diffed against them.
+   */
+  async snapshotWorkflowBase(id: string): Promise<{
+    entry: WorkflowLibraryEntry;
+    agents: AgentDefinition[];
+    validation: ValidationResult;
+  }> {
+    const entry = await this.workflows.get(id);
+    const agents: AgentDefinition[] = [];
+    for (const agentId of new Set(entry.agents)) {
+      try {
+        agents.push(await this.agents.get(agentId));
+      } catch {
+        // Missing agents stay out of the map; resolveWorkflowEntry reports agent_ref_missing.
+      }
+    }
+    const agentMap = new Map(agents.map((agent) => [agent.id, agent]));
+    const outcome = resolveWorkflowEntry(entry, agentMap, this.workflowValidationOptions());
+    return { entry, agents, validation: outcome.result };
+  }
+
+  /**
+   * Read agent definitions from the library by id (deduplicated, in input
+   * order). Ids that do not exist are omitted so the library validator reports
+   * `agent_ref_missing`.
+   */
+  async snapshotAgents(ids: string[]): Promise<AgentDefinition[]> {
+    const out: AgentDefinition[] = [];
+    for (const id of new Set(ids)) {
+      try {
+        out.push(await this.agents.get(id));
+      } catch {
+        // Missing agents are reported by resolveWorkflowEntry as agent_ref_missing.
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolve base and variant with the same `resolveWorkflowEntry` +
+   * `workflowValidationOptions()` the library uses, and compute the diff.
+   */
+  async resolveWorkflowVariant(input: VariantSnapshotInput): Promise<VariantResolution> {
+    const overridesIssues = validateVariantOverrides(
+      input.definition,
+      input.agent_overrides,
+      input.base_agents,
+    );
+    const baseMap = new Map<string, AgentDefinition>();
+    for (const agent of input.base_agents) baseMap.set(agent.id, agent);
+    const variantMap = buildVariantAgentMap(input.base_agents, input.agent_overrides);
+    const options = this.workflowValidationOptions();
+    const baseOutcome = resolveWorkflowEntry(input.base_definition, baseMap, options);
+    const variantOutcome = resolveWorkflowEntry(input.definition, variantMap, options);
+    const errors = [
+      ...overridesIssues,
+      ...baseOutcome.result.errors,
+      ...variantOutcome.result.errors,
+    ];
+    const validation: ValidationResult = {
+      valid: errors.length === 0,
+      errors,
+      warnings: variantOutcome.result.warnings,
+    };
+    const diff =
+      baseOutcome.result.valid && variantOutcome.result.valid
+        ? computeVariantDiff({
+            base: baseOutcome.workflow!,
+            variant: variantOutcome.workflow!,
+            baseAgents: input.base_agents,
+            overrides: input.agent_overrides,
+          })
+        : undefined;
+    const agents = input.definition.agents
+      .map((id) => variantMap.get(id))
+      .filter((agent): agent is AgentDefinition => Boolean(agent));
+    return {
+      ...(baseOutcome.workflow ? { base_workflow: baseOutcome.workflow } : {}),
+      ...(variantOutcome.workflow ? { workflow: variantOutcome.workflow } : {}),
+      agents,
+      validation,
+      base_validation: baseOutcome.result,
+      ...(diff ? { diff } : {}),
+    };
+  }
+
   /**
    * Read-only candidate list for starting a project from a conversation:
    * workflows and blueprints with their server validation state and, for valid
@@ -1585,6 +1747,170 @@ export class ProductService {
       source = sourceFromWorkflow(resolution.workflow);
     }
 
+    return this.materializeProject({ name, workflow, source });
+  }
+
+  /**
+   * Create and freeze a project from a temporary workflow variant. Never
+   * writes to the library and never touches existing projects.
+   */
+  async createProjectFromVariant(input: {
+    name: string;
+    variant: VariantProjectInput;
+  }): Promise<ProjectSnapshot> {
+    const name = input.name.trim();
+    if (!name) throw new AppError('bad_request', 'project name must not be empty', undefined, 400);
+    const variant = input.variant;
+    const resolution = await this.resolveWorkflowVariant({
+      base: variant.base,
+      base_definition: variant.base_definition,
+      base_agents: variant.base_agents,
+      definition: variant.definition,
+      agent_overrides: variant.agent_overrides,
+    });
+    if (!resolution.workflow || !resolution.validation.valid || !resolution.diff) {
+      throw new AppError('business_precondition', 'workflow variant is invalid', {
+        reason: 'variant_invalid',
+        errors: resolution.validation.errors,
+        ...(resolution.base_validation.valid ? {} : { base_invalid: true }),
+      }, 422);
+    }
+    const workflow = projectWorkflowFromWorkflow(resolution.workflow);
+    const source: ProjectSource = {
+      segments: [
+        {
+          key: 'main',
+          workflow: { ...variant.base },
+          variant: {
+            id: variant.variant_id,
+            conversation_id: variant.conversation_id,
+            diff: variant.diff,
+            validation: { ...variant.validation, warnings: resolution.validation.warnings },
+            gate_affected: variant.diff.gate_affected,
+            owner_confirmed: variant.owner_confirmed,
+            created_at: variant.created_at,
+          },
+        },
+      ],
+    };
+    return this.materializeProject({ name, workflow, source });
+  }
+
+  /**
+   * Save a temporary variant as a new library workflow (revision 1). Every
+   * overridden agent becomes a new library agent; the base workflow and its
+   * agents are never modified. Everything is validated before the first write.
+   */
+  async saveVariantAsWorkflow(input: SaveVariantInput): Promise<SaveVariantResult> {
+    const resolution = await this.resolveWorkflowVariant({
+      base: input.base,
+      base_definition: input.base_definition,
+      base_agents: input.base_agents,
+      definition: input.definition,
+      agent_overrides: input.agent_overrides,
+    });
+    if (!resolution.validation.valid || !resolution.diff) {
+      throw new AppError('business_precondition', 'workflow variant is invalid', {
+        reason: 'variant_invalid',
+        errors: resolution.validation.errors,
+        ...(resolution.base_validation.valid ? {} : { base_invalid: true }),
+      }, 422);
+    }
+    const existingWorkflows = await this.workflows.list();
+    const existingAgents = await this.agents.list();
+    const workflowName =
+      input.name?.trim() ||
+      nextVariantName(input.base.name, existingWorkflows.map((workflow) => workflow.name));
+    assertUniqueName('workflow', workflowName, existingWorkflows);
+
+    const overrideById = new Map(
+      input.agent_overrides.map((override) => [override.agent_id, override]),
+    );
+    const baseAgentById = new Map(input.base_agents.map((agent) => [agent.id, agent]));
+    const takenNames = existingAgents.map((agent) => agent.name);
+    const takenIds = new Set(existingAgents.map((agent) => agent.id));
+    const drafts: AgentDefinition[] = [];
+    const mapped: Record<string, string> = {};
+    for (const agentId of input.definition.agents) {
+      const override = overrideById.get(agentId);
+      if (!override) continue;
+      const baseAgent = baseAgentById.get(agentId);
+      if (!baseAgent) continue;
+      const overridden = applyAgentOverride(baseAgent, override);
+      const agentName = nextVariantName(baseAgent.name, takenNames);
+      const agentIdNew = await generateLibraryId({
+        prefix: 'agent',
+        name: agentName,
+        exists: async (candidate) => takenIds.has(candidate),
+      });
+      takenNames.push(agentName);
+      takenIds.add(agentIdNew);
+      drafts.push({ ...overridden, id: agentIdNew, name: agentName, revision: 1 });
+      mapped[agentId] = agentIdNew;
+    }
+
+    const dryEntry: WorkflowLibraryEntry = {
+      ...input.definition,
+      id: 'draft',
+      name: workflowName,
+      revision: 1,
+      ...(input.description ? { description: input.description } : {}),
+      agents: input.definition.agents.map((id) => mapped[id] ?? id),
+      edges: input.definition.edges.map((edge) => ({
+        from: mapped[edge.from] ?? edge.from,
+        to: mapped[edge.to] ?? edge.to,
+      })),
+    };
+    const options = this.workflowValidationOptions();
+    for (const draft of drafts) {
+      const outcome = validateAgent(draft, options);
+      if (!outcome.result.valid) {
+        throw new AppError('business_precondition', 'workflow variant agent override is invalid', {
+          reason: 'variant_invalid',
+          errors: outcome.result.errors,
+        }, 422);
+      }
+    }
+    const virtualMap = new Map<string, AgentDefinition>([
+      ...(await this.loadAgentMap(dryEntry.agents)),
+      ...drafts.map((draft) => [draft.id, draft] as const),
+    ]);
+    const outcome = resolveWorkflowEntry(dryEntry, virtualMap, options);
+    if (!outcome.result.valid) {
+      throw new AppError('business_precondition', 'workflow variant validation failed', {
+        reason: 'variant_invalid',
+        errors: outcome.result.errors,
+      }, 422);
+    }
+    assertUniqueName('workflow', dryEntry.name, existingWorkflows);
+
+    await input.onBeforeWrite?.({
+      workflow_name: dryEntry.name,
+      agent_names: drafts.map((draft) => draft.name),
+    });
+
+    const createEntry = { ...dryEntry } as Partial<WorkflowLibraryEntry>;
+    delete createEntry.id;
+    const created: AgentDefinition[] = [];
+    let workflow: WorkflowLibraryEntry;
+    try {
+      for (const draft of drafts) created.push(await this.createAgent(draft));
+      workflow = await this.createWorkflow(createEntry);
+    } catch (err) {
+      for (const agent of created) {
+        await this.deleteAgent(agent.id).catch(() => undefined);
+      }
+      throw err;
+    }
+    return { workflow, new_agents: created, agent_id_map: mapped };
+  }
+
+  private async materializeProject(input: {
+    name: string;
+    workflow: ProjectWorkflow;
+    source: ProjectSource;
+  }): Promise<ProjectSnapshot> {
+    const { name, workflow, source } = input;
     const skillIds = [
       ...new Set(
         workflow.agents.flatMap((agent) => agent.ai?.skills ?? []),

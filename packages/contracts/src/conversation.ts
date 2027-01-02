@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { workflowRefSchema } from './workflow.js';
+import type { WorkflowVariantSummary } from './variant.js';
 
 /**
  * A conversation is an application-level workspace interaction. Its model
@@ -114,6 +116,14 @@ export const conversationMessageSchema = z.object({
 });
 export type ConversationMessage = z.infer<typeof conversationMessageSchema>;
 
+/** Lightweight variant badge for the conversation list (enough to render "based on X rN"). */
+export const conversationVariantBadgeSchema = z.object({
+  id: z.string(),
+  base: workflowRefSchema,
+  status: z.enum(['draft', 'saved']),
+});
+export type ConversationVariantBadge = z.infer<typeof conversationVariantBadgeSchema>;
+
 export const conversationSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -129,6 +139,8 @@ export const conversationSummarySchema = z.object({
   updated_at: z.string(),
   message_count: z.number().int().nonnegative(),
   running: z.boolean(),
+  /** Omitted when the conversation has no variants (responses stay unchanged). */
+  variants: z.array(conversationVariantBadgeSchema).optional(),
 });
 export type ConversationSummary = z.infer<typeof conversationSummarySchema>;
 
@@ -143,6 +155,8 @@ export interface ConversationDetail extends ConversationSummary {
    * session, never from replaying this array.
    */
   messages: ConversationMessage[];
+  /** Full variant summaries; omitted when the conversation has no variants. */
+  variants?: WorkflowVariantSummary[];
   /** The single open recommendation, if any. History stays on disk. */
   open_recommendation: ConversationRecommendation | null;
   /** True while a turn is running in this server process. Never persisted. */
