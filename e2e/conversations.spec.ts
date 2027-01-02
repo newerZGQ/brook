@@ -569,7 +569,7 @@ async function seedUnansweredLongTitle(conversationId: string): Promise<void> {
   await fs.appendFile(file, `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`, 'utf8');
 }
 
-test('at 390px the conversation page hides the page title and clamps a long title to two lines', async ({
+test('at 390px the conversation page hides the page title and shows a long title in the toolbar', async ({
   page,
   request,
 }) => {
@@ -578,26 +578,62 @@ test('at 390px the conversation page hides the page title and clamps a long titl
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/conversations/${conversation.id}`);
 
+  // The page heading is dropped on narrow screens, and the panel head would only
+  // repeat the title the narrow toolbar already carries, so both are hidden.
   await expect(page.locator('.conversations-page .page-header')).toBeHidden();
   await expect(page.locator('.conversations-page h1')).toBeHidden();
+  await expect(page.locator('.conversation-panel .conversation-head')).toBeHidden();
+  await expect(page.locator('.conversation-head h2')).toBeHidden();
 
-  const title = page.locator('.conversation-head h2');
+  // The narrow toolbar shows the open conversation title instead.
+  const title = page.locator('.shell-toolbar-title');
   await expect(title).toBeVisible();
   await expect(title).toContainText('mobile-title-1 question');
-  const metrics = await title.evaluate((element) => {
+  await expect(title).toHaveAttribute('title', /mobile-title-1 question/);
+
+  // The 64-character title stays on one line and is truncated with an ellipsis
+  // instead of overflowing the bar or pushing the icon triggers aside.
+  const geometry = await title.evaluate((element) => {
     const style = window.getComputedStyle(element);
+    const box = (node: Element) => node.getBoundingClientRect();
+    const toolbar = box(document.querySelector('.shell-toolbar')!);
+    const titleBox = box(element);
+    const triggers = [...document.querySelectorAll('.shell-toolbar-trigger')].map((trigger) =>
+      box(trigger),
+    );
     return {
-      height: element.getBoundingClientRect().height,
+      whiteSpace: style.whiteSpace,
+      textOverflow: style.textOverflow,
+      overflow: style.overflow,
       lineHeight: Number.parseFloat(style.lineHeight),
-      clientHeight: element.clientHeight,
-      scrollHeight: element.scrollHeight,
+      height: titleBox.height,
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+      toolbarLeft: toolbar.left,
+      toolbarRight: toolbar.right,
+      titleLeft: titleBox.left,
+      titleRight: titleBox.right,
+      triggers: triggers.map((trigger) => ({ left: trigger.left, right: trigger.right })),
+      documentScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
     };
   });
-  expect(metrics.lineHeight).toBeGreaterThan(0);
-  expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight * 2 + 1);
-  // The 64-character title is longer than two lines at 390px, so it is actually clamped.
-  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
-  await expect(title).toHaveAttribute('title', /mobile-title-1 question/);
+  expect(geometry.whiteSpace).toBe('nowrap');
+  expect(geometry.textOverflow).toBe('ellipsis');
+  expect(geometry.overflow).toBe('hidden');
+  expect(geometry.lineHeight).toBeGreaterThan(0);
+  expect(geometry.height).toBeLessThanOrEqual(geometry.lineHeight * 1.5);
+  expect(geometry.scrollWidth).toBeGreaterThan(geometry.clientWidth);
+  expect(geometry.titleLeft).toBeGreaterThanOrEqual(geometry.toolbarLeft);
+  expect(geometry.titleRight).toBeLessThanOrEqual(geometry.toolbarRight);
+  expect(geometry.documentScrollWidth).toBeLessThanOrEqual(geometry.innerWidth);
+  expect(geometry.triggers.length).toBeGreaterThan(0);
+  for (const trigger of geometry.triggers) {
+    expect(trigger.left).toBeGreaterThanOrEqual(geometry.toolbarLeft);
+    expect(trigger.right).toBeLessThanOrEqual(geometry.toolbarRight);
+    // The title never runs under an icon trigger.
+    expect(geometry.titleLeft >= trigger.right || trigger.left >= geometry.titleRight).toBe(true);
+  }
 });
 
 test('at 1440px the conversation page keeps its page header and single-line title', async ({
