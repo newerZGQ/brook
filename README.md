@@ -125,6 +125,23 @@ schema is `workflow-definition/v1`.
 (`contextViewSchema`, `schema: 'context/v2'`, `packages/contracts/src/context.ts`) holding the
 instance prompt, the accessible paths and the application data directory.
 
+### Applying approved asset proposals (dry-run / apply)
+
+Library asset update proposals (`asset-patches.json`) are applied to a workspace library only by an
+explicit owner action. The CLI entry defaults to a read-only dry-run that prints each proposal's
+current / base revision, applicability and field-level change summary without writing any file. On
+confirmation, the `apply` subcommand with proposal ids writes through the library's schema
+validation, revision guard and atomic write, backs up the target file first, and appends an apply
+record to the workspace's `asset-proposals/applied.jsonl`.
+
+```sh
+# Read-only preview: show each proposal's diff and whether it applies
+pnpm proposals:apply dry-run --patch-source /path/to/asset-patches.json --app-data ./app-data --workspace ws_default
+
+# Explicitly apply selected proposals; without apply it always stays a dry-run
+pnpm proposals:apply apply --patch-source /path/to/asset-patches.json --app-data ./app-data --workspace ws_default --prop PROP-1
+```
+
 ## Agents: states, phases, and automation
 
 | Status | Meaning | Leaves this status when |

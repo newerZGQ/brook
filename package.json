@@ -38,7 +38,8 @@
     "docs:preview": "vitepress preview docs-site",
     "docs:check": "node scripts/check-docs.mjs",
     "docs:test": "node --test scripts/check-docs-yaml.test.mjs",
-    "docs:check:dist": "node scripts/check-docs-artifact.mjs"
+    "docs:check:dist": "node scripts/check-docs-artifact.mjs",
+    "proposals:apply": "node scripts/apply-asset-proposals.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

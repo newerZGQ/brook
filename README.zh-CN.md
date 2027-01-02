@@ -96,6 +96,21 @@ Agent 定义内联为项目内 workflow（`workflowDefinitionSchema`），它的
 `Context` **不是**资产库中的条目：它是实例级的单一视图（`contextViewSchema`，`schema: 'context/v2'`，
 `packages/contracts/src/context.ts`），承载实例 prompt、可访问路径与应用数据目录。
 
+### 应用已批准的资产提案（dry-run / apply）
+
+库资产改动提案（`asset-patches.json`）由 owner 显式应用到工作区库。命令行入口默认只做只读
+dry-run，打印每条提案的当前 / 基准 revision、是否可应用与字段级变化摘要，不写任何文件。确认后
+带上 `apply` 子命令与提案编号才会写入：写入复用库的 schema 校验、revision 守卫与原子写，写入前
+备份目标文件，并向工作区的 `asset-proposals/applied.jsonl` 追加应用记录。
+
+```sh
+# 只读预览：显示每条提案的差异与是否可应用
+pnpm proposals:apply dry-run --patch-source /path/to/asset-patches.json --app-data ./app-data --workspace ws_default
+
+# 显式应用选定提案；不带 apply 时始终是 dry-run
+pnpm proposals:apply apply --patch-source /path/to/asset-patches.json --app-data ./app-data --workspace ws_default --prop PROP-1
+```
+
 ## Agent：状态、阶段与自动化
 
 | 状态 | 含义 | 离开该状态的条件 |

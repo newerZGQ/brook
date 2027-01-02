@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assetProposalPaths,
   assertContextPathAllowed,
   assertWithinWorkspace,
   isWithin,
@@ -31,6 +32,17 @@ describe('workspace paths', () => {
     const layout = workspacePaths(appDataDir, 'ws_default');
     expect(layout.root).toBe(path.join(appDataDir, 'workspaces', 'ws_default'));
     expect(layout.projectsRegistryFile).toBe(path.join(layout.root, 'projects.json'));
+    expect(layout.assetProposalsAppliedFile).toBe(
+      path.join(layout.root, 'asset-proposals', 'applied.jsonl'),
+    );
+    expect(layout.assetProposalsBackupsDir).toBe(
+      path.join(layout.root, 'asset-proposals', 'backups'),
+    );
+    expect(assetProposalPaths(layout.root)).toEqual({
+      dir: layout.assetProposalsDir,
+      appliedFile: layout.assetProposalsAppliedFile,
+      backupsDir: layout.assetProposalsBackupsDir,
+    });
     expect(layout.dshHomeDir).toBe(path.join(layout.root, 'dsh-home'));
     expect(workspacesRoot(appDataDir)).toBe(path.join(appDataDir, 'workspaces'));
   });

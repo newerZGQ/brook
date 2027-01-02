@@ -10,6 +10,7 @@ export * from './agent-definition.js';
 export * from './builtin-agents.js';
 export * from './agent-library.js';
 export * from './skill-library.js';
+export * from './asset-proposal-apply.js';
 export * from './mcp-server-library.js';
 export * from './mcp.js';
 export * from './state-machine.js';
