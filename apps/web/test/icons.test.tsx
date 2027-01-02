@@ -3,6 +3,7 @@ import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   ActionIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
   CountBadge,
@@ -35,6 +36,7 @@ const ICONS = {
   GateIcon,
   SearchIcon,
   CloseIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   ActionIcon,
 };

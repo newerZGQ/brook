@@ -261,6 +261,38 @@ test('the right sidebar defaults to expanded at 1440 and persists collapse', asy
   ).toBe('0');
 });
 
+test('the collapsed sidebar expand button keeps its own height at the top of the rail', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/conversations/${conversation.id}`);
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+
+  const expandButton = page.getByRole('button', { name: 'Expand sidebar' });
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(expandButton).toHaveAttribute('aria-controls', 'shell-right-panel');
+  await expect(expandButton).toHaveAttribute('title', 'Expand sidebar');
+
+  const sidebar = page.getByRole('complementary', { name: 'Sidebar' });
+  const buttonBox = await expandButton.boundingBox();
+  const sidebarBox = await sidebar.boundingBox();
+  expect(buttonBox).not.toBeNull();
+  expect(sidebarBox).not.toBeNull();
+  if (!buttonBox || !sidebarBox) return;
+
+  // The button keeps its own height instead of stretching to the sidebar/viewport height.
+  expect(buttonBox.height).toBeLessThan(64);
+  expect(buttonBox.height).toBeLessThan(sidebarBox.height / 2);
+  // Pinned to the top of the 44px collapsed rail and horizontally centered in it.
+  expect(buttonBox.y - sidebarBox.y).toBeLessThan(24);
+  expect(
+    Math.abs(buttonBox.x + buttonBox.width / 2 - (sidebarBox.x + sidebarBox.width / 2)),
+  ).toBeLessThanOrEqual(2);
+});
+
 test('the More panel closes on an outside click and restores focus', async ({ page }) => {
   await page.goto('/conversations');
   const moreButton = page.getByRole('button', { name: 'More', exact: true });

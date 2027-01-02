@@ -3388,12 +3388,9 @@ textarea:focus {
 .conversations-sidebar.collapsed {
   padding: 8px 4px;
   display: flex;
-  justify-content: flex-start;
+  align-items: flex-start;
+  justify-content: center;
   overflow: hidden;
-}
-
-.sidebar-expand {
-  padding: 6px 8px;
 }
 
 .conversations-sidebar.is-overlay {
