@@ -87,7 +87,7 @@ async function transcriptBottomGap(transcript: Locator): Promise<{ gap: number; 
 test('root redirects to the conversation center with a conversation list', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/conversations$/);
-  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(0);
   await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Component', exact: true })).toHaveCount(0);
 });
@@ -636,7 +636,7 @@ test('at 390px the conversation page hides the page title and shows a long title
   }
 });
 
-test('at 1440px the conversation page keeps its page header and single-line title', async ({
+test('at 1440px the conversation page drops the page header and keeps its single-line title', async ({
   page,
   request,
 }) => {
@@ -645,8 +645,8 @@ test('at 1440px the conversation page keeps its page header and single-line titl
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/conversations/${conversation.id}`);
 
-  await expect(page.locator('.conversations-page .page-header')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toBeVisible();
+  await expect(page.locator('.conversations-page .page-header')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(0);
   const title = page.locator('.conversation-head h2');
   await expect(title).toBeVisible();
   const metrics = await title.evaluate((element) => {

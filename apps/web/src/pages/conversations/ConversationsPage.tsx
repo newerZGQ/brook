@@ -9,10 +9,13 @@ export function ConversationsPage() {
   const location = useLocation();
   const { startNewConversation, creatingNew } = useShellContext();
   const notice = (location.state as { notice?: string } | null)?.notice;
-  // At narrow widths the toolbar already carries the open conversation title, so
-  // the page heading is dropped to hand the space to the transcript.
+  // Desktop widths no longer render the page heading: the conversation rail
+  // already names the page and an open conversation carries its own title. At
+  // narrow widths only the empty state keeps the heading, because it registers
+  // the "Conversations" title the narrow toolbar shows when no conversation is
+  // open; an open conversation's title comes from the toolbar itself.
   const breakpoint = useShellBreakpoint();
-  const showHeader = breakpoint !== 'narrow' || !conversationId;
+  const showHeader = breakpoint === 'narrow' && !conversationId;
   // An open conversation is the page itself on a phone: styles.css drops the page
   // gutter and the panel's card chrome for this state so the transcript and the
   // composer use the whole screen width instead of sitting in a rounded bubble.

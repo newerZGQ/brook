@@ -75,7 +75,7 @@ test('the shell renders a persistent left rail without the old top bar or footer
   await expect(page.locator('.nav-toggle')).toHaveCount(0);
   await expect(page.locator('.nav-scrim')).toHaveCount(0);
 
-  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Conversations', level: 1 })).toHaveCount(0);
   await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Conversation list' })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Sidebar' })).toBeVisible();
