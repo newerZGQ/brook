@@ -1,0 +1,45 @@
+# Documentation checks on pull requests: links, anchors, alt text, README parity,
+# page map / sidebar coverage / locale mirror / internal-document blacklist, then a
+# site build and the artifact check (site deep links resolve inside dist).
+#
+# Action versions verified on 2027-01-02 (latest major tags):
+#   actions/checkout v7, pnpm/action-setup v6, actions/setup-node v7.
+name: Docs check
+
+on:
+  pull_request:
+    paths:
+      - '**.md'
+      - 'docs-site/**'
+      - 'scripts/check-docs*.mjs'
+      - '.github/workflows/docs-check.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  push:
+    branches: [main]
+    paths:
+      - '**.md'
+      - 'docs-site/**'
+      - 'scripts/check-docs*.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm docs:check
+      - run: pnpm docs:build
+      - run: pnpm docs:check:dist

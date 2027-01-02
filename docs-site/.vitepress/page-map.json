@@ -1,0 +1,194 @@
+{
+  "source": "docs/README-FULL.md",
+  "preamble": [
+    {
+      "id": "P-1",
+      "lines": "1-7",
+      "topic": "H1 + intro",
+      "target": "guide/overview.md",
+      "action": "rewrite"
+    },
+    {
+      "id": "P-2",
+      "lines": "8-32",
+      "topic": "Positioning and long-horizon goal",
+      "target": "guide/overview.md",
+      "action": "migrate"
+    },
+    {
+      "id": "P-3",
+      "lines": "33-39",
+      "topic": "Version history (v0.4 to v0.11; :40 first half 'grants.')",
+      "target": "guide/overview.md",
+      "action": "migrate"
+    },
+    {
+      "id": "P-4",
+      "lines": "40-67",
+      "topic": "':40' tail 'The documents are:' + internal design record list (D-7)",
+      "target": "guide/overview.md",
+      "action": "rewrite"
+    },
+    {
+      "id": "P-5",
+      "lines": "68-75",
+      "topic": "Vocabulary note + historical design records note",
+      "target": "guide/overview.md",
+      "action": "rewrite"
+    },
+    {
+      "id": "P-6",
+      "lines": "76-80",
+      "topic": "Node/TS service + React SPA; DSH/Codex are runtimes",
+      "target": "reference/architecture.md",
+      "action": "migrate"
+    }
+  ],
+  "sections": [
+    {
+      "title": "Product intent: capture, execute, improve",
+      "line": 81,
+      "page": "guide/overview.md"
+    },
+    {
+      "title": "Long-horizon goal",
+      "line": 113,
+      "page": "guide/overview.md"
+    },
+    {
+      "title": "Quick start (fake agent, no credentials)",
+      "line": 156,
+      "page": "guide/quick-start.md"
+    },
+    {
+      "title": "Workspaces (one deployment, many isolated workspaces)",
+      "line": 189,
+      "page": "guide/workspaces.md"
+    },
+    {
+      "title": "Coordinator and execution workers",
+      "line": 241,
+      "page": "operations/workers.md"
+    },
+    {
+      "title": "Local run (testing)",
+      "line": 304,
+      "page": "guide/local-run.md"
+    },
+    {
+      "title": "Application data location",
+      "line": 341,
+      "page": "guide/application-data.md"
+    },
+    {
+      "title": "First run",
+      "line": 362,
+      "page": "guide/quick-start.md"
+    },
+    {
+      "title": "Agents and workflows",
+      "line": 388,
+      "page": "concepts/agents-and-workflows.md"
+    },
+    {
+      "title": "Blueprints and project composition",
+      "line": 470,
+      "page": "concepts/blueprints.md"
+    },
+    {
+      "title": "Agent inputs, string parameters, and workspace files",
+      "line": 502,
+      "page": "concepts/agent-inputs.md"
+    },
+    {
+      "title": "Agent automation: AI, scripts, and transfers",
+      "line": 562,
+      "page": "concepts/automation.md"
+    },
+    {
+      "title": "Manual retry and workflow coordinator",
+      "line": 639,
+      "page": "concepts/retry-and-coordinator.md"
+    },
+    {
+      "title": "Workflow-level loops",
+      "line": 744,
+      "page": "concepts/loops.md"
+    },
+    {
+      "title": "Agent questions (v0.5 extension)",
+      "line": 773,
+      "page": "concepts/questions.md"
+    },
+    {
+      "title": "Agent conversations (v0.8)",
+      "line": 801,
+      "page": "concepts/conversations.md"
+    },
+    {
+      "title": "Agent adapter architecture",
+      "line": 912,
+      "page": "operations/adapter-architecture.md"
+    },
+    {
+      "title": "Real DSH worker setup",
+      "line": 940,
+      "page": "operations/dsh-setup.md"
+    },
+    {
+      "title": "Codex SDK worker setup",
+      "line": 1043,
+      "page": "operations/codex-setup.md"
+    },
+    {
+      "title": "Architecture",
+      "line": 1088,
+      "page": "reference/architecture.md"
+    },
+    {
+      "title": "API overview",
+      "line": 1185,
+      "page": "reference/api.md"
+    },
+    {
+      "title": "Triggers (schedules and GitHub events)",
+      "line": 1279,
+      "page": "operations/triggers.md"
+    },
+    {
+      "title": "Testing and verification",
+      "line": 1319,
+      "page": "operations/testing.md"
+    },
+    {
+      "title": "Scope",
+      "line": 1411,
+      "page": "reference/scope.md"
+    },
+    {
+      "title": "License",
+      "line": 1431,
+      "page": "reference/license.md"
+    },
+    {
+      "title": "Contributing",
+      "line": 1437,
+      "page": "reference/contributing.md"
+    },
+    {
+      "title": "Security",
+      "line": 1446,
+      "page": "reference/security.md"
+    }
+  ],
+  "productDocs": [
+    {
+      "title": "docs/PRINCIPLES.md",
+      "page": "product/principles.md"
+    },
+    {
+      "title": "docs/PRODUCT-VISION.md",
+      "page": "product/vision.md"
+    }
+  ]
+}

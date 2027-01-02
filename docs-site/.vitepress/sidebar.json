@@ -1,0 +1,280 @@
+{
+  "en": [
+    {
+      "text": "Getting started",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/guide/overview"
+        },
+        {
+          "text": "Quick start",
+          "link": "/guide/quick-start"
+        },
+        {
+          "text": "Workspaces",
+          "link": "/guide/workspaces"
+        },
+        {
+          "text": "Application data location",
+          "link": "/guide/application-data"
+        },
+        {
+          "text": "Local run",
+          "link": "/guide/local-run"
+        },
+        {
+          "text": "Adding a language",
+          "link": "/guide/adding-a-language"
+        }
+      ]
+    },
+    {
+      "text": "Concepts",
+      "items": [
+        {
+          "text": "Agents and workflows",
+          "link": "/concepts/agents-and-workflows"
+        },
+        {
+          "text": "Blueprints and project composition",
+          "link": "/concepts/blueprints"
+        },
+        {
+          "text": "Agent inputs and workspace files",
+          "link": "/concepts/agent-inputs"
+        },
+        {
+          "text": "Agent automation",
+          "link": "/concepts/automation"
+        },
+        {
+          "text": "Manual retry and the workflow coordinator",
+          "link": "/concepts/retry-and-coordinator"
+        },
+        {
+          "text": "Workflow-level loops",
+          "link": "/concepts/loops"
+        },
+        {
+          "text": "Agent questions",
+          "link": "/concepts/questions"
+        },
+        {
+          "text": "Agent conversations",
+          "link": "/concepts/conversations"
+        }
+      ]
+    },
+    {
+      "text": "Operations",
+      "items": [
+        {
+          "text": "Coordinator and execution workers",
+          "link": "/operations/workers"
+        },
+        {
+          "text": "Agent adapter architecture",
+          "link": "/operations/adapter-architecture"
+        },
+        {
+          "text": "Real DSH worker setup",
+          "link": "/operations/dsh-setup"
+        },
+        {
+          "text": "Codex SDK worker setup",
+          "link": "/operations/codex-setup"
+        },
+        {
+          "text": "Triggers",
+          "link": "/operations/triggers"
+        },
+        {
+          "text": "Testing and verification",
+          "link": "/operations/testing"
+        }
+      ]
+    },
+    {
+      "text": "Reference",
+      "items": [
+        {
+          "text": "Architecture",
+          "link": "/reference/architecture"
+        },
+        {
+          "text": "API overview",
+          "link": "/reference/api"
+        },
+        {
+          "text": "Scope",
+          "link": "/reference/scope"
+        },
+        {
+          "text": "Security",
+          "link": "/reference/security"
+        },
+        {
+          "text": "Contributing",
+          "link": "/reference/contributing"
+        },
+        {
+          "text": "License",
+          "link": "/reference/license"
+        }
+      ]
+    },
+    {
+      "text": "Product",
+      "items": [
+        {
+          "text": "Design principles",
+          "link": "/product/principles"
+        },
+        {
+          "text": "Product vision",
+          "link": "/product/vision"
+        }
+      ]
+    }
+  ],
+  "zh-CN": [
+    {
+      "text": "入门",
+      "items": [
+        {
+          "text": "概览",
+          "link": "/zh-CN/guide/overview"
+        },
+        {
+          "text": "快速开始",
+          "link": "/zh-CN/guide/quick-start"
+        },
+        {
+          "text": "工作区",
+          "link": "/zh-CN/guide/workspaces"
+        },
+        {
+          "text": "应用数据位置",
+          "link": "/zh-CN/guide/application-data"
+        },
+        {
+          "text": "本地运行",
+          "link": "/zh-CN/guide/local-run"
+        },
+        {
+          "text": "新增一种语言",
+          "link": "/zh-CN/guide/adding-a-language"
+        }
+      ]
+    },
+    {
+      "text": "核心概念",
+      "items": [
+        {
+          "text": "Agent 与 Workflow",
+          "link": "/zh-CN/concepts/agents-and-workflows"
+        },
+        {
+          "text": "Blueprint 与项目组合",
+          "link": "/zh-CN/concepts/blueprints"
+        },
+        {
+          "text": "Agent 输入与工作区文件",
+          "link": "/zh-CN/concepts/agent-inputs"
+        },
+        {
+          "text": "Agent 自动化",
+          "link": "/zh-CN/concepts/automation"
+        },
+        {
+          "text": "手动重试与 workflow coordinator",
+          "link": "/zh-CN/concepts/retry-and-coordinator"
+        },
+        {
+          "text": "工作流级循环",
+          "link": "/zh-CN/concepts/loops"
+        },
+        {
+          "text": "Agent 提问",
+          "link": "/zh-CN/concepts/questions"
+        },
+        {
+          "text": "Agent 会话",
+          "link": "/zh-CN/concepts/conversations"
+        }
+      ]
+    },
+    {
+      "text": "运行与集成",
+      "items": [
+        {
+          "text": "Coordinator 与执行 worker",
+          "link": "/zh-CN/operations/workers"
+        },
+        {
+          "text": "Agent 适配器架构",
+          "link": "/zh-CN/operations/adapter-architecture"
+        },
+        {
+          "text": "真实 DSH worker 配置",
+          "link": "/zh-CN/operations/dsh-setup"
+        },
+        {
+          "text": "Codex SDK worker 配置",
+          "link": "/zh-CN/operations/codex-setup"
+        },
+        {
+          "text": "触发器",
+          "link": "/zh-CN/operations/triggers"
+        },
+        {
+          "text": "测试与验证",
+          "link": "/zh-CN/operations/testing"
+        }
+      ]
+    },
+    {
+      "text": "参考",
+      "items": [
+        {
+          "text": "架构",
+          "link": "/zh-CN/reference/architecture"
+        },
+        {
+          "text": "API 概览",
+          "link": "/zh-CN/reference/api"
+        },
+        {
+          "text": "适用范围与边界",
+          "link": "/zh-CN/reference/scope"
+        },
+        {
+          "text": "安全",
+          "link": "/zh-CN/reference/security"
+        },
+        {
+          "text": "参与贡献",
+          "link": "/zh-CN/reference/contributing"
+        },
+        {
+          "text": "许可证",
+          "link": "/zh-CN/reference/license"
+        }
+      ]
+    },
+    {
+      "text": "产品文档",
+      "items": [
+        {
+          "text": "核心准则",
+          "link": "/zh-CN/product/principles"
+        },
+        {
+          "text": "产品初衷与定位",
+          "link": "/zh-CN/product/vision"
+        }
+      ]
+    }
+  ]
+}
