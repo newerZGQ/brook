@@ -30,6 +30,13 @@ function pngSize(bytes: Buffer) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
+/** IHDR colour type: 2 = truecolour RGB (no alpha), 6 = truecolour + alpha. */
+function pngColorType(bytes: Buffer) {
+  expect(bytes.subarray(0, 8)).toEqual(PNG_SIGNATURE);
+  expect(bytes.toString('latin1', 12, 16)).toBe('IHDR');
+  return bytes[25];
+}
+
 describe('site icons in apps/web/public', () => {
   it('ships the four icon assets Vite copies to dist root', () => {
     for (const name of ['brook-icon.svg', 'favicon.svg', 'favicon-32.png', 'favicon-16.png']) {
@@ -47,6 +54,15 @@ describe('site icons in apps/web/public', () => {
     expect(pngSize(readAsset('favicon-32.png'))).toEqual({ width: 32, height: 32 });
     expect(pngSize(readAsset('favicon-16.png'))).toEqual({ width: 16, height: 16 });
   });
+
+  it('ships an opaque 180x180 apple-touch-icon within the 12 KB budget', () => {
+    // Full-bleed RGB only: iOS applies its own squircle mask, so a transparent
+    // corner or rounded edge would show up as a dark notch on the home screen.
+    const bytes = readAsset('apple-touch-icon.png');
+    expect(sizeOf('apple-touch-icon.png')).toBeLessThan(12 * 1024);
+    expect(pngSize(bytes)).toEqual({ width: 180, height: 180 });
+    expect(pngColorType(bytes), 'IHDR colour type (2 = RGB, no alpha channel)').toBe(2);
+  });
 });
 
 describe('icon links in apps/web/index.html', () => {
@@ -59,6 +75,15 @@ describe('icon links in apps/web/index.html', () => {
       '<link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />',
     );
     expect(head).toContain('<meta name="theme-color" content="#1d4ed8" />');
+  });
+
+  it('declares the apple-touch-icon for the home screen with a site-root path', () => {
+    const link = '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />';
+    expect(head).toContain(link);
+    expect(head.indexOf(link)).toBeGreaterThan(
+      head.indexOf('<link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />'),
+    );
+    expect(link).toMatch(/href="\/[^"]+"/);
   });
 
   it('places every icon link after <title> and points at site-root paths', () => {
