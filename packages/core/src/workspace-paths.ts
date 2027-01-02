@@ -6,6 +6,27 @@ import { safeResolve } from './fs.js';
 
 export const WORKSPACES_DIR = 'workspaces';
 
+/** Layout of the owner-run asset proposal records under one workspace root. */
+export interface AssetProposalPaths {
+  /** `<workspace root>/asset-proposals` */
+  dir: string;
+  /** `<workspace root>/asset-proposals/applied.jsonl` (append-only apply log). */
+  appliedFile: string;
+  /** `<workspace root>/asset-proposals/backups` (library copies taken before apply). */
+  backupsDir: string;
+}
+
+/** Derive the asset proposal layout from a workspace root path. */
+export function assetProposalPaths(workspaceRoot: string): AssetProposalPaths {
+  const root = path.resolve(workspaceRoot);
+  const dir = path.join(root, 'asset-proposals');
+  return {
+    dir,
+    appliedFile: path.join(dir, 'applied.jsonl'),
+    backupsDir: path.join(dir, 'backups'),
+  };
+}
+
 /** Layout of one workspace directory, derived from `<app-data>/workspaces/<id>`. */
 export interface WorkspacePaths {
   id: string;
@@ -32,6 +53,12 @@ export interface WorkspacePaths {
   projectsDir: string;
   /** `<root>/projects.json` (`projects-registry/v1`) */
   projectsRegistryFile: string;
+  /** `<root>/asset-proposals` (owner-run asset proposal apply records + backups). */
+  assetProposalsDir: string;
+  /** `<root>/asset-proposals/applied.jsonl` (append-only apply log). */
+  assetProposalsAppliedFile: string;
+  /** `<root>/asset-proposals/backups` (library file copies taken before apply). */
+  assetProposalsBackupsDir: string;
   conversationsDir: string;
   /** Per-workspace DSH profile home (the deployment-level `home` stays shared). */
   dshHomeDir: string;
@@ -55,6 +82,7 @@ export function assertWorkspaceId(value: string): string {
 export function workspacePaths(appDataDir: string, workspaceId: string): WorkspacePaths {
   const id = assertWorkspaceId(workspaceId);
   const root = path.join(workspacesRoot(appDataDir), id);
+  const assetProposalLayout = assetProposalPaths(root);
   return {
     id,
     root,
@@ -71,6 +99,9 @@ export function workspacePaths(appDataDir: string, workspaceId: string): Workspa
     workerPresetsFile: path.join(root, 'worker-presets.json'),
     projectsDir: path.join(root, 'projects'),
     projectsRegistryFile: path.join(root, 'projects.json'),
+    assetProposalsDir: assetProposalLayout.dir,
+    assetProposalsAppliedFile: assetProposalLayout.appliedFile,
+    assetProposalsBackupsDir: assetProposalLayout.backupsDir,
     conversationsDir: path.join(root, 'conversations'),
     dshHomeDir: path.join(root, 'dsh-home'),
     locksDir: path.join(root, 'locks'),
