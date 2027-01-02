@@ -7,7 +7,7 @@ source: docs/README-FULL.md#workspaces-one-deployment-many-isolated-workspaces
 
 一个部署（`app-data` 根目录）可以容纳多个**工作区**。每个工作区是自包含的目录
 `workspaces/<workspaceId>/`，拥有自己的配置（`context`、`environment`、`assistant`、
-`ai.concurrency`、`workflow.maxLoopCount`、`paths`、可选 `notifications`）、资产库（`skills/ agents/ workflows/
+`ai.concurrency`、`paths`、可选 `notifications`）、资产库（`skills/ agents/ workflows/
 blueprints/ mcp-servers/ agent-skills/ worker-presets.json`）、项目（`projects.json`、
 `projects/<prj_id>/`）、会话、DSH profile home（`dsh-home/`）、可选 `notifications/`
 投递记录与 `locks/`。
@@ -20,7 +20,7 @@ blueprints/ mcp-servers/ agent-skills/ worker-presets.json`）、项目（`proje
   workspaces/
     ws_default/                    # 默认工作区（首次启动/迁移时创建）
       workspace.yaml               # workspace/v1: id, name, createdAt, copiedFrom?
-      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, workflow, paths, notifications
+      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, notifications
       skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/
       worker-presets.json
       projects.json                # projects-registry/v1

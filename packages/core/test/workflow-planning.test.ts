@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  DEFAULT_MAX_LOOP_COUNT,
-  LOOP_COUNT_HARD_MAX,
-  MAX_LOOP_COUNT,
-  type WorkflowDefinition,
-} from '@brook/contracts';
+import { type WorkflowDefinition } from '@brook/contracts';
 import { normalizeWorkflowDefinition, validateWorkflowDefinition } from '../src/workflow.js';
 
 function workflow(): WorkflowDefinition {
@@ -46,7 +41,7 @@ describe('workflow execution planning', () => {
     expect(outcome.result.valid).toBe(true);
   });
 
-  it('normalizes a workflow loop and rejects counts above the default limit', () => {
+  it('normalizes a workflow loop and accepts any positive iteration limit', () => {
     const definition = workflow();
     definition.loop = { count: 3, budget: { max_calls: 5 } };
     const normalized = normalizeWorkflowDefinition(definition);
@@ -54,44 +49,36 @@ describe('workflow execution planning', () => {
       { segment: 'main', count: 3, budget: { max_calls: 5 } },
     ]);
 
-    definition.loop = { count: MAX_LOOP_COUNT + 1 };
-    const rejected = validateWorkflowDefinition(definition);
-    expect(rejected.result.valid).toBe(false);
-    expect(rejected.result.errors.map((error) => error.code)).toContain('loop_count_exceeded');
+    // There is no global upper limit on the loop count.
+    definition.loop = { count: 10_000_000 };
+    expect(validateWorkflowDefinition(definition).result.valid).toBe(true);
   });
 
-  it('applies the default loop limit unless workflow.maxLoopCount is configured', () => {
-    const atDefault = workflow();
-    atDefault.loop = { count: DEFAULT_MAX_LOOP_COUNT };
-    expect(validateWorkflowDefinition(atDefault).result.valid).toBe(true);
+  it('runs once when the workflow does not write a loop', () => {
+    const normalized = normalizeWorkflowDefinition(workflow());
+    expect(normalized.loops).toEqual([{ segment: 'main', count: 1 }]);
+  });
 
-    const overDefault = workflow();
-    overDefault.loop = { count: DEFAULT_MAX_LOOP_COUNT + 1 };
-    const rejectedDefault = validateWorkflowDefinition(overDefault);
-    expect(rejectedDefault.result.valid).toBe(false);
-    const issue = rejectedDefault.result.errors.find((error) => error.code === 'loop_count_exceeded');
-    expect(issue).toMatchObject({ path: 'loop.count', severity: 'error' });
-    expect(issue?.message).toContain('workflow.maxLoopCount');
-
-    const atConfigured = workflow();
-    atConfigured.loop = { count: 5000 };
-    expect(validateWorkflowDefinition(atConfigured, { maxLoopCount: 5000 }).result.valid).toBe(true);
-
-    const overConfigured = workflow();
-    overConfigured.loop = { count: 5001 };
-    const rejectedConfigured = validateWorkflowDefinition(overConfigured, { maxLoopCount: 5000 });
-    expect(rejectedConfigured.result.valid).toBe(false);
-    expect(rejectedConfigured.result.errors.map((error) => error.code)).toContain(
-      'loop_count_exceeded',
+  it('requires a positive integer loop count whenever looping is allowed', () => {
+    const missing = workflow();
+    missing.loop = {} as WorkflowDefinition['loop'];
+    const missingOutcome = validateWorkflowDefinition(missing);
+    expect(missingOutcome.result.valid).toBe(false);
+    const missingIssue = missingOutcome.result.errors.find((error) => error.code === 'schema');
+    expect(missingIssue).toMatchObject({ path: 'loop.count', severity: 'error' });
+    expect(missingIssue?.message).toContain(
+      'loop count (upper limit) is required when looping is allowed',
     );
-  });
 
-  it('still rejects counts above the schema hard limit', () => {
-    const definition = workflow();
-    definition.loop = { count: LOOP_COUNT_HARD_MAX + 1 };
-    expect(
-      validateWorkflowDefinition(definition, { maxLoopCount: LOOP_COUNT_HARD_MAX }).result.valid,
-    ).toBe(false);
+    for (const count of [0, -1, 1.5]) {
+      const definition = workflow();
+      definition.loop = { count };
+      const outcome = validateWorkflowDefinition(definition);
+      expect(outcome.result.valid).toBe(false);
+      const issue = outcome.result.errors.find((error) => error.code === 'schema');
+      expect(issue).toMatchObject({ path: 'loop.count', severity: 'error' });
+      expect(issue?.message).toContain('loop count (upper limit) must be a positive integer');
+    }
   });
 
   it('keeps outputs and validates their paths and automation', () => {

@@ -3,12 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import YAML from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  DEFAULT_MAX_LOOP_COUNT,
-  LOOP_COUNT_HARD_MAX,
-  appConfigSchema,
-  workspaceConfigSchema,
-} from '@brook/contracts';
+import { appConfigSchema, workspaceConfigSchema } from '@brook/contracts';
 import {
   defaultDeploymentConfig,
   defaultWorkspaceConfig,
@@ -84,30 +79,18 @@ describe('workspace-config/v1', () => {
     expect(loaded.paths.skills).toBe('skills');
   });
 
-  it('defaults workflow.maxLoopCount and accepts a configured value', async () => {
-    const defaults = defaultWorkspaceConfig('ws_default');
-    expect(defaults.workflow.maxLoopCount).toBe(DEFAULT_MAX_LOOP_COUNT);
+  it('keeps no workspace-scoped workflow loop limit', async () => {
+    expect('workflow' in defaultWorkspaceConfig('ws_default')).toBe(false);
 
+    // A leftover `workflow.maxLoopCount` section from an older config.yaml is
+    // ignored instead of blocking startup: each workflow owns its loop count.
     const dir = await tempDir('brook-ws-workflow-config-');
     await writeFile(
       path.join(dir, 'config.yaml'),
       YAML.stringify({ schema: 'workspace-config/v1', workflow: { maxLoopCount: 5000 } }),
     );
     const loaded = await loadWorkspaceConfig(dir);
-    expect(loaded.workflow.maxLoopCount).toBe(5000);
-
-    expect(
-      workspaceConfigSchema.safeParse({ schema: 'workspace-config/v1', workflow: {} }).data?.workflow
-        .maxLoopCount,
-    ).toBe(DEFAULT_MAX_LOOP_COUNT);
-    for (const invalid of [0, -1, 1.5, LOOP_COUNT_HARD_MAX + 1]) {
-      expect(
-        workspaceConfigSchema.safeParse({
-          schema: 'workspace-config/v1',
-          workflow: { maxLoopCount: invalid },
-        }).success,
-      ).toBe(false);
-    }
+    expect('workflow' in loaded).toBe(false);
   });
 });
 
@@ -172,11 +155,10 @@ describe('mergeWorkspaceRuntimeConfig', () => {
     expect((mergedB.agentRuntimes.dsh!.options.env as Record<string, string>).DEEPSEEK_API_KEY).toBe('deployment-key');
   });
 
-  it('merges workspace workflow.maxLoopCount into the runtime config', () => {
+  it('does not merge a workspace workflow loop limit into the runtime config', () => {
     const appDataDir = '/tmp/brook-app';
     const workspaceRoot = path.join(appDataDir, 'workspaces', 'ws_a');
     const workspace = defaultWorkspaceConfig('ws_a');
-    workspace.workflow.maxLoopCount = 5000;
     const merged = mergeWorkspaceRuntimeConfig({
       appDataDir,
       workspaceId: 'ws_a',
@@ -184,16 +166,7 @@ describe('mergeWorkspaceRuntimeConfig', () => {
       deployment: defaultDeploymentConfig(appDataDir),
       workspace,
     });
-    expect(merged.workflow).toEqual({ maxLoopCount: 5000 });
-
-    const defaultMerged = mergeWorkspaceRuntimeConfig({
-      appDataDir,
-      workspaceId: 'ws_a',
-      workspaceRoot,
-      deployment: defaultDeploymentConfig(appDataDir),
-      workspace: defaultWorkspaceConfig('ws_a'),
-    });
-    expect(defaultMerged.workflow).toEqual({ maxLoopCount: DEFAULT_MAX_LOOP_COUNT });
+    expect('workflow' in merged).toBe(false);
   });
 
   it('AC-22: rejects a profileHome outside the workspace', () => {

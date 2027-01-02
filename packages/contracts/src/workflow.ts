@@ -147,18 +147,6 @@ export const DEFAULT_AI_TIMEOUT_SECONDS = 1800;
 
 export const DEFAULT_COORDINATOR_MAX_CALLS = 3;
 
-/** Default upper bound for a workflow-level loop count. */
-export const DEFAULT_MAX_LOOP_COUNT = 1000;
-
-/** Defensive hard upper bound for workspace `workflow.maxLoopCount`. */
-export const LOOP_COUNT_HARD_MAX = 1_000_000;
-
-/**
- * Default upper bound for a workflow-level loop count. Workspace config
- * `workflow.maxLoopCount` overrides it; kept for existing importers.
- */
-export const MAX_LOOP_COUNT = DEFAULT_MAX_LOOP_COUNT;
-
 /**
  * Default gate return (send-back) limit for each triggering agent. Every
  * agent that triggers a return has its own quota; the authoritative used/bonus
@@ -201,12 +189,18 @@ export type LoopBudget = z.infer<typeof loopBudgetSchema>;
 
 /**
  * Workflow-level repetition. The whole workflow segment runs `count` times;
- * every agent, including owner gates, runs again on each iteration.
+ * every agent, including owner gates, runs again on each iteration. Writing
+ * `loop` allows looping, so `count` (the loop's upper limit of iterations) is
+ * required then; there is no maximum value.
  */
 export const loopSpecSchema = z.object({
-  // The schema only rejects absurd values; the effective limit comes from the
-  // workspace `workflow.maxLoopCount` and is checked by core validation.
-  count: z.number().int().positive().max(LOOP_COUNT_HARD_MAX).default(1),
+  count: z
+    .number({
+      required_error: 'loop count (upper limit) is required when looping is allowed',
+      invalid_type_error: 'loop count (upper limit) must be a positive integer',
+    })
+    .int('loop count (upper limit) must be a positive integer')
+    .positive('loop count (upper limit) must be a positive integer'),
   budget: loopBudgetSchema.optional(),
 });
 export type LoopSpec = z.infer<typeof loopSpecSchema>;

@@ -30,7 +30,6 @@ import type {
   WorkflowDetail,
   WorkflowLibraryEntry,
   WorkflowRef,
-  WorkflowSettings,
   WorkflowVariantAgentOverride,
   WorkflowVariantDiff,
   ContextUpdate,
@@ -65,7 +64,6 @@ import type {
 } from '@brook/contracts';
 import {
   blueprintSchema,
-  DEFAULT_MAX_LOOP_COUNT,
   MAX_AI_CONCURRENCY,
   nextVariantName,
   triggerActivityViewSchema,
@@ -732,8 +730,6 @@ export class ProductService {
       skillIds: [...this.skillIdsCache],
       mcpServerIds: [...this.mcpServerIdsCache],
       mcpSupport: (id: string) => this.mcpSupport(id),
-      maxLoopCount:
-        this.options.config.workflow?.maxLoopCount ?? DEFAULT_MAX_LOOP_COUNT,
     };
   }
 
@@ -2631,17 +2627,6 @@ export class ProductService {
     // Updates the local worker listing and wakes work waiting for capacity.
     this.workers.setLocalConcurrency(concurrency);
     return this.getAiSettings();
-  }
-
-  /**
-   * Read-only workspace workflow limits. `workflow.maxLoopCount` is edited in
-   * the workspace `config.yaml` and takes effect after a restart.
-   */
-  workflowSettings(): WorkflowSettings {
-    return {
-      maxLoopCount:
-        this.options.config.workflow?.maxLoopCount ?? DEFAULT_MAX_LOOP_COUNT,
-    };
   }
 
   async getEnvironment(): Promise<EnvironmentVariables> {

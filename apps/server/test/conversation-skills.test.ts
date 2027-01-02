@@ -79,7 +79,7 @@ describe('seedAgentSkills', () => {
     expect(author?.content).toContain('coordinator.gate');
     expect(author?.content).toContain('max_returns');
     expect(author?.content).toContain('"action":"proceed"');
-    expect(author?.content).toContain('workflow.maxLoopCount');
+    expect(author?.content).toContain('loop.count');
     const operate = AGENT_SKILLS.find((skill) => skill.id === 'brook-operate-project');
     expect(operate?.content).toContain('accept-gate');
     expect(operate?.content).toContain('reopen-gate');

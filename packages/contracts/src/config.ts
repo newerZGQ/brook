@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { DEFAULT_MAX_LOOP_COUNT, LOOP_COUNT_HARD_MAX } from './workflow.js';
 
 /** Mirrors `MAX_AI_CONCURRENCY` in settings.ts (kept here to avoid a module cycle). */
 const MAX_AI_CONCURRENCY_LIMIT = 64;
@@ -155,16 +154,6 @@ export const workspaceConfigSchema = z.object({
       concurrency: z.number().int().positive().max(MAX_AI_CONCURRENCY_LIMIT).default(1),
     })
     .default({}),
-  workflow: z
-    .object({
-      maxLoopCount: z
-        .number()
-        .int()
-        .positive()
-        .max(LOOP_COUNT_HARD_MAX)
-        .default(DEFAULT_MAX_LOOP_COUNT),
-    })
-    .default({}),
   paths: workspacePathsSchema.default({}),
   agentRuntimes: z.record(z.string(), workspaceRuntimeOverrideSchema).optional(),
   /**
@@ -198,8 +187,6 @@ export interface RuntimeConfig {
   context: ContextConfig;
   assistant: AssistantConfig;
   ai: { concurrency: number; maxConcurrency?: number };
-  /** Workspace-scoped workflow limits (`workflow.maxLoopCount`). */
-  workflow?: { maxLoopCount?: number };
   paths: ResolvedWorkspacePaths;
   workspaceId: string;
   workspaceRoot: string;
