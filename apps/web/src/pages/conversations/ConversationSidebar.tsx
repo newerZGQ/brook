@@ -1,3 +1,4 @@
+import { ChevronLeftIcon, ChevronRightIcon, IconButton } from '../../icons';
 import { ConversationTabPanel } from './ConversationTabPanel';
 
 export function ConversationSidebar({
@@ -18,17 +19,14 @@ export function ConversationSidebar({
   if (collapsed) {
     return (
       <aside className="conversations-sidebar collapsed" aria-label="Sidebar">
-        <button
-          type="button"
-          className="button small sidebar-expand"
-          aria-expanded={false}
-          aria-controls={panelId}
-          aria-label="Expand sidebar"
+        <IconButton
+          label="Expand sidebar"
           title="Expand sidebar"
+          icon={<ChevronLeftIcon />}
+          expanded={false}
+          controls={panelId}
           onClick={() => onCollapsedChange(false)}
-        >
-          ‹
-        </button>
+        />
         <div id={panelId} hidden />
       </aside>
     );
@@ -51,17 +49,14 @@ export function ConversationSidebar({
               ×
             </button>
           ) : (
-            <button
-              type="button"
-              className="icon-button"
-              aria-expanded={true}
-              aria-controls={panelId}
-              aria-label="Collapse sidebar"
+            <IconButton
+              label="Collapse sidebar"
               title="Collapse sidebar"
+              icon={<ChevronRightIcon />}
+              expanded
+              controls={panelId}
               onClick={() => onCollapsedChange(true)}
-            >
-              ›
-            </button>
+            />
           )}
         </div>
       </div>

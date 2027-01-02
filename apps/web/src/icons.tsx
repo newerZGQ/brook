@@ -191,6 +191,15 @@ export function ChevronRightIcon({ size, className }: IconProps = {}) {
   );
 }
 
+/** Collapse / expand a side panel or rail (points left). */
+export function ChevronLeftIcon({ size, className }: IconProps = {}) {
+  return (
+    <Icon size={size} className={className}>
+      <path d="M9.8 3.6L5.4 8l4.4 4.4" />
+    </Icon>
+  );
+}
+
 /** Running project / running bucket. */
 export function RunningIcon({ size, className }: IconProps = {}) {
   return (
