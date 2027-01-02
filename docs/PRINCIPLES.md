@@ -126,6 +126,8 @@
     events.jsonl           # 追加式变体事件（只有 id / 摘要 / 时间，不含凭据或文件内容）
   conversations/<conversation-id>/   # 会话数据
     conversation.yaml / messages.jsonl / recommendations.jsonl / target_history.jsonl
+    actions.jsonl                    # 会话工具动作日志（追加式；每次工具调用一行：at / tool / args_digest / decision / result_status；不含参数原文）
+    confirmations.json               # 破坏性动作的业主确认记录（工具 + 参数摘要绑定、一次性、带过期时间）
     variants/<variant-id>.yaml       # 临时工作流变体（workflow-variant/v1；随会话删除，不进库、不产生库 revision）
 ```
 
@@ -160,6 +162,8 @@
 - 编辑库之间只存引用：节点引用 Skill 和 MCP server，工作流引用节点，蓝图引用工作流；被引用对象在编辑处共享同一份定义。
 - 项目创建时把引用链解析为完整的 `progress/workflow.yaml`，并把用到的 Skill 复制到 `progress/skills/`、MCP 连接复制到 `progress/mcp-servers/`，记录摘要；后续库编辑不影响已有项目，外部改动流程副本会被检测为配置损坏。
 - 临时工作流变体（`workflow-variant/v1`）只存在会话目录 `conversations/<id>/variants/`，不写 `workflows/` / `agents/`，不产生库 revision；用它创建项目时冻结进 `progress/workflow.yaml`，来源记录在 `project.yaml` 的 `source.segments[].variant`（`segments[].workflow` 仍是基准 ref）。只有显式「保存为新工作流」才新增库文件（新工作流 r1；被覆盖的 Agent 新建为库 Agent r1，原 Agent 与基准工作流不变）。
+- 会话工具动作日志 `conversations/<id>/actions.jsonl` 由 `ConversationToolbox.execute()`（`apps/server/src/conversation-tools.ts`）每次工具调用追加一行，写者只有会话服务；行内只存参数规范 JSON 的 sha256（`args_digest`），从不存参数原文、凭据或对话正文。只看磁盘即可对账「这次会话改过什么」；它只随时间追加，不回填历史会话（既有会话目录只有在发生新动作后才出现该文件）。已获业主确认的破坏性调用因须先落盘再执行副作用，会先写一行意图（`decision=allowed` / `result_status=ok`），执行失败再追加一行更正（`decision=error` / `result_status=error`，同一 `confirmation_id`，如 `error_code=revision_conflict`）；读取方须以同一 `confirmation_id` 的最后一行作为该次调用的结果。
+- 破坏性工具（当前只有 `brook_trigger_delete`，清单在 `apps/server/src/conversation-actions.ts` 的 `DESTRUCTIVE_CONVERSATION_TOOLS`）未获业主确认一律不执行：会话工具返回结构化的 `needs_confirmation` 结果（不含 `confirmation_id`，批准 id 只在业主侧），确认记录落在 `conversations/<id>/confirmations.json`，只有业主侧入口（会话页的待确认卡片 / `POST /api/conversations/:id/confirmations/:confirmationId/decision`）能改它的状态。确认绑定「工具 + 参数摘要」，一次性且带过期时间；模型无法自行确认。动作日志与确认记录的写入都不创建会话目录：会话被删除后，在途工具调用不会把目录或其文件重新建出来。
 - 资产提案的应用只由 owner 显式执行 `scripts/apply-asset-proposals.mjs apply` 写入：复核后追加 `asset-proposals/applied.jsonl`，并在覆盖前把库文件复制到 `asset-proposals/backups/`；默认 `dry-run` 只读，不写任何文件。应用记录与备份是工作区内的普通文本文件，可直接在磁盘检查。
 
 ---

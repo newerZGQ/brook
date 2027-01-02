@@ -395,8 +395,12 @@ describe('Agent conversations', () => {
     expect(systemPrompt).toContain('## Trigger tools in this conversation');
     expect(systemPrompt).toContain('brook_trigger_list');
     expect(systemPrompt).toContain('brook_trigger_delete');
-    // The Trigger section must not contradict the core rule that asks the owner
-    // first: it only states that the tools have no built-in confirmation step.
+    // The Trigger section states the server-side confirmation gate for
+    // brook_trigger_delete and still asks the owner before deleting or pausing.
+    expect(systemPrompt).toContain('needs_confirmation: true');
+    expect(systemPrompt).toContain(
+      'brook_trigger_delete never applies without the owner’s confirmation',
+    );
     expect(systemPrompt).toContain(
       'ask the owner in the conversation before deleting or pausing a Trigger',
     );

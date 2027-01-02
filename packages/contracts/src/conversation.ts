@@ -159,6 +159,11 @@ export interface ConversationDetail extends ConversationSummary {
   variants?: WorkflowVariantSummary[];
   /** The single open recommendation, if any. History stays on disk. */
   open_recommendation: ConversationRecommendation | null;
+  /**
+   * Destructive tool calls waiting for the owner's decision in this
+   * conversation; omitted when there is nothing to confirm.
+   */
+  pending_confirmations?: OwnerConfirmation[];
   /** True while a turn is running in this server process. Never persisted. */
   running: boolean;
   /** Last failed/cancelled/aborted turn in this server process, if any. */
@@ -196,3 +201,109 @@ export const sendConversationMessageBodySchema = z
     message: 'message text must not be empty',
   });
 export type SendConversationMessageInput = z.infer<typeof sendConversationMessageBodySchema>;
+
+// ---- Session action audit log (D-2 F-1) ----
+
+/**
+ * Decision recorded for one conversation tool call:
+ * - `allowed`: the call ran (destructive tools only after the owner approved);
+ * - `needs_confirmation`: a destructive call that did not run because the owner
+ *   has not approved this exact tool + arguments yet;
+ * - `denied`: the owner explicitly rejected this destructive call;
+ * - `error`: the call failed (bad arguments, service error, rejected revision).
+ */
+export const conversationActionDecisionSchema = z.enum([
+  'allowed',
+  'needs_confirmation',
+  'denied',
+  'error',
+]);
+export type ConversationActionDecision = z.infer<typeof conversationActionDecisionSchema>;
+
+export const conversationActionResultStatusSchema = z.enum(['ok', 'error']);
+export type ConversationActionResultStatus = z.infer<typeof conversationActionResultStatusSchema>;
+
+/**
+ * One line of `conversations/<conversationId>/actions.jsonl`: normally one line
+ * per tool call, success, error or refusal alike. The raw arguments are never
+ * stored — only `args_digest`, the sha256 of their canonical JSON.
+ *
+ * The exception is an approved destructive call: because it must be on disk
+ * before the side effect, it first appends an intent line (`decision: 'allowed'`,
+ * `result_status: 'ok'`, with its `confirmation_id`) and, if the action then
+ * fails, appends a correction line (`decision: 'error'`, `result_status: 'error'`,
+ * same `confirmation_id`, e.g. `error_code: 'revision_conflict'`). Readers must
+ * take the last line for a given `confirmation_id` as the outcome of that call.
+ */
+export const conversationActionLogEntrySchema = z.object({
+  at: z.string(),
+  tool: z.string().min(1).max(100),
+  args_digest: z.string().regex(/^[0-9a-f]{64}$/),
+  decision: conversationActionDecisionSchema,
+  result_status: conversationActionResultStatusSchema,
+  /** Turn that issued the call, when the caller knows it. */
+  turn_id: z.string().min(1).max(200).optional(),
+  /** Owner confirmation bound to this call (destructive tools only). */
+  confirmation_id: z.string().min(1).max(200).optional(),
+  error_code: z.string().min(1).max(100).optional(),
+});
+export type ConversationActionLogEntry = z.infer<typeof conversationActionLogEntrySchema>;
+
+// ---- Owner confirmation for destructive conversation tools (D-2 F-2) ----
+
+export const ownerConfirmationStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'rejected',
+  'consumed',
+]);
+export type OwnerConfirmationStatus = z.infer<typeof ownerConfirmationStatusSchema>;
+
+/**
+ * An owner-side confirmation for one destructive tool call, stored in
+ * `conversations/<conversationId>/confirmations.json`. It is bound to one
+ * `tool` + `args_digest` pair, single-use (`consumed`) and expires
+ * (`expires_at`). The model can neither create nor approve one: only the
+ * owner-facing API (`POST /api/conversations/:id/confirmations/:confirmationId/decision`)
+ * changes the status.
+ */
+export const ownerConfirmationSchema = z.object({
+  schema: z.literal('owner-confirmation/v1').default('owner-confirmation/v1'),
+  id: z.string().min(1).max(100),
+  conversation_id: conversationIdSchema,
+  tool: z.string().min(1).max(100),
+  args_digest: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Server-written single line shown to the owner; never raw arguments. */
+  summary: z.string().min(1).max(500),
+  status: ownerConfirmationStatusSchema,
+  created_at: z.string().datetime(),
+  expires_at: z.string().datetime(),
+  decided_at: z.string().datetime().nullable().default(null),
+  consumed_at: z.string().datetime().nullable().default(null),
+});
+export type OwnerConfirmation = z.infer<typeof ownerConfirmationSchema>;
+
+/**
+ * Structured tool result for a destructive call that still needs the owner.
+ * It intentionally carries no `confirmation_id`: the approval id stays on the
+ * owner side (`GET /api/conversations/:id` → `pending_confirmations`), and the
+ * model simply repeats the same tool call with the same arguments after the
+ * owner approves it.
+ */
+export const toolNeedsConfirmationSchema = z.object({
+  needs_confirmation: z.literal(true),
+  tool: z.string().min(1),
+  summary: z.string().min(1),
+  expires_at: z.string(),
+  note: z.string(),
+});
+export type ToolNeedsConfirmation = z.infer<typeof toolNeedsConfirmationSchema>;
+
+export const ownerConfirmationDecisionSchema = z.enum(['approve', 'reject']);
+export type OwnerConfirmationDecision = z.infer<typeof ownerConfirmationDecisionSchema>;
+
+/** Body of POST /api/conversations/:id/confirmations/:confirmationId/decision. */
+export const decideOwnerConfirmationBodySchema = z
+  .object({ decision: ownerConfirmationDecisionSchema })
+  .strict();
+export type DecideOwnerConfirmationInput = z.infer<typeof decideOwnerConfirmationBodySchema>;

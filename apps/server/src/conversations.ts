@@ -17,6 +17,8 @@ import {
   type ConversationTargetKind,
   type ConversationTargetSource,
   type CreateConversationInput,
+  type OwnerConfirmation,
+  type OwnerConfirmationDecision,
   type RecommendationCandidate,
   type SseEvent,
   type WorkflowVariantSummary,
@@ -43,6 +45,7 @@ import {
   agentSkillsDir,
   seedAgentSkills,
 } from './conversation-skills.js';
+import { ConversationConfirmationStore } from './conversation-actions.js';
 import { VariantService } from './variants.js';
 import {
   ConversationToolbox,
@@ -153,11 +156,15 @@ function conversationRuntimeRank(id: string, adapter: string): number {
  *
  * conversation.yaml stores the runtime/model route and SDK session pointer.
  * messages.jsonl is a presentation mirror only: it is never replayed as model
- * context. No turn/tool/action logs are persisted.
+ * context. Tool calls are not replayed either, but they are audited: one line
+ * per call in actions.jsonl (`at` / `tool` / `args_digest` / `decision` /
+ * `result_status`; the arguments themselves are never stored) and, for
+ * destructive tools, the owner confirmation in confirmations.json.
  */
 export class ConversationManager {
   readonly toolbox: ConversationToolbox;
   readonly variants: VariantService;
+  readonly confirmations: ConversationConfirmationStore;
   private readonly conversationsDir: string;
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastErrors = new Map<string, { code: string; message: string }>();
@@ -166,6 +173,10 @@ export class ConversationManager {
 
   constructor(private readonly options: ConversationManagerOptions) {
     this.conversationsDir = path.join(options.workspaceRoot, 'conversations');
+    this.confirmations = new ConversationConfirmationStore(
+      (id) => this.conversationDir(id),
+      { ...(options.log ? { log: options.log } : {}) },
+    );
     this.variants = new VariantService({
       service: options.service,
       workspaceRoot: options.workspaceRoot,
@@ -182,6 +193,7 @@ export class ConversationManager {
       },
     });
     const hooks: ConversationToolboxHooks = {
+      confirmations: this.confirmations,
       resolveTarget: (id) => this.getTarget(id),
       bindTarget: async (id, input) => {
         const detail = await this.setTarget(id, {
@@ -482,15 +494,45 @@ export class ConversationManager {
       });
     }
     const { variants: _badges, ...base } = this.summary(meta, messages);
+    let pendingConfirmations: OwnerConfirmation[] = [];
+    try {
+      pendingConfirmations = await this.confirmations.pending(id);
+    } catch (confirmError) {
+      this.options.log?.('failed to read conversation confirmations', {
+        conversationId: id,
+        error: String((confirmError as Error).message ?? confirmError),
+      });
+    }
     return {
       ...base,
       ...(variants ? { variants } : {}),
       messages,
       open_recommendation: openRecommendation,
       running,
+      ...(pendingConfirmations.length > 0 ? { pending_confirmations: pendingConfirmations } : {}),
       ...(error ? { error } : {}),
       unanswered: !running && last?.role === 'user',
     };
+  }
+
+  /**
+   * Owner decision on a destructive-action confirmation (D-2 F-2). Only the
+   * owner-facing HTTP route reaches this; the conversation tools can neither
+   * approve nor create a confirmation on the model's behalf.
+   */
+  async decideConfirmation(
+    conversationId: string,
+    confirmationId: string,
+    decision: OwnerConfirmationDecision,
+  ): Promise<OwnerConfirmation> {
+    await this.readMeta(conversationId);
+    const confirmation = await this.confirmations.decide(
+      conversationId,
+      confirmationId,
+      decision,
+    );
+    this.notify(conversationId);
+    return confirmation;
   }
 
   /**
@@ -1122,7 +1164,8 @@ export class ConversationManager {
       '',
       '- You can list, read, create, update, delete, pause or resume, run now, and read the activity of every Trigger in this workspace with brook_trigger_list, brook_trigger_get, brook_trigger_create, brook_trigger_update, brook_trigger_delete, brook_trigger_set_enabled, brook_trigger_run_now and brook_trigger_activity. They only reach this workspace’s Triggers.',
       '- Read a Trigger with brook_trigger_get before changing it and pass the revision it returned. On revision_conflict, read it again with brook_trigger_get and retry with the current revision instead of guessing.',
-      '- The Trigger tools apply a delete or a pause in one call: the tools themselves have no built-in confirmation step and no confirm token, and there is no undo — a deleted Trigger will never fire again and its activity history is removed, and a paused Trigger stops firing until it is enabled again. Follow the core rule below and ask the owner in the conversation before deleting or pausing a Trigger, then report the result and the new revision to the owner.',
+      '- Deleting a Trigger is destructive and gated on the server: brook_trigger_delete never applies without the owner’s confirmation of that exact call (same id and revision). Until the owner approves it, the call changes nothing and returns { needs_confirmation: true, tool, summary, expires_at }. Show the summary to the owner, ask them to approve it in Brook, and after they confirm repeat the identical call; one approval covers one call and expires. If the owner rejects it, the call fails with business_precondition — do not try again unless the owner asks you to.',
+      '- Pausing or resuming a Trigger applies in one call with no server-side confirmation step, and there is no undo — a deleted Trigger will never fire again and its activity history is removed, and a paused Trigger stops firing until it is enabled again. Also follow the core rule below and ask the owner in the conversation before deleting or pausing a Trigger, then report the result and the new revision to the owner.',
       '',
       '## Operating rules',
       '',

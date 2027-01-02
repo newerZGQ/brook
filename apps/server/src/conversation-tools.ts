@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
+  conversationIdSchema,
   createProjectSchema,
   TRIGGER_ID_PATTERN,
   triggerActivityOrderSchema,
@@ -8,9 +9,12 @@ import {
   triggerCreateSchema,
   triggerUpdateSchema,
   workflowVariantPatchSchema,
+  type ConversationActionLogEntry,
   type ConversationRecommendation,
   type ConversationTarget,
   type ConversationTargetKind,
+  type OwnerConfirmation,
+  type ToolNeedsConfirmation,
   type TriggerActivityOrder,
   type TriggerActivityViewFilter,
   type TriggerDetailView,
@@ -37,6 +41,13 @@ import {
   projectStartIdempotencyKey,
   runProjectStart,
 } from './conversation-start.js';
+import {
+  DESTRUCTIVE_CONVERSATION_TOOLS,
+  actionArgsDigest,
+  appendConversationAction,
+  summarizeDestructiveToolCall,
+  type ToolConfirmationHooks,
+} from './conversation-actions.js';
 import type {
   CreateVariantInput,
   SaveAsWorkflowResult,
@@ -56,9 +67,16 @@ export interface BrookToolDefinition {
 
 export interface ToolExecutionContext {
   conversationId?: string;
+  /** Turn that issued the call; recorded in the action log as `turn_id`. */
+  turnId?: string;
 }
 
 export interface ConversationToolboxHooks {
+  /**
+   * Owner-side confirmations for destructive tools (D-2 F-2). Without them a
+   * destructive call is refused: the model can never confirm its own call.
+   */
+  confirmations?: ToolConfirmationHooks;
   /** Current target plus whether the conversation metadata exists. */
   resolveTarget(
     conversationId: string,
@@ -633,7 +651,7 @@ export const BROOK_TOOL_DEFINITIONS: BrookToolDefinition[] = [
   {
     name: 'brook_trigger_delete',
     description:
-      'Delete a Trigger in this workspace. Deletion takes effect immediately and cannot be undone: the Trigger will never fire again and its activity history is removed. This tool has no built-in confirmation step (the call applies right away), so follow the core rule and ask the owner in the conversation before deleting. The revision must be the one you read with brook_trigger_get; a stale revision fails with revision_conflict (read the Trigger again).',
+      'Delete a Trigger in this workspace. The deletion cannot be undone: the Trigger will never fire again and its activity history is removed. This tool is destructive and is gated on the server: it never applies without an owner confirmation. A call without an approval for this exact id and revision changes nothing and returns { needs_confirmation: true, tool, summary, expires_at } — show that summary to the owner, ask them to approve it in Brook, and then call brook_trigger_delete again with the same arguments. One approval covers one call and expires. The revision must be the one you read with brook_trigger_get; a stale revision fails with revision_conflict (read the Trigger again).',
     inputSchema: schema({ id: TRIGGER_ID, revision: TRIGGER_REVISION }, ['id', 'revision']),
   },
   {
@@ -687,6 +705,15 @@ function isRecord(value: unknown): value is JsonRecord {
 function asArgs(value: unknown): JsonRecord {
   if (!isRecord(value)) throw new AppError('bad_request', 'tool arguments must be an object');
   return value;
+}
+
+/** Error code recorded in the action log: the AppError code, else `tool_error`. */
+function errorCode(error: unknown): string {
+  return error instanceof AppError ? error.code : 'tool_error';
+}
+
+function isEnoent(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
 function requiredString(args: JsonRecord, key: string): string {
@@ -1050,12 +1077,273 @@ export class ConversationToolbox {
     }
   }
 
+  /**
+   * The single conversation tool entry point. Every call — success, error or
+   * refusal — appends one line to `conversations/<id>/actions.jsonl`, and a
+   * tool in `DESTRUCTIVE_CONVERSATION_TOOLS` only runs after the owner
+   * approved this exact tool + arguments (see executeDestructive).
+   */
   async execute(
     name: string,
     rawArgs: unknown,
     context: ToolExecutionContext = {},
   ): Promise<unknown> {
-    const args = asArgs(rawArgs ?? {});
+    const conversationId = context.conversationId;
+    const digest = actionArgsDigest(rawArgs ?? {});
+    const base = {
+      at: new Date().toISOString(),
+      tool: name,
+      args_digest: digest,
+      ...(context.turnId ? { turn_id: context.turnId } : {}),
+    };
+
+    let args: JsonRecord;
+    try {
+      args = asArgs(rawArgs ?? {});
+    } catch (error) {
+      await this.recordAction(
+        conversationId,
+        { ...base, decision: 'error', result_status: 'error', error_code: errorCode(error) },
+        false,
+      );
+      throw error;
+    }
+
+    if (DESTRUCTIVE_CONVERSATION_TOOLS.has(name)) {
+      return this.executeDestructive(name, args, context, base);
+    }
+
+    try {
+      const result = await this.dispatch(name, args, context);
+      await this.recordAction(
+        conversationId,
+        { ...base, decision: 'allowed', result_status: 'ok' },
+        false,
+      );
+      return result;
+    } catch (error) {
+      await this.recordAction(
+        conversationId,
+        { ...base, decision: 'error', result_status: 'error', error_code: errorCode(error) },
+        false,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Destructive tools never run on the model's word: they need an owner
+   * confirmation bound to this tool + arguments, spent once and expiring.
+   * Without one the call changes nothing and returns a structured
+   * `{ needs_confirmation: true, ... }` result for the owner to decide on.
+   */
+  private async executeDestructive(
+    name: string,
+    args: JsonRecord,
+    context: ToolExecutionContext,
+    base: Pick<ConversationActionLogEntry, 'at' | 'tool' | 'args_digest' | 'turn_id'>,
+  ): Promise<unknown> {
+    const conversationId = context.conversationId;
+    const confirmations = this.hooks?.confirmations;
+    const scoped =
+      conversationId !== undefined && conversationIdSchema.safeParse(conversationId).success;
+    if (!confirmations || !scoped) {
+      // No conversation means no owner-side confirmation channel: fail closed.
+      await this.recordAction(
+        conversationId,
+        {
+          ...base,
+          decision: 'denied',
+          result_status: 'error',
+          error_code: 'owner_confirmation_unavailable',
+        },
+        false,
+      );
+      throw new AppError(
+        'business_precondition',
+        `${name} needs the owner's confirmation and only runs inside a conversation turn`,
+        { reason: 'owner_confirmation_required' },
+        422,
+      );
+    }
+
+    // Validate the arguments before opening (or spending) a confirmation, so an
+    // invalid call fails as bad_request and never leaves the owner an
+    // approvable confirmation for a call that could never succeed (CR-5).
+    try {
+      this.validateDestructiveArgs(name, args);
+    } catch (error) {
+      await this.recordAction(
+        conversationId,
+        { ...base, decision: 'error', result_status: 'error', error_code: errorCode(error) },
+        false,
+      );
+      throw error;
+    }
+
+    const lookup = await confirmations.lookup(conversationId, name, base.args_digest);
+    if (lookup.state === 'approved' && lookup.confirmation) {
+      // The approval is spent before the side effect, and it is only spent
+      // once: a concurrent or repeated call has no approval left.
+      const consumed = await confirmations.consume(conversationId, lookup.confirmation.id);
+      if (consumed) {
+        // Fail closed: the allowed line is on disk before the action runs. It
+        // is an intent line (`allowed`/`ok`); if the action then fails, a
+        // correction line (`error`/`error`, same confirmation_id) is appended.
+        // Readers must take the last line for a confirmation_id as the outcome.
+        await this.recordAction(
+          conversationId,
+          {
+            ...base,
+            decision: 'allowed',
+            result_status: 'ok',
+            confirmation_id: consumed.id,
+          },
+          true,
+        );
+        try {
+          return await this.dispatch(name, args, context);
+        } catch (error) {
+          await this.recordAction(
+            conversationId,
+            {
+              ...base,
+              decision: 'error',
+              result_status: 'error',
+              error_code: errorCode(error),
+              confirmation_id: consumed.id,
+            },
+            false,
+          );
+          throw error;
+        }
+      }
+    }
+
+    if (lookup.state === 'rejected' && lookup.confirmation) {
+      await this.recordAction(
+        conversationId,
+        {
+          ...base,
+          decision: 'denied',
+          result_status: 'error',
+          error_code: 'confirmation_rejected',
+          confirmation_id: lookup.confirmation.id,
+        },
+        false,
+      );
+      throw new AppError(
+        'business_precondition',
+        `the owner rejected this ${name} call; do not repeat it unless the owner asks you to`,
+        { reason: 'confirmation_rejected' },
+        422,
+      );
+    }
+
+    let request: OwnerConfirmation;
+    try {
+      request = await confirmations.request(conversationId, {
+        tool: name,
+        args_digest: base.args_digest,
+        summary: summarizeDestructiveToolCall(name, args),
+      });
+    } catch (error) {
+      // A missing conversation directory (the owner deleted the conversation
+      // while this call was in flight) must not be recreated. Fail closed
+      // without a side effect and without any file on disk (CR-3).
+      await this.recordAction(
+        conversationId,
+        { ...base, decision: 'error', result_status: 'error', error_code: errorCode(error) },
+        false,
+      );
+      if (isEnoent(error)) {
+        throw new AppError(
+          'not_found',
+          `conversation not found: ${conversationId}`,
+          { reason: 'conversation_not_found' },
+          404,
+        );
+      }
+      throw error;
+    }
+    await this.recordAction(
+      conversationId,
+      {
+        ...base,
+        decision: 'needs_confirmation',
+        result_status: 'ok',
+        confirmation_id: request.id,
+      },
+      true,
+    );
+    const result: ToolNeedsConfirmation = {
+      needs_confirmation: true,
+      tool: name,
+      summary: request.summary,
+      expires_at: request.expires_at,
+      note: 'Nothing was changed. Ask the owner to approve this action in Brook, then repeat the same call with the same arguments; one approval covers one call and expires.',
+    };
+    return result;
+  }
+
+  /** Argument checks the destructive gate runs before creating a confirmation. */
+  private validateDestructiveArgs(name: string, args: JsonRecord): void {
+    if (name === 'brook_trigger_delete') {
+      requiredTriggerId(args);
+      requiredInteger(args, 'revision');
+    }
+  }
+
+  /**
+   * Append one line to the conversation action log. Losing an audit line never
+   * drops a read-only result; a destructive path passes `required` so the call
+   * fails closed before any side effect when the line cannot be persisted.
+   */
+  private async recordAction(
+    conversationId: string | undefined,
+    entry: ConversationActionLogEntry,
+    required: boolean,
+  ): Promise<void> {
+    if (!conversationId || !conversationIdSchema.safeParse(conversationId).success) {
+      if (required) {
+        throw new AppError(
+          'internal_error',
+          'the action log needs a conversation context; nothing was executed',
+          { reason: 'action_log_unavailable' },
+          500,
+        );
+      }
+      return;
+    }
+    try {
+      await appendConversationAction(this.appDataDir, conversationId, entry);
+    } catch (error) {
+      this.logger?.(
+        isEnoent(error)
+          ? 'conversation action log skipped: conversation directory is missing'
+          : 'conversation action log write failed',
+        {
+          conversationId,
+          tool: entry.tool,
+          error: String((error as Error).message ?? error),
+        },
+      );
+      if (required) {
+        throw new AppError(
+          'internal_error',
+          'the action log could not be written; nothing was executed',
+          { reason: 'action_log_unavailable' },
+          500,
+        );
+      }
+    }
+  }
+
+  private async dispatch(
+    name: string,
+    args: JsonRecord,
+    context: ToolExecutionContext,
+  ): Promise<unknown> {
     switch (name) {
       case 'brook_overview':
         return this.overview();
