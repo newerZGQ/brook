@@ -23,6 +23,14 @@ Rules:
 `;
 
 describe('seedAgentSkills', () => {
+  it('forbids changing repository code or Git state from the core guide', () => {
+    const core = AGENT_SKILLS.find((skill) => skill.id === 'brook-core');
+    expect(core?.content).toContain('never changes repository code or Git state');
+    expect(core?.content).toContain('no branch switching');
+    expect(core?.content).toContain('worktree creation');
+    expect(core?.content).toContain('`quick-change`');
+  });
+
   it('documents temporary workflow variants in the start guide and the dedicated skill', () => {
     const start = AGENT_SKILLS.find((skill) => skill.id === 'brook-start-workflow');
     expect(start?.content).toContain('brook_workflow_variant');

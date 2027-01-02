@@ -1065,6 +1065,13 @@ export class ConversationManager {
       `2. **Recommend or assemble a workflow for the owner's need.** From the owner's description and the current library, check whether an existing Workflow or Blueprint already fits. If one does, proactively recommend it and offer to run it. Otherwise analyze the available Agents and Skills together with relevant MCP servers, then reuse suitable assets or create the missing ones and assemble a suitable Workflow or Blueprint. When the owner wants the work executed, create a project from it and start it.`,
       'To start a workflow from this conversation, load `brook-start-workflow` with brook_load_skill, list candidates with brook_workflow_candidates, then start with brook_project_start. Never infer validation state or required input paths yourself.',
       '',
+      '### Change code only through a workflow',
+      '',
+      '- Never change repository code from this conversation: do not switch or create branches, do not create Git worktrees, do not edit files under the shared Context paths (for example the repository under a Context path; see `## Shared Context paths`), and do not run git commit, push, rebase or any other write git command.',
+      '- This holds even when your own analysis shows the change is trivial (one or two lines). Never fix it yourself in the conversation.',
+      '- Instead, turn the analyzed result into a workflow input: for a small, already-analyzed change use the `quick-change` workflow and write the problem description plus how to modify it into `inputs/change-request.md`, then start a project from it (recommend/bind the target first when needed).',
+      '- The change itself is carried out by the workflow agents inside an isolated worktree; the owner reviews and merges the MR.',
+      '',
       '## Execution target for this conversation',
       '',
       ...(meta.target
