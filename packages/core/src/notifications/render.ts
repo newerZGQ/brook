@@ -5,12 +5,14 @@ import type {
   NotificationKind,
   WaitingReason,
 } from '@brook/contracts';
+import { safeHttpUrl } from '@brook/contracts';
 import type { AttentionItem, AttentionItemKind } from '../attention.js';
 import type { NotificationDetailFact, OutboundNotification } from './spi.js';
 
 /** Short, human-readable labels (whitelisted notification fields). */
 const KIND_LABELS: Record<AttentionItemKind, string> = {
   agent_question: '需要回答',
+  owner_action_required: '需要你处理',
   review_due: '等待评审',
   draft_ready: '草稿待提交',
   owner_work_required: '需要你完成',
@@ -89,6 +91,8 @@ export function summarySource(item: AttentionItem): string {
   switch (detail.kind) {
     case 'agent_question':
       return `问题：${detail.questionText}`;
+    case 'owner_action_required':
+      return detail.message;
     case 'review_due':
       return detail.aiDraft
         ? '节点已完成本轮工作，等待你评审。AI 已产出草稿。'
@@ -116,7 +120,10 @@ export function summarySource(item: AttentionItem): string {
  * wording), fixed sentences and the already-minimized question text; the owner
  * can only act inside Brook, so every action hint points there.
  */
-export function detailFacts(item: AttentionItem): NotificationDetailFact[] {
+export function detailFacts(
+  item: AttentionItem,
+  subjectMaxChars = 200,
+): NotificationDetailFact[] {
   const detail = item.detail;
   switch (detail.kind) {
     case 'agent_question':
@@ -128,6 +135,16 @@ export function detailFacts(item: AttentionItem): NotificationDetailFact[] {
         {
           label: '处理方式',
           value: '在 Brook 的 Inbox 或节点页回答它；直接回复本邮件不会被处理。',
+        },
+      ];
+    case 'owner_action_required':
+      return [
+        { label: '需要你处理', value: detail.title, maxChars: subjectMaxChars },
+        {
+          label: '处理方式',
+          value: detail.url
+            ? '请打开下面的链接处理；也可以在 Brook 的 Inbox 中查看该请求。'
+            : '在 Brook 的 Inbox 中查看并处理该请求；本邮件只做通知。',
         },
       ];
     case 'review_due':
@@ -212,16 +229,28 @@ export function buildOutboundNotification(input: {
   capabilities: NotificationChannelCapabilities;
   publicBaseUrl: string;
   summaryMaxChars: number;
+  /** Cap for the owner-request title fact; defaults to the policy default. */
+  subjectMaxChars?: number;
 }): OutboundNotification {
   const { item, channelId, capabilities, publicBaseUrl, summaryMaxChars } = input;
+  const subjectMaxChars = input.subjectMaxChars ?? 200;
   const effective = Math.max(1, Math.min(summaryMaxChars, capabilities.maxBodyChars));
   const normalized = summarySource(item).replace(/\s+/g, ' ').trim();
   const summary = truncateText(normalized, effective);
   const link = buildNotificationLink(publicBaseUrl, item.projectId, item.agentId);
-  const details = detailFacts(item).map((fact) => ({
-    label: fact.label,
-    value: truncateText(fact.value.replace(/\s+/g, ' ').trim(), effective),
-  }));
+  const detailUrl =
+    item.detail.kind === 'owner_action_required' ? item.detail.url : undefined;
+  const actionUrl = safeHttpUrl(item.url ?? detailUrl);
+  const details = detailFacts(item, subjectMaxChars).map((fact) => {
+    const cap = Math.max(
+      1,
+      Math.min(fact.maxChars ?? effective, capabilities.maxBodyChars),
+    );
+    return {
+      label: fact.label,
+      value: truncateText(fact.value.replace(/\s+/g, ' ').trim(), cap),
+    };
+  });
   return {
     deliveryKey: `${item.itemId}:${channelId}`,
     itemId: item.itemId,
@@ -232,6 +261,7 @@ export function buildOutboundNotification(input: {
     summary,
     details,
     ...(link ? { link } : {}),
+    ...(actionUrl ? { actionUrl } : {}),
     createdAt: item.createdAt,
   };
 }

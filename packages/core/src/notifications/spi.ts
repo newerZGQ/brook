@@ -12,6 +12,12 @@ import type {
 export interface NotificationDetailFact {
   label: string;
   value: string;
+  /**
+   * Optional cap the notification builder applies to `value` before the
+   * channel's body limit (for example the owner-request title uses the subject
+   * cap instead of the summary cap).
+   */
+  maxChars?: number;
 }
 
 /**
@@ -38,6 +44,11 @@ export interface OutboundNotification {
   details: NotificationDetailFact[];
   /** Only present when `publicBaseUrl` is configured. */
   link?: string;
+  /**
+   * Optional external http/https link the owner should open (for example the
+   * pull request to review). Already validated as http/https without userinfo.
+   */
+  actionUrl?: string;
   createdAt: string;
 }
 

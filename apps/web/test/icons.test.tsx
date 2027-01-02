@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
+  ActionIcon,
   ChevronRightIcon,
   CloseIcon,
   CountBadge,
@@ -35,6 +36,7 @@ const ICONS = {
   SearchIcon,
   CloseIcon,
   ChevronRightIcon,
+  ActionIcon,
 };
 
 describe('icons', () => {

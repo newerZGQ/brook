@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { agentStatusLabels, type InboxItemKind } from '@brook/contracts';
 import { ProjectStatusBadge } from '../../components';
 import {
+  ActionIcon,
   ChevronRightIcon,
   FailedIcon,
   GateIcon,
@@ -21,6 +22,8 @@ function KindGlyph({ kind }: { kind: InboxItemKind | null }) {
   switch (kind) {
     case 'agent_question':
       return <QuestionIcon size={14} className="board-kind-glyph" />;
+    case 'owner_action_required':
+      return <ActionIcon size={14} className="board-kind-glyph" />;
     case 'review_due':
     case 'draft_ready':
     case 'owner_work_required':

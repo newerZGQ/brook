@@ -109,6 +109,7 @@ export type Comment = z.infer<typeof commentSchema>;
 export const inboxItemKindSchema = z.enum([
   'review_due',
   'agent_question',
+  'owner_action_required',
   'draft_ready',
   'owner_work_required',
   'agent_failed',
@@ -128,6 +129,12 @@ export const inboxItemSchema = z.object({
   aiDraft: z.boolean().optional(),
   questionId: z.string().optional(),
   questionPreview: z.string().optional(),
+  /** owner_action_required: short action title from the owner request. */
+  title: z.string().optional(),
+  /** owner_action_required: single-line action message from the owner request. */
+  summary: z.string().optional(),
+  /** Optional external http/https link the owner should open. */
+  url: z.string().optional(),
   createdAt: z.string(),
 });
 export type InboxItem = z.infer<typeof inboxItemSchema>;

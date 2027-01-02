@@ -127,6 +127,7 @@ function projectResponse(snapshot: ProjectSnapshot) {
     loops: snapshot.loops,
     comments: snapshot.comments,
     questions: snapshot.questions,
+    ownerRequests: snapshot.ownerRequests,
     inbox: snapshot.inbox,
     status: snapshot.status,
     corrupt: snapshot.corrupt,
@@ -1488,6 +1489,19 @@ export async function buildApp(options: BuildAppOptions): Promise<{
         case 'askUser':
         case 'workflow_ask_user':
           result = await service.askQuestion(attemptId, String(args.question ?? ''));
+          break;
+        case 'notifyOwner':
+        case 'workflow_notify_owner':
+          result = await service.requestOwnerAction(attemptId, {
+            id: args.id,
+            title: args.title,
+            message: args.message,
+            url: args.url,
+          });
+          break;
+        case 'resolveOwnerAction':
+        case 'workflow_resolve_owner_action':
+          result = await service.resolveOwnerAction(attemptId, String(args.id ?? ''));
           break;
         case 'listInputs':
         case 'workflow_list_inputs':

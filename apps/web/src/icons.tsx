@@ -223,6 +223,16 @@ export function QuestionIcon({ size, className }: IconProps = {}) {
   );
 }
 
+/** owner_action_required kind: an external action link. */
+export function ActionIcon({ size, className }: IconProps = {}) {
+  return (
+    <Icon size={size} className={className}>
+      <path d="M8.6 3.6h3.8v3.8M12.4 3.6 7.2 8.8" />
+      <path d="M11.6 9.4v3H3.6v-8h3" />
+    </Icon>
+  );
+}
+
 /** review_due / draft_ready / gate_blocked kinds. */
 export function GateIcon({ size, className }: IconProps = {}) {
   return (

@@ -391,3 +391,36 @@ describe('qq-email provider over a local stub SMTP server', () => {
     expect(raw).toContain('Message-ID:');
   });
 });
+
+describe('QQ email owner-action link rendering', () => {
+  it('AC-5: renders the external action link and the new kind label as plain text', () => {
+    const body = buildQqEmailBody(
+      notification({
+        kind: 'owner_action_required',
+        itemId: 'prj1:mr-create:action:mr:owner/repo#11',
+        deliveryKey: 'prj1:mr-create:action:mr:owner/repo#11:owner-qq-email',
+        agentTitle: 'Create MR',
+        summary: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+        details: [
+          { label: '需要你处理', value: 'MR #11 等待你审查合并' },
+          { label: '处理方式', value: '请打开下面的链接处理；也可以在 Brook 的 Inbox 中查看该请求。' },
+        ],
+        actionUrl: 'https://github.com/owner/repo/pull/11',
+      }),
+    );
+    expect(body).toContain('MR #11 已创建，等待你在 GitHub 上审查并合并。');
+    expect(body).toContain('需要你处理：MR #11 等待你审查合并');
+    expect(body).toContain('处理链接：https://github.com/owner/repo/pull/11');
+    expect(body).toContain('处理：https://brook.example.com/projects/prj1/agents/intake');
+    expect(body).toContain('类型：需要你处理');
+    expect(body).not.toContain('<a href');
+    expect(body).not.toContain('未配置 publicBaseUrl');
+
+    // With only an external link and no Brook deep link, the body still has it.
+    const actionOnly = buildQqEmailBody(
+      notification({ link: undefined, actionUrl: 'https://github.com/owner/repo/pull/11' }),
+    );
+    expect(actionOnly).toContain('处理链接：https://github.com/owner/repo/pull/11');
+    expect(actionOnly).not.toContain('未配置 publicBaseUrl');
+  });
+});

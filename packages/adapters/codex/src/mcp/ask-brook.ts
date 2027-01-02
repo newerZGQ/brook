@@ -2,9 +2,10 @@
 import { createInterface } from 'node:readline';
 
 /**
- * Minimal stdio MCP server for Codex that exposes the Brook owner-question
- * tool. It forwards the blocking call to the Brook Worker Tool API; the same
- * per-attempt token and protocol headers used by the DSH worker plugin apply.
+ * Minimal stdio MCP server for Codex that exposes the Brook owner-question and
+ * owner-notification tools. It forwards the calls to the Brook Worker Tool
+ * API; the same per-attempt token and protocol headers used by the DSH worker
+ * plugin apply.
  */
 
 interface JsonRpcMessage {
@@ -127,6 +128,39 @@ async function handle(message: JsonRpcMessage): Promise<void> {
     const coordinatorEnabled = process.env.BROOK_COORDINATOR === '1';
     const askEnabled = (process.env.BROOK_ASK_USER_LEVEL ?? 'off') !== 'off';
     const tools: Array<Record<string, unknown>> = [];
+    if (!coordinatorEnabled) {
+      tools.push({
+        name: 'workflow_notify_owner',
+        description:
+          'Tell the project owner that they need to do something outside the workflow (for example review and merge a pull request). Non-blocking: it records the request and returns immediately, never waits for an answer and does not consume the owner-question budget. Reuse the same "id" when reporting the same request again so it stays idempotent.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            id: {
+              type: 'string',
+              description:
+                'Optional stable idempotency key for this request, for example mr:owner/repo#11. Repeating the same id never duplicates the request or the notification.',
+            },
+            title: {
+              type: 'string',
+              description: 'Short single-line title of what the owner needs to do.',
+            },
+            message: {
+              type: 'string',
+              description:
+                'Single-line message shown to the owner. Do not include tokens, credentials or full logs.',
+            },
+            url: {
+              type: 'string',
+              description:
+                'Optional http/https link the owner should open to act (userinfo is not allowed).',
+            },
+          },
+          required: ['title', 'message'],
+          additionalProperties: false,
+        },
+      });
+    }
     if (askEnabled) {
       tools.push({
         name: 'workflow_ask_user',
@@ -242,6 +276,32 @@ async function handle(message: JsonRpcMessage): Promise<void> {
           { action, target_agent_id: target, reason: reason.trim() },
           new AbortController().signal,
         );
+        send({ jsonrpc: '2.0', id, result: toolResult(result || 'recorded') });
+      } catch (error) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult(String((error as Error).message ?? error), true),
+        });
+      }
+      return;
+    }
+    if (name === 'workflow_notify_owner' && !coordinatorEnabled) {
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const message = typeof args.message === 'string' ? args.message.trim() : '';
+      if (!title || !message) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: toolResult('"title" and "message" must be non-empty strings', true),
+        });
+        return;
+      }
+      const payload: Record<string, unknown> = { title, message };
+      if (typeof args.id === 'string' && args.id.trim().length > 0) payload.id = args.id.trim();
+      if (typeof args.url === 'string' && args.url.trim().length > 0) payload.url = args.url.trim();
+      try {
+        const result = await callBridge('notifyOwner', payload, new AbortController().signal);
         send({ jsonrpc: '2.0', id, result: toolResult(result || 'recorded') });
       } catch (error) {
         send({

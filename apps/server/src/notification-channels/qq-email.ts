@@ -234,11 +234,12 @@ export function buildQqEmailBody(notification: OutboundNotification): string {
   lines.push(`节点：${notification.agentTitle}`);
   lines.push(`类型：${kindLabel(notification.kind)}`);
   lines.push(`轮次：${notification.round}`);
-  lines.push(
-    notification.link
-      ? `处理：${notification.link}`
-      : '（未配置 publicBaseUrl，通知中不含深链；请打开 Brook 查看。）',
-  );
+  if (notification.actionUrl) lines.push(`处理链接：${notification.actionUrl}`);
+  if (notification.link) {
+    lines.push(`处理：${notification.link}`);
+  } else if (!notification.actionUrl) {
+    lines.push('（未配置 publicBaseUrl，通知中不含深链；请打开 Brook 查看。）');
+  }
   lines.push(`时间：${notification.createdAt}`);
   lines.push('');
   lines.push('这是单向通知，请到 Brook 中处理；直接回复本邮件不会被处理。');

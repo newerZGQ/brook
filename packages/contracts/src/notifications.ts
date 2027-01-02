@@ -7,6 +7,7 @@ import { z } from 'zod';
  */
 export const notificationKindSchema = z.enum([
   'agent_question',
+  'owner_action_required',
   'review_due',
   'draft_ready',
   'owner_work_required',

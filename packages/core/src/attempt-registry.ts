@@ -39,6 +39,14 @@ export class AttemptRegistry {
     return this.byToken.get(token);
   }
 
+  /**
+   * All registered attempts, including their per-attempt `token` and tools.
+   * Diagnostics and tests only — never expose this view outside the server.
+   */
+  list(): AttemptRecord[] {
+    return [...this.byId.values()];
+  }
+
   revoke(attemptId: string): void {
     const record = this.byId.get(attemptId);
     if (record) record.active = false;

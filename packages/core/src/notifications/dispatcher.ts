@@ -390,6 +390,7 @@ export class NotificationDispatcher {
         capabilities: channel.channel.capabilities,
         publicBaseUrl: config.publicBaseUrl,
         summaryMaxChars: config.policy.summaryMaxChars,
+        subjectMaxChars: config.policy.subjectMaxChars,
       });
       const timeoutMs = config.policy.sendTimeoutSeconds * 1000 + this.watchdogGraceMs();
       const result = await this.raceSend(channel.channel, notification, timeoutMs);

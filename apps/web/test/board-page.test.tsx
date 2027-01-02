@@ -494,3 +494,28 @@ describe('shared component styles (CR-11 / CR-12)', () => {
     );
   });
 });
+
+describe('owner_action_required on the board (AC-7)', () => {
+  it('renders the project under Needs you with the new kind label and action glyph', () => {
+    const html = renderBoard({
+      projects: [project('prj_act', 'action-project', 'running')],
+      inbox: {
+        schema: 'inbox/v1',
+        generated_at: '2027-01-01T09:00:00.000Z',
+        items: [
+          inboxItem('i-act', 'prj_payload', 'owner_action_required', {
+            projectId: 'prj_act',
+            projectName: 'action-project',
+            agentTitle: 'Create MR',
+            title: 'MR #11 等待你审查合并',
+            summary: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+            url: 'https://github.com/owner/repo/pull/11',
+          }),
+        ],
+      },
+    });
+    expect(html).toContain('Action needed');
+    expect(html).toContain('Create MR');
+    expect(html).toContain('1 waiting');
+  });
+});

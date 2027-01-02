@@ -139,6 +139,16 @@ async function setup(
   return { dir, runtime, request, captureFile, attemptDir };
 }
 
+function testToolBridge(attemptId: string, token = 'tok_test') {
+  return { baseUrl: 'http://127.0.0.1:9', attemptId, token, protocolVersion: 1 };
+}
+
+function enabledToolsFromArgs(args: string[]): string[] | undefined {
+  const prefix = 'mcp_servers.brook_ask.enabled_tools=';
+  const flag = args.find((arg) => arg.startsWith(prefix));
+  return flag ? (JSON.parse(flag.slice(prefix.length)) as string[]) : undefined;
+}
+
 describe('CodexAgentRuntime', () => {
   it('reports health from the Codex CLI', async () => {
     const { runtime, request } = await setup();
@@ -154,6 +164,7 @@ describe('CodexAgentRuntime', () => {
       {
         signal: new AbortController().signal,
         runtimeDir: path.join(request.materials.attemptDir, 'runtime-default-model'),
+        toolBridge: testToolBridge(request.attemptId),
         tools: {
           async listInputs() {
             return [];
@@ -183,6 +194,7 @@ describe('CodexAgentRuntime', () => {
     const result = await runtime.start(request, {
       signal: new AbortController().signal,
       runtimeDir: path.join(request.materials.attemptDir, 'runtime'),
+      toolBridge: testToolBridge(request.attemptId),
       tools: {
         async listInputs() {
           return [];
@@ -221,7 +233,9 @@ describe('CodexAgentRuntime', () => {
     expect(capture.args).toContain('--skip-git-repo-check');
     expect(capture.cwd).toBe(request.materials.workspaceDir);
     expect(capture.input).toContain('Draft the PRD from the notes and write artifacts/draft.md.');
-    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask'))).toBe(false);
+    // Agent attempts always mount the Brook MCP server so they can notify the
+    // owner; with ask_user_level off only workflow_notify_owner is enabled.
+    expect(enabledToolsFromArgs(capture.args)).toEqual(['workflow_notify_owner']);
   });
 
   it('never copies directory inputs and points Codex at the project workspace', async () => {
@@ -239,6 +253,7 @@ describe('CodexAgentRuntime', () => {
     const result = await runtime.start(directoryRequest, {
       signal: new AbortController().signal,
       runtimeDir: path.join(attemptDir, 'runtime'),
+      toolBridge: testToolBridge(directoryRequest.attemptId),
       tools: {
         async listInputs() {
           return [];
@@ -277,6 +292,7 @@ describe('CodexAgentRuntime', () => {
     const result = await runtime.start(rootsRequest, {
       signal: new AbortController().signal,
       runtimeDir: path.join(attemptDir, 'runtime'),
+      toolBridge: testToolBridge(rootsRequest.attemptId),
       tools: {
         async listInputs() {
           return [];
@@ -307,7 +323,7 @@ describe('CodexAgentRuntime', () => {
     );
   });
 
-  it('configures the Brook MCP question tool only when the agent allows questions', async () => {
+  it('configures workflow_ask_user and workflow_notify_owner when the agent allows questions', async () => {
     const { runtime, request, captureFile, attemptDir } = await setup();
     const askRequest: AttemptRequest = {
       ...request,
@@ -358,6 +374,10 @@ describe('CodexAgentRuntime', () => {
     };
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask.command'))).toBe(true);
     expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask.enabled_tools'))).toBe(true);
+    expect(enabledToolsFromArgs(capture.args)).toEqual([
+      'workflow_ask_user',
+      'workflow_notify_owner',
+    ]);
     expect(capture.input).toContain('Question policy: medium');
     expect(capture.input).toContain('workflow_ask_user');
     expect(capture.input).toContain('Should offline mode be included?');
@@ -763,6 +783,7 @@ describe('CodexAgentRuntime', () => {
     const result = await runtime.start(request, {
       signal: new AbortController().signal,
       runtimeDir: path.join(request.materials.attemptDir, 'runtime'),
+      toolBridge: testToolBridge(request.attemptId),
       tools: unusedTools,
     });
     expect(result.status).toBe('succeeded');
@@ -784,10 +805,233 @@ describe('CodexAgentRuntime', () => {
     const failed = await runtime.start(missingTool, {
       signal: new AbortController().signal,
       runtimeDir: path.join(dir, 'runtime-missing'),
+      toolBridge: testToolBridge(missingTool.attemptId),
       tools: unusedTools,
     });
     expect(failed.status).toBe('failed');
     if (failed.status === 'failed') expect(failed.code).toBe('mcp_tool_missing');
   });
 
+});
+
+describe('CodexAgentRuntime Brook MCP wiring (AC-2)', () => {
+  const unusedTools = {
+    async listInputs() {
+      return [];
+    },
+    async readInput() {
+      throw new Error('not used');
+    },
+    async readArtifact() {
+      throw new Error('not used');
+    },
+    async writeArtifact() {
+      // The fake CLI writes the output directly into the sandbox.
+    },
+  };
+
+  it('mounts brook_ask with workflow_notify_owner when ask_user_level is off', async () => {
+    const { runtime, request, captureFile, attemptDir } = await setup();
+    const result = await runtime.start(
+      { ...request, task: { ...request.task, askUserLevel: 'off' } },
+      {
+        signal: new AbortController().signal,
+        runtimeDir: path.join(attemptDir, 'runtime-notify-off'),
+        toolBridge: testToolBridge(request.attemptId, 'tok_notify_off'),
+        tools: unusedTools,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      env: Record<string, string>;
+    };
+    expect(capture.args.some((arg) => arg.includes('mcp_servers.brook_ask.command'))).toBe(true);
+    expect(enabledToolsFromArgs(capture.args)).toEqual(['workflow_notify_owner']);
+    expect(enabledToolsFromArgs(capture.args)).not.toContain('workflow_ask_user');
+    expect(capture.env.BROOK_TOOL_API_BASE).toBe('http://127.0.0.1:9');
+    expect(capture.env.BROOK_ATTEMPT_ID).toBe(request.attemptId);
+    expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_notify_off');
+    expect(capture.env.BROOK_PROTOCOL_VERSION).toBe('1');
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('off');
+    expect(capture.env.BROOK_COORDINATOR).toBeUndefined();
+  });
+
+  it('mounts brook_ask with both workflow_ask_user and workflow_notify_owner when questions are on', async () => {
+    const { runtime, request, captureFile, attemptDir } = await setup();
+    const result = await runtime.start(
+      {
+        ...request,
+        task: { ...request.task, askUserLevel: 'medium', questionLimit: 3, questionsUsed: 1 },
+      },
+      {
+        signal: new AbortController().signal,
+        runtimeDir: path.join(attemptDir, 'runtime-notify-medium'),
+        toolBridge: testToolBridge(request.attemptId, 'tok_notify_medium'),
+        tools: unusedTools,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      env: Record<string, string>;
+    };
+    expect(enabledToolsFromArgs(capture.args)).toEqual([
+      'workflow_ask_user',
+      'workflow_notify_owner',
+    ]);
+    expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_notify_medium');
+    expect(capture.env.BROOK_ASK_USER_LEVEL).toBe('medium');
+  });
+
+  it('does not expose workflow_notify_owner to coordinator attempts', async () => {
+    const { runtime, request, captureFile, attemptDir } = await setup();
+    const result = await runtime.start(
+      {
+        ...request,
+        task: {
+          ...request.task,
+          role: 'coordinator',
+          askUserLevel: 'off',
+          prompt: 'Diagnose the failed agent and choose a decision.',
+        },
+      },
+      {
+        signal: new AbortController().signal,
+        runtimeDir: path.join(attemptDir, 'runtime-notify-coordinator'),
+        toolBridge: testToolBridge(request.attemptId, 'tok_notify_coordinator'),
+        tools: unusedTools,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      env: Record<string, string>;
+    };
+    expect(enabledToolsFromArgs(capture.args)).toEqual(['workflow_coordinator_decide']);
+    expect(capture.env.BROOK_COORDINATOR).toBe('1');
+    expect(capture.env.BROOK_ATTEMPT_TOKEN).toBe('tok_notify_coordinator');
+  });
+
+  it('fails cleanly before starting Codex when the Worker Tool bridge is missing', async () => {
+    const { runtime, request, attemptDir } = await setup();
+    const result = await runtime.start(
+      { ...request, task: { ...request.task, askUserLevel: 'off' } },
+      {
+        signal: new AbortController().signal,
+        runtimeDir: path.join(attemptDir, 'runtime-no-bridge'),
+        tools: unusedTools,
+      },
+    );
+    expect(result.status).toBe('failed');
+    if (result.status === 'failed') {
+      expect(result.code).toBe('adapter_error');
+      expect(result.message).toContain('Worker Tool bridge');
+    }
+  });
+});
+
+describe('Codex MCP workflow_notify_owner', () => {
+  it('AC-2: serves workflow_notify_owner over the stdio MCP protocol and forwards notifyOwner', async () => {
+    const requests: Array<{
+      url?: string;
+      authorization?: string;
+      body: { tool?: string; args?: Record<string, unknown> };
+    }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += String(chunk);
+      });
+      req.on('end', () => {
+        requests.push({
+          url: req.url,
+          authorization: req.headers.authorization,
+          body: JSON.parse(raw) as { tool?: string; args?: Record<string, unknown> },
+        });
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, result: { id: 'mr:owner/repo#11' } }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no server address');
+    const base = `http://127.0.0.1:${address.port}`;
+    const script = fileURLToPath(new URL('../src/mcp/ask-brook.ts', import.meta.url));
+    const child = spawn(process.execPath, [script], {
+      env: {
+        ...process.env,
+        BROOK_TOOL_API_BASE: base,
+        BROOK_ATTEMPT_ID: 'att_notify_mcp',
+        BROOK_ATTEMPT_TOKEN: 'tok_notify_mcp',
+        BROOK_PROTOCOL_VERSION: '1',
+        BROOK_ASK_USER_LEVEL: 'off',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    cleanups.push(async () => {
+      child.kill();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const lines = createInterface({ input: child.stdout });
+    const pending = new Map<number, (message: { result?: Record<string, unknown> }) => void>();
+    lines.on('line', (line) => {
+      if (!line.trim()) return;
+      const message = JSON.parse(line) as { id?: unknown; result?: Record<string, unknown> };
+      if (typeof message.id === 'number') {
+        const resolve = pending.get(message.id);
+        pending.delete(message.id);
+        resolve?.(message);
+      }
+    });
+    const rpc = (message: { id: number; [key: string]: unknown }) =>
+      new Promise<{ result?: Record<string, unknown> }>((resolve, reject) => {
+        pending.set(message.id, resolve);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+        setTimeout(() => {
+          if (pending.delete(message.id)) reject(new Error('MCP response timed out'));
+        }, 5000);
+      });
+
+    const init = await rpc({
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05' },
+    });
+    expect(init.result?.protocolVersion).toBe('2024-11-05');
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+    );
+    const listed = await rpc({ id: 2, method: 'tools/list' });
+    const tools = listed.result?.tools as Array<{ name: string }>;
+    expect(tools.map((tool) => tool.name)).toContain('workflow_notify_owner');
+    expect(tools.map((tool) => tool.name)).not.toContain('workflow_ask_user');
+    const called = await rpc({
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'workflow_notify_owner',
+        arguments: {
+          id: 'mr:owner/repo#11',
+          title: 'MR #11 等待你审查合并',
+          message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+          url: 'https://github.com/owner/repo/pull/11',
+        },
+      },
+    });
+    const content = called.result?.content as Array<{ type: string; text: string }>;
+    expect(content).toEqual([{ type: 'text', text: JSON.stringify({ id: 'mr:owner/repo#11' }) }]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe('/internal/attempts/att_notify_mcp/tool');
+    expect(requests[0]?.authorization).toBe('Bearer tok_notify_mcp');
+    expect(requests[0]?.body).toEqual({
+      tool: 'notifyOwner',
+      args: {
+        title: 'MR #11 等待你审查合并',
+        message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+        id: 'mr:owner/repo#11',
+        url: 'https://github.com/owner/repo/pull/11',
+      },
+    });
+  });
 });
