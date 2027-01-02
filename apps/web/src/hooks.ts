@@ -20,6 +20,7 @@ import type {
   ProjectEvent,
   WorkflowDefinition,
   WorkflowLibraryEntry,
+  WorkflowSettings,
   TriggerSummaryView,
   TriggerDetailView,
   TriggerActivityView,
@@ -484,6 +485,13 @@ export function useAiSettings() {
   return useQuery({
     queryKey: ['ai-settings'],
     queryFn: () => api<AiSettings>('/api/ai-settings'),
+  });
+}
+
+export function useWorkflowSettings() {
+  return useQuery({
+    queryKey: ['workflow-settings'],
+    queryFn: () => api<WorkflowSettings>('/api/workflow-settings'),
   });
 }
 

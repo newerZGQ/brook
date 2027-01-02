@@ -5,7 +5,8 @@ source: docs/README-FULL.md#workflow-level-loops
 
 # 工作流级循环
 
-workflow 定义可以设置 `loop: { count, budget? }`。`count` 是 1 到 1000 的正整数；省略 `loop`
+workflow 定义可以设置 `loop: { count, budget? }`。`count` 是正整数，默认上限 1000，可在
+workspace `config.yaml` 用 `workflow.maxLoopCount` 调大（硬上限 1,000,000）；省略 `loop`
 表示只执行一次。整个 workflow 段运行 `count` 次；每个 agent（包括 owner 门禁）在每轮迭代都重新
 运行；工作区文件在迭代间共享，attempt prompt 会包含当前迭代序号与总数。agent 的 `round` 仍是执行
 计数器，持续增长。

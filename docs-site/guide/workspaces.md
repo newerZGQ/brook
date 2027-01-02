@@ -7,7 +7,7 @@ source: docs/README-FULL.md#workspaces-one-deployment-many-isolated-workspaces
 
 A deployment (`app-data` root) can host several **workspaces**. Each workspace is a
 self-contained directory `workspaces/<workspaceId>/` that owns its configuration
-(`context`, `environment`, `assistant`, `ai.concurrency`, `paths`, optional
+(`context`, `environment`, `assistant`, `ai.concurrency`, `workflow.maxLoopCount`, `paths`, optional
 `notifications`), its asset libraries
 (`skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/ worker-presets.json`),
 its projects (`projects.json`, `projects/<prj_id>/`), its conversations, its DSH profile
@@ -21,7 +21,7 @@ home (`dsh-home/`), its optional `notifications/` delivery log and its `locks/`.
   workspaces/
     ws_default/                    # default workspace (created on first start / migration)
       workspace.yaml               # workspace/v1: id, name, createdAt, copiedFrom?
-      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, paths, agentRuntimes(overrides), notifications
+      config.yaml                  # workspace-config/v1: context, environment, assistant, ai, workflow, paths, agentRuntimes(overrides), notifications
       skills/ agents/ workflows/ blueprints/ mcp-servers/ agent-skills/
       worker-presets.json
       projects.json                # projects-registry/v1 (existing "projects")

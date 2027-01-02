@@ -9,6 +9,7 @@ import {
   type AgentSettings,
   type ContextView,
   type EnvironmentSettings,
+  type ValidationResult,
 } from '@brook/contracts';
 import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
 import {
@@ -2455,6 +2456,58 @@ describe('AI concurrency settings', () => {
     }
     expect(service.getConfig().ai.concurrency).toBe(4);
     expect(service.scheduler.concurrency).toBe(4);
+  });
+});
+
+describe('workflow settings', () => {
+  it('reports the default loop limit and applies a configured workflow.maxLoopCount', async () => {
+    const defaults = await setup();
+    const initial = await defaults.app.inject({ method: 'GET', url: '/api/workflow-settings' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({ maxLoopCount: 1000 });
+
+    const { app } = await setup((config) => {
+      config.workflow = { maxLoopCount: 5000 };
+    });
+    const configured = await app.inject({ method: 'GET', url: '/api/workflow-settings' });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.json()).toEqual({ maxLoopCount: 5000 });
+
+    await ensureTestAgent(app, {
+      id: 'draft',
+      title: 'Draft',
+      pass_method: 'ai_ready',
+      inputs: [],
+      outputs: [],
+      ai: { agent: 'fake', prompt: 'Write the draft.' },
+    });
+    const workflow = {
+      schema: 'workflow-definition/v2',
+      id: 'looped',
+      name: 'Looped workflow',
+      revision: 1,
+      loop: { count: 5000 },
+      agents: ['draft'],
+      edges: [],
+      coordinator: TEST_COORDINATOR,
+    };
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/api/workflows/validate',
+      payload: { workflow },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect((accepted.json() as ValidationResult).valid).toBe(true);
+
+    const tooHigh = await app.inject({
+      method: 'POST',
+      url: '/api/workflows/validate',
+      payload: { workflow: { ...workflow, loop: { count: 5001 } } },
+    });
+    expect(tooHigh.statusCode).toBe(200);
+    const result = tooHigh.json() as ValidationResult;
+    expect(result.valid).toBe(false);
+    expect(result.errors.map((error) => error.code)).toContain('loop_count_exceeded');
   });
 });
 
