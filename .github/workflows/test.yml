@@ -1,0 +1,37 @@
+# Regression gate on pull requests and pushes to main: build every package, run
+# the workspace test suites (`pnpm verify` = `pnpm -r build && pnpm -r test`), then
+# run the workspace typecheck (`pnpm typecheck` = `pnpm -r typecheck`).
+#
+# e2e is not run here: Playwright needs a browser install and every spec carries a
+# 180s timeout (see playwright.config.ts), so it stays a local check. Lint is not
+# run here either because the repository has no `lint` script.
+#
+# Action versions verified on 2027-01-02 (latest major tags, same as docs-check):
+#   actions/checkout v7, pnpm/action-setup v6, actions/setup-node v7.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify
+      - run: pnpm typecheck
