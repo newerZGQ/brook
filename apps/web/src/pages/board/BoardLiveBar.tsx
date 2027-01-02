@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   FailedIcon,
   RefreshIcon,
@@ -19,6 +20,11 @@ export interface BoardLiveBarProps {
   motion: BoardMotion;
   /** Text of the page's single live region. */
   announcement: string;
+  /**
+   * Narrow-layout page actions (Refresh, Pause/Resume) rendered beside the
+   * `Reduce motion` pill so the header carries no actions-only row.
+   */
+  controls?: ReactNode;
 }
 
 function ConnectionGlyph({ state }: { state: StreamStatus['state'] }) {
@@ -34,6 +40,7 @@ export function BoardLiveBar({
   frozen,
   motion,
   announcement,
+  controls,
 }: BoardLiveBarProps) {
   const state = stream.state;
   const dataClock = formatClockTime(dataAsOf);
@@ -75,6 +82,7 @@ export function BoardLiveBar({
         >
           Reduce motion
         </button>
+        {controls}
       </div>
       <p className="sr-only" role="status" aria-live="polite">
         {announcement}

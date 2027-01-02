@@ -167,8 +167,52 @@ function renderBoard(options: SeedOptions = { projects: PROJECTS, inbox: INBOX_O
   );
 }
 
+/**
+ * Renders with a stubbed `window.matchMedia` that only matches the narrow
+ * board breakpoint. `renderToStaticMarkup` never runs effects, so the
+ * `useState` initializer in `useMediaQuery` is what decides the layout here.
+ */
+function withNarrowViewport<T>(run: () => T): T {
+  const scope = globalThis as { window?: unknown };
+  const previous = scope.window;
+  scope.window = {
+    matchMedia: (query: string) => ({
+      matches: query === '(max-width: 760px)',
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }),
+  };
+  try {
+    return run();
+  } finally {
+    if (previous === undefined) delete scope.window;
+    else scope.window = previous;
+  }
+}
+
+function renderBoardNarrow(
+  options: SeedOptions = { projects: PROJECTS, inbox: INBOX_OK },
+): string {
+  return withNarrowViewport(() => renderBoard(options));
+}
+
 function pageActions(html: string): string {
   const start = html.indexOf('class="page-actions"');
+  expect(start).toBeGreaterThan(-1);
+  const end = html.indexOf('</div>', start);
+  return html.slice(start, end);
+}
+
+/** `.page-actions` slice, or null when the header renders no actions container. */
+function pageActionsOrNull(html: string): string | null {
+  const start = html.indexOf('class="page-actions"');
+  if (start === -1) return null;
+  const end = html.indexOf('</div>', start);
+  return html.slice(start, end);
+}
+
+function liveBarRight(html: string): string {
+  const start = html.indexOf('class="board-livebar-right"');
   expect(start).toBeGreaterThan(-1);
   const end = html.indexOf('</div>', start);
   return html.slice(start, end);
@@ -225,6 +269,66 @@ describe('BoardPage structure (AC-5 / AC-6 / AC-60)', () => {
     expect(html).not.toContain('Last updated');
     expect(html).not.toContain('Updated');
     expect(html).not.toContain('最近更新');
+  });
+});
+
+describe('BoardPage narrow layout (≤760px): actions move into the live card', () => {
+  it('puts Refresh and Pause in .board-livebar-right and leaves the header without actions', () => {
+    const html = renderBoardNarrow();
+    // The narrow header renders no actions container at all: the two buttons
+    // must not cost a row of their own above the live card.
+    expect(pageActionsOrNull(html)).toBeNull();
+    const right = liveBarRight(html);
+    expect(right).toContain('Reduce motion');
+    expect(right).toContain('aria-label="Refresh"');
+    expect(right).toContain('title="Reload data"');
+    expect(right).toContain('aria-label="Pause live updates"');
+    expect(right).toContain('title="Pause live updates"');
+    // Reduce motion pill first, then Refresh → Pause/Resume (same order as the header).
+    expect(right.indexOf('Reduce motion')).toBeLessThan(right.indexOf('aria-label="Refresh"'));
+    expect(right.indexOf('aria-label="Refresh"')).toBeLessThan(
+      right.indexOf('aria-label="Pause live updates"'),
+    );
+    // Both actions are rendered once, and both live inside the live bar.
+    expect(html.match(/class="icon-button/g) ?? []).toHaveLength(2);
+    expect(right.match(/class="icon-button/g) ?? []).toHaveLength(2);
+    expect(html.match(/aria-label="Refresh"/g) ?? []).toHaveLength(1);
+    expect(html.match(/aria-label="Pause live updates"/g) ?? []).toHaveLength(1);
+    // Pause is enabled once real data is on screen; the live region stays put.
+    expect(buttonTag(html, 'Pause live updates')).not.toContain('disabled');
+    expect(html.match(/role="status"/g) ?? []).toHaveLength(1);
+  });
+
+  it('keeps each action exactly once on the default (wide) render', () => {
+    const html = renderBoard();
+    expect(html.match(/aria-label="Refresh"/g) ?? []).toHaveLength(1);
+    expect(html.match(/aria-label="Pause live updates"/g) ?? []).toHaveLength(1);
+    expect(pageActionsOrNull(html)).not.toBeNull();
+  });
+
+  it('keeps the actions in the header while the first load is pending', () => {
+    const html = renderBoardNarrow({ projectsPending: true, inbox: INBOX_OK });
+    expect(html).not.toContain('board-livebar');
+    const actions = pageActions(html);
+    expect(actions.match(/class="icon-button/g) ?? []).toHaveLength(2);
+    expect(actions).toContain('aria-label="Refresh"');
+    expect(actions).toContain('aria-label="Pause live updates"');
+    expect(html.match(/aria-label="Refresh"/g) ?? []).toHaveLength(1);
+    expect(html.match(/aria-label="Pause live updates"/g) ?? []).toHaveLength(1);
+    // Freeze still waits for a real snapshot.
+    expect(buttonTag(html, 'Pause live updates')).toContain('disabled');
+  });
+
+  it('keeps the actions in the header on a fatal /api/projects error', () => {
+    const html = renderBoardNarrow({ projectsError: 'GET /api/projects 500', inbox: INBOX_OK });
+    expect(html).not.toContain('board-livebar');
+    const actions = pageActions(html);
+    expect(actions.match(/class="icon-button/g) ?? []).toHaveLength(2);
+    expect(actions).toContain('aria-label="Refresh"');
+    expect(actions).toContain('aria-label="Pause live updates"');
+    expect(html.match(/aria-label="Refresh"/g) ?? []).toHaveLength(1);
+    expect(html.match(/aria-label="Pause live updates"/g) ?? []).toHaveLength(1);
+    expect(buttonTag(html, 'Pause live updates')).toContain('disabled');
   });
 });
 
