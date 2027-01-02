@@ -26,6 +26,7 @@ import {
   createFileBodySchema,
   createProjectSchema,
   coordinatorDecisionSchema,
+  decideOwnerConfirmationBodySchema,
   deleteProjectBodySchema,
   sendConversationMessageBodySchema,
   setConversationTargetBodySchema,
@@ -861,6 +862,20 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     const { id, recommendationId } = req.params as { id: string; recommendationId: string };
     return conversations.dismissRecommendation(id, recommendationId);
   });
+
+  // Owner-side confirmation for a destructive conversation tool call (D-2):
+  // approving here is what lets the next identical call run.
+  app.post(
+    '/api/conversations/:id/confirmations/:confirmationId/decision',
+    async (req) => {
+      const { conversations } = rt(req);
+      const { id, confirmationId } = req.params as { id: string; confirmationId: string };
+      const body = decideOwnerConfirmationBodySchema.parse(req.body ?? {});
+      return {
+        confirmation: await conversations.decideConfirmation(id, confirmationId, body.decision),
+      };
+    },
+  );
 
   // ---------------------------------------------------------------------------
   // Temporary workflow variants (session-scoped; never written to the library)
@@ -1741,6 +1756,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     try {
       const result = await conversations.executeTool(tool, args, {
         conversationId: id,
+        turnId,
       });
       return reply.send({ ok: true, result: result ?? null });
     } catch (err) {

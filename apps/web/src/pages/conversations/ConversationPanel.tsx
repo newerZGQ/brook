@@ -7,6 +7,7 @@ import { EmptyState, ErrorBanner, Loading, formatDateTime } from '../../componen
 import { useConversation } from '../../hooks';
 import { VariantSection } from '../../variant-summary';
 import { ConversationMessages } from './ConversationMessages';
+import { PendingConfirmationsCard } from './PendingConfirmationsCard';
 import { RecommendationCard } from './RecommendationCard';
 
 export function ConversationPanel({
@@ -142,6 +143,13 @@ export function ConversationPanel({
       </div>
 
       <ConversationMessages conversation={conversation} />
+
+      {conversation.pending_confirmations && conversation.pending_confirmations.length > 0 ? (
+        <PendingConfirmationsCard
+          conversationId={conversation.id}
+          confirmations={conversation.pending_confirmations}
+        />
+      ) : null}
 
       <VariantSection conversationId={conversation.id} />
 

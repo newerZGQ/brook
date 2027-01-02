@@ -93,8 +93,58 @@ async function callTool(
   harness: Pick<Harness, 'conversations'>,
   name: string,
   args: Record<string, unknown> = {},
+  conversationId?: string,
 ): Promise<unknown> {
-  return harness.conversations.executeTool(name, args);
+  return harness.conversations.executeTool(
+    name,
+    args,
+    conversationId ? { conversationId } : {},
+  );
+}
+
+/** The workspace owner opens a conversation; destructive tools need one. */
+async function openConversation(harness: Pick<Harness, 'app'>): Promise<string> {
+  const res = await harness.app.inject({
+    method: 'POST',
+    url: '/api/conversations',
+    payload: { runtime: 'fake', model: 'fake-chat' },
+  });
+  expect(res.statusCode).toBe(200);
+  return (res.json() as { id: string }).id;
+}
+
+/** The owner approves a pending destructive-action confirmation. */
+async function approveConfirmation(
+  harness: Pick<Harness, 'app'>,
+  conversationId: string,
+  confirmationId: string,
+): Promise<void> {
+  const res = await harness.app.inject({
+    method: 'POST',
+    url: `/api/conversations/${conversationId}/confirmations/${confirmationId}/decision`,
+    payload: { decision: 'approve' },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+/**
+ * An unconfirmed destructive call changes nothing and asks the owner. The model
+ * result carries no confirmation id (CR-4); the owner side reads it from the
+ * conversation detail.
+ */
+async function pendingConfirmationId(
+  conversations: Pick<ConversationManager, 'getConversation'>,
+  conversationId: string,
+  result: unknown,
+): Promise<string> {
+  expect(result).toMatchObject({ needs_confirmation: true, tool: 'brook_trigger_delete' });
+  expect(Object.keys(result as Record<string, unknown>)).not.toContain('confirmation_id');
+  const detail = await conversations.getConversation(conversationId);
+  const pending = (detail.pending_confirmations ?? []).filter(
+    (confirmation) => confirmation.status === 'pending',
+  );
+  expect(pending).toHaveLength(1);
+  return pending[0].id;
 }
 
 async function toolError(promise: Promise<unknown>): Promise<AppError> {
@@ -348,8 +398,28 @@ describe('conversation trigger tools', () => {
     const badId = await toolError(callTool(harness, 'brook_trigger_get', { id: '../escape' }));
     expect(badId).toMatchObject({ code: 'bad_request', message: 'invalid trigger id' });
 
+    // Deleting a Trigger is a destructive tool: the server only applies it
+    // after the owner confirmed that exact call (D-2). The confirmation covers
+    // one call, so a stale revision still fails after the owner approves it.
+    const conversationId = await openConversation(harness);
+    const unconfirmedDelete = await pendingConfirmationId(
+      harness.conversations,
+      conversationId,
+      await callTool(
+        harness,
+        'brook_trigger_delete',
+        { id: 'daily-review', revision: 4 },
+        conversationId,
+      ),
+    );
+    await approveConfirmation(harness, conversationId, unconfirmedDelete);
     const staleDelete = await toolError(
-      callTool(harness, 'brook_trigger_delete', { id: 'daily-review', revision: 4 }),
+      callTool(
+        harness,
+        'brook_trigger_delete',
+        { id: 'daily-review', revision: 4 },
+        conversationId,
+      ),
     );
     expect(staleDelete).toMatchObject({
       code: 'revision_conflict',
@@ -392,10 +462,23 @@ describe('conversation trigger tools', () => {
     })) as TriggerDetailView;
     expect(stillEnabled).toMatchObject({ enabled: true, revision: 5 });
 
-    const removed = await callTool(harness, 'brook_trigger_delete', {
-      id: 'daily-review',
-      revision: 5,
-    });
+    const confirmedDelete = await pendingConfirmationId(
+      harness.conversations,
+      conversationId,
+      await callTool(
+        harness,
+        'brook_trigger_delete',
+        { id: 'daily-review', revision: 5 },
+        conversationId,
+      ),
+    );
+    await approveConfirmation(harness, conversationId, confirmedDelete);
+    const removed = await callTool(
+      harness,
+      'brook_trigger_delete',
+      { id: 'daily-review', revision: 5 },
+      conversationId,
+    );
     expect(removed).toEqual({ deleted: true, id: 'daily-review' });
     const afterDelete = (await callTool(harness, 'brook_trigger_list')) as {
       triggers: TriggerSummaryView[];
@@ -618,11 +701,31 @@ describe('conversation trigger tools', () => {
       await expect(
         workspaceA.conversations.executeTool('brook_trigger_get', { id: 'daily-review' }),
       ).rejects.toMatchObject({ code: 'not_found', httpStatus: 404 });
+      // Even an owner-confirmed delete stays inside workspace A.
+      const conversationA = await workspaceA.conversations.createConversation({
+        runtime: 'fake',
+        model: 'fake-chat',
+      });
+      const pendingDelete = await pendingConfirmationId(
+        workspaceA.conversations,
+        conversationA.id,
+        await workspaceA.conversations.executeTool(
+          'brook_trigger_delete',
+          { id: 'daily-review', revision: 1 },
+          { conversationId: conversationA.id },
+        ),
+      );
+      await workspaceA.conversations.decideConfirmation(
+        conversationA.id,
+        pendingDelete,
+        'approve',
+      );
       await expect(
-        workspaceA.conversations.executeTool('brook_trigger_delete', {
-          id: 'daily-review',
-          revision: 1,
-        }),
+        workspaceA.conversations.executeTool(
+          'brook_trigger_delete',
+          { id: 'daily-review', revision: 1 },
+          { conversationId: conversationA.id },
+        ),
       ).rejects.toMatchObject({ code: 'not_found', httpStatus: 404 });
 
       const detailB = (await workspaceB.conversations.executeTool('brook_trigger_get', {

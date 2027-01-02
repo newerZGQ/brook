@@ -43,8 +43,12 @@ Main endpoints (all JSON except SSE):
   coordinator immediately (raising it starts queued attempts, lowering it lets in-flight
   attempts finish)
 - Agent conversations: `GET/POST /api/conversations`, `GET /api/conversations/:id`,
-  `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`. Conversation
-  files hold only the session pointer and a UI message mirror; see Agent conversations above.
+  `POST /api/conversations/:id/messages`, `POST /api/conversations/:id/cancel`,
+  `POST /api/conversations/:id/confirmations/:confirmationId/decision` (owner decision —
+  `{ decision: 'approve' | 'reject' }` — on a destructive-action confirmation; pending
+  confirmations appear as `pending_confirmations` on `GET /api/conversations/:id`).
+  Conversation files hold the session pointer, a UI message mirror and the action audit log
+  (`actions.jsonl` / `confirmations.json`); see Agent conversations above.
 - Workspaces (deployment level): `GET /api/deployment/workspaces` (metadata only: id,
   name, status, createdAt, current), `POST /api/deployment/workspaces` with
   `{ name, copyAssetsFrom? }` (creates and switches to a new workspace; `copyAssetsFrom`

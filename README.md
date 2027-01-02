@@ -82,8 +82,13 @@ runtime profiles; `docs/` and `docs-site/` hold the documentation sources.
   `brook_trigger_get`, `brook_trigger_create`, `brook_trigger_update`, `brook_trigger_delete`,
   `brook_trigger_set_enabled`, `brook_trigger_run_now` and `brook_trigger_activity`; they only
   reach the conversation's own workspace and share the `/api/triggers` schemas, revisions and
-  error semantics. The tools have no built-in confirmation step: a delete or pause applies in
-  one call and cannot be undone, so the assistant asks the owner in the conversation first.
+  error semantics. Every tool call is recorded in `conversations/<id>/actions.jsonl` (one line
+  per call with a sha256 argument digest, never the arguments themselves), and
+  `brook_trigger_delete` is gated on the server: until the owner approves that exact call in
+  the conversation, it changes nothing and returns a structured `needs_confirmation` result.
+  One approval covers one call and expires. Pausing or resuming a Trigger still applies in one
+  call with no server-side confirmation step, so the assistant asks the owner in the
+  conversation first; nothing here can be undone.
 - **Temporary workflow variants.** For a one-off change to a library Workflow (add or remove an
   agent or edge, patch the coordinator/loop/worker, override an Agent's `inputs`/`outputs`/
   `pass_method`/`ai.prompt`/`ai.ask_user_level`) the assistant can create a session-scoped
