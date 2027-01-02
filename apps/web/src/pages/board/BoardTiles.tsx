@@ -1,5 +1,6 @@
 import type { InboxItemKind } from '@brook/contracts';
 import {
+  ActionIcon,
   FailedIcon,
   GateIcon,
   NotRunIcon,
@@ -22,6 +23,8 @@ function TileGlyph({ glyph }: { glyph: BoardGlyph }) {
   switch (glyph) {
     case 'question':
       return <QuestionIcon size={20} className="board-glyph" />;
+    case 'action':
+      return <ActionIcon size={20} className="board-glyph" />;
     case 'gate':
       return <GateIcon size={20} className="board-glyph" />;
     case 'waiting':

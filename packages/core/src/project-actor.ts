@@ -11,14 +11,21 @@ import { z } from 'zod';
 import {
   ANSWER_TEXT_MAX,
   QUESTION_TEXT_MAX,
+  OWNER_REQUEST_ID_MAX,
+  OWNER_REQUEST_MESSAGE_MAX,
+  OWNER_REQUEST_TITLE_MAX,
+  OWNER_REQUEST_URL_MAX,
   agentQuestionSchema,
   askUserLevelLimit,
   commentSchema,
   coordinatorDecisionSchema,
   loopStateFileSchema,
+  normalizeOwnerRequestText,
+  ownerRequestSchema,
   agentStateSchema,
   projectSchema,
   projectWorkflowSchema,
+  safeHttpUrl,
   skillSchema,
   mcpServerSchema,
   type AgentQuestion,
@@ -32,6 +39,8 @@ import {
   type EventType,
   type GateBlockedReason,
   type InboxFile,
+  type OwnerRequest,
+  type OwnerRequestResolvedBy,
   type WorkflowAgent,
   type AgentState,
   type ProjectEvent,
@@ -177,6 +186,7 @@ export interface ProjectSnapshot {
   loops: LoopSegmentRuntime[];
   comments: Record<string, Comment[]>;
   questions: Record<string, AgentQuestion[]>;
+  ownerRequests: Record<string, OwnerRequest[]>;
   inbox: InboxFile;
   status: ProjectStatus;
   corrupt: boolean;
@@ -190,6 +200,7 @@ interface LoadedProject {
   loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
   questions: Map<string, AgentQuestion[]>;
+  ownerRequests: Map<string, OwnerRequest[]>;
   skills: Map<string, Skill>;
   mcpServers: Map<string, { server: McpServer; sha256: string }>;
   lastSeq: number;
@@ -203,6 +214,7 @@ interface DraftState {
   loops: Map<string, LoopSegmentRuntime>;
   comments: Map<string, Comment[]>;
   questions: Map<string, AgentQuestion[]>;
+  ownerRequests: Map<string, OwnerRequest[]>;
 }
 
 interface CommandContext {
@@ -457,6 +469,7 @@ export class ProjectActor {
     await ensureDir(path.join(this.workspaceDir, 'records'));
     await ensureDir(path.join(this.progressDir, 'agents'));
     await ensureDir(path.join(this.progressDir, 'questions'));
+    await ensureDir(path.join(this.progressDir, 'owner-requests'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'journal'));
     await ensureDir(path.join(this.progressDir, 'runtime', 'attempts'));
     await this.recoverJournals();
@@ -1172,6 +1185,38 @@ export class ProjectActor {
       questions.set(def.id, list);
     }
 
+    const ownerRequests = new Map<string, OwnerRequest[]>();
+    for (const def of workflow.agents) {
+      let list: OwnerRequest[] = [];
+      try {
+        const raw = await fs.readFile(
+          path.join(this.progressDir, 'owner-requests', `${def.id}.json`),
+          'utf8',
+        );
+        list = z.array(ownerRequestSchema).parse(JSON.parse(raw));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new AppError(
+            'internal_error',
+            `owner requests file is invalid for ${def.id}: ${(err as Error).message}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      for (const request of list) {
+        if (request.agent_id !== def.id) {
+          throw new AppError(
+            'internal_error',
+            `owner request ${request.id} belongs to ${request.agent_id}, not ${def.id}`,
+            undefined,
+            500,
+          );
+        }
+      }
+      ownerRequests.set(def.id, list);
+    }
+
     const skills = new Map<string, Skill>();
     const skillsDir = path.join(this.progressDir, 'skills');
     let skillFiles: string[] = [];
@@ -1249,7 +1294,7 @@ export class ProjectActor {
       agents,
       now,
       questions,
-      this.inboxOptions(meta.id, graph),
+      this.inboxOptions(meta.id, graph, ownerRequests),
     );
     this.state = {
       meta,
@@ -1259,6 +1304,7 @@ export class ProjectActor {
       loops,
       comments,
       questions,
+      ownerRequests,
       skills,
       mcpServers,
       lastSeq,
@@ -1276,7 +1322,7 @@ export class ProjectActor {
       state.agents,
       this.now(),
       state.questions,
-      this.inboxOptions(state.meta.id, state.graph),
+      this.inboxOptions(state.meta.id, state.graph, state.ownerRequests),
     );
     state.inbox = inbox;
     if (state.corrupt) return;
@@ -1296,9 +1342,14 @@ export class ProjectActor {
    * and the scheduler's pending-coordinator check, so the Inbox item set is
    * exactly the set external notifications deliver.
    */
-  private inboxOptions(projectId: string, graph: WorkflowGraphInfo): InboxDerivationOptions {
+  private inboxOptions(
+    projectId: string,
+    graph: WorkflowGraphInfo,
+    ownerRequests?: Map<string, OwnerRequest[]>,
+  ): InboxDerivationOptions {
     return {
       graph,
+      ...(ownerRequests ? { ownerRequests } : {}),
       isCoordinatorPending: (agentId) =>
         this.options.scheduler.hasPendingCoordinator?.(projectId, agentId) ?? false,
     };
@@ -1337,6 +1388,9 @@ export class ProjectActor {
       comments: new Map([...state.comments].map(([id, list]) => [id, structuredClone(list)])),
       questions: new Map(
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
+      ),
+      ownerRequests: new Map(
+        [...state.ownerRequests].map(([id, list]) => [id, structuredClone(list)]),
       ),
     };
   }
@@ -1388,6 +1442,7 @@ export class ProjectActor {
       engine.loops = draft.loops;
       const ctx: CommandContext = { commandId, actor, now, draft, engine, records, emit };
       const result = await fn(ctx);
+      this.reconcileOwnerRequests(ctx);
       advanceLoops(engine);
       await this.commit(draft, events, records, { at: now, commandId });
       return result;
@@ -1447,6 +1502,14 @@ export class ProjectActor {
       }
     }
 
+    for (const [id, list] of draft.ownerRequests) {
+      const old = state.ownerRequests.get(id) ?? [];
+      if (JSON.stringify(old) !== JSON.stringify(list)) {
+        changed = true;
+        files.push({ path: `progress/owner-requests/${id}.json`, content: toJson(list) });
+      }
+    }
+
     let workspaceChanged = false;
     for (const [agentId, content] of records) {
       files.push({ path: `workspace/records/${agentId}.md`, content });
@@ -1464,7 +1527,7 @@ export class ProjectActor {
       draft.agents,
       info.at,
       draft.questions,
-      this.inboxOptions(draft.meta.id, state.graph),
+      this.inboxOptions(draft.meta.id, state.graph, draft.ownerRequests),
     );
     files.push({ path: 'progress/inbox/inbox.json', content: toJson(inbox) });
 
@@ -1517,6 +1580,7 @@ export class ProjectActor {
     state.loops = draft.loops;
     state.comments = draft.comments;
     state.questions = draft.questions;
+    state.ownerRequests = draft.ownerRequests;
     if (events.length > 0) state.lastSeq = events[events.length - 1]!.seq;
     state.inbox = inbox;
 
@@ -1698,6 +1762,9 @@ export class ProjectActor {
       ),
       questions: Object.fromEntries(
         [...state.questions].map(([id, list]) => [id, structuredClone(list)]),
+      ),
+      ownerRequests: Object.fromEntries(
+        [...state.ownerRequests].map(([id, list]) => [id, structuredClone(list)]),
       ),
       inbox: structuredClone(state.inbox),
       status: deriveProjectStatus(state.agents.values(), {
@@ -2413,6 +2480,247 @@ export class ProjectActor {
     this.options.scheduler.resumeTimeout?.(answered.attempt_id);
     this.questionBroker.resolve(answered.id, { status: 'answered', answer: text });
     return answered;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Owner action requests
+  // ---------------------------------------------------------------------------
+
+  private closeOwnerRequests(
+    c: CommandContext,
+    agentId: string,
+    resolvedBy: OwnerRequestResolvedBy,
+    filter: (request: OwnerRequest) => boolean,
+  ): OwnerRequest[] {
+    const list = c.draft.ownerRequests.get(agentId) ?? [];
+    const closed: OwnerRequest[] = [];
+    for (const request of list) {
+      if (request.status !== 'open') continue;
+      if (!filter(request)) continue;
+      request.status = 'closed';
+      request.resolved_at = c.now;
+      request.resolved_by = resolvedBy;
+      closed.push(request);
+      c.emit(
+        'agent.owner_request.closed',
+        agentId,
+        { request_id: request.id, resolved_by: resolvedBy },
+        request.round,
+      );
+    }
+    return closed;
+  }
+
+  /**
+   * Automatic lifecycle cleanup for owner action requests, applied on every
+   * committed command:
+   * - an agent entering a new round closes its still-open requests of earlier
+   *   rounds (round_end);
+   * - a retry that resets an agent to `not_run` closes its open requests
+   *   (round_end).
+   * A request deliberately stays open when its requesting agent merely passes:
+   * the owner may still have to act outside the workflow (review and merge a
+   * pull request). It disappears on `resolveOwnerAction` or the rules above.
+   */
+  private reconcileOwnerRequests(c: CommandContext): void {
+    const state = this.state;
+    if (!state) return;
+    for (const [agentId, agent] of c.draft.agents) {
+      const list = c.draft.ownerRequests.get(agentId) ?? [];
+      if (list.length === 0) continue;
+      const previous = state.agents.get(agentId);
+      if (!previous) continue;
+      const roundAdvanced = agent.round > previous.round;
+      const retried = previous.status !== 'not_run' && agent.status === 'not_run';
+      if (!roundAdvanced && !retried) continue;
+      this.closeOwnerRequests(
+        c,
+        agentId,
+        'round_end',
+        (request) => retried || request.round < agent.round,
+      );
+    }
+  }
+
+  /**
+   * Record an owner action request for the active attempt (or return the
+   * existing record with the same stable `id` — idempotent, no duplicate event,
+   * no repeated notification). Writes only the owner-request record: it never
+   * changes the agent state machine and never blocks.
+   */
+  async requestOwnerAction(
+    attemptId: string,
+    input: { id?: unknown; title?: unknown; message?: unknown; url?: unknown },
+  ): Promise<OwnerRequest> {
+    let id: string;
+    if (
+      input.id === undefined ||
+      input.id === null ||
+      (typeof input.id === 'string' && input.id.trim() === '')
+    ) {
+      id = randomId('or');
+    } else {
+      if (typeof input.id !== 'string') {
+        throw new WorkerToolError('invalid_owner_request', '"id" must be a string');
+      }
+      id = input.id.replace(/\s+/g, ' ').trim();
+      if (!id || id.length > OWNER_REQUEST_ID_MAX) {
+        throw new WorkerToolError(
+          'invalid_owner_request',
+          `"id" must be at most ${OWNER_REQUEST_ID_MAX} characters`,
+        );
+      }
+      if (/[\u0000-\u001f\u007f]/.test(id)) {
+        throw new WorkerToolError(
+          'invalid_owner_request',
+          '"id" must not contain control characters',
+        );
+      }
+    }
+    const title = normalizeOwnerRequestText(input.title, OWNER_REQUEST_TITLE_MAX);
+    if (!title) {
+      throw new WorkerToolError('invalid_owner_request', '"title" must be a non-empty string');
+    }
+    const message = normalizeOwnerRequestText(input.message, OWNER_REQUEST_MESSAGE_MAX);
+    if (!message) {
+      throw new WorkerToolError('invalid_owner_request', '"message" must be a non-empty string');
+    }
+    let url: string | null = null;
+    if (
+      input.url !== undefined &&
+      input.url !== null &&
+      !(typeof input.url === 'string' && input.url.trim() === '')
+    ) {
+      if (typeof input.url !== 'string') {
+        throw new WorkerToolError('invalid_url', '"url" must be a string');
+      }
+      const safe = safeHttpUrl(input.url);
+      if (!safe) {
+        throw new WorkerToolError(
+          'invalid_url',
+          `"url" must be an http/https URL without userinfo, at most ${OWNER_REQUEST_URL_MAX} characters`,
+        );
+      }
+      url = safe;
+    }
+    const outcome = await this.runCommand(
+      (c) => {
+        const agent = [...c.draft.agents.values()].find(
+          (candidate) => candidate.ai.active_attempt_id === attemptId,
+        );
+        if (!agent) {
+          throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+        }
+        if (agent.status !== 'running') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while agent is ${agent.status}`,
+          );
+        }
+        if (agent.phase !== 'ai_drafting') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while agent phase is ${agent.phase ?? 'none'}`,
+          );
+        }
+        const list = c.draft.ownerRequests.get(agent.agent_id) ?? [];
+        const existing = list.find((request) => request.id === id);
+        if (existing) return { record: structuredClone(existing), created: false };
+        // Owner-request ids are project-wide idempotency keys: if another agent
+        // already owns this id, `resolveOwnerAction` (which resolves the first
+        // match across agents) would be ambiguous. Reject instead of allowing it.
+        for (const [ownerAgentId, requests] of c.draft.ownerRequests) {
+          if (ownerAgentId === agent.agent_id) continue;
+          if (requests.some((request) => request.id === id)) {
+            throw new WorkerToolError(
+              'invalid_owner_request',
+              `"id" is already used by agent ${ownerAgentId}`,
+            );
+          }
+        }
+        const record: OwnerRequest = {
+          schema: 'owner-request/v1',
+          id,
+          agent_id: agent.agent_id,
+          round: agent.round,
+          attempt_id: attemptId,
+          title,
+          message,
+          url,
+          created_at: c.now,
+          status: 'open',
+          resolved_at: null,
+          resolved_by: null,
+        };
+        list.push(record);
+        c.draft.ownerRequests.set(agent.agent_id, list);
+        c.emit(
+          'agent.owner_request.created',
+          agent.agent_id,
+          {
+            request_id: record.id,
+            attempt_id: attemptId,
+            title: record.title,
+            ...(record.url ? { url: record.url } : {}),
+          },
+          agent.round,
+        );
+        return { record: structuredClone(record), created: true };
+      },
+      { actor: { kind: 'ai', id: 'agent' } },
+    );
+    return outcome.record;
+  }
+
+  /**
+   * Mark an open owner action request as resolved by the active attempt. The
+   * request may belong to any agent of the project (for example mr-wait-merge
+   * resolving the request mr-create raised). Unknown or already-closed ids are
+   * a no-op so a retried caller stays idempotent.
+   */
+  async resolveOwnerAction(attemptId: string, requestId: string): Promise<OwnerRequest | null> {
+    const id = typeof requestId === 'string' ? requestId.replace(/\s+/g, ' ').trim() : '';
+    if (!id) {
+      throw new WorkerToolError('invalid_owner_request', '"id" must be a non-empty string');
+    }
+    return this.runCommand(
+      (c) => {
+        const agent = [...c.draft.agents.values()].find(
+          (candidate) => candidate.ai.active_attempt_id === attemptId,
+        );
+        if (!agent) {
+          throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+        }
+        if (agent.status !== 'running') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while agent is ${agent.status}`,
+          );
+        }
+        if (agent.phase !== 'ai_drafting') {
+          throw new WorkerToolError(
+            'attempt_inactive',
+            `attempt is not active while agent phase is ${agent.phase ?? 'none'}`,
+          );
+        }
+        for (const [agentId, list] of c.draft.ownerRequests) {
+          const request = list.find((candidate) => candidate.id === id && candidate.status === 'open');
+          if (!request) continue;
+          request.status = 'resolved';
+          request.resolved_at = c.now;
+          request.resolved_by = 'agent';
+          c.emit(
+            'agent.owner_request.resolved',
+            agentId,
+            { request_id: request.id, resolved_by: 'agent', attempt_id: attemptId },
+            request.round,
+          );
+          return structuredClone(request);
+        }
+        return null;
+      },
+      { actor: { kind: 'ai', id: 'agent' } },
+    );
   }
 
   async stopAgent(agentId: string, expectedRevision: number): Promise<void> {

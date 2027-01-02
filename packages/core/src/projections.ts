@@ -2,6 +2,7 @@ import type {
   AgentQuestion,
   InboxFile,
   InboxItem,
+  OwnerRequest,
   WorkflowAgent,
   AgentState,
   ProjectMeta,
@@ -18,12 +19,13 @@ import type { WorkflowGraphInfo } from './workflow.js';
  */
 export const inboxKindOrder: Record<InboxItem['kind'], number> = {
   agent_question: 0,
-  review_due: 1,
-  gate_blocked: 2,
-  draft_ready: 3,
-  owner_work_required: 4,
-  agent_failed: 5,
-  waiting_for_worker: 6,
+  owner_action_required: 1,
+  review_due: 2,
+  gate_blocked: 3,
+  draft_ready: 4,
+  owner_work_required: 5,
+  agent_failed: 6,
+  waiting_for_worker: 7,
 };
 
 export function deriveProjectStatus(
@@ -147,6 +149,8 @@ export interface InboxDerivationOptions {
   graph?: WorkflowGraphInfo;
   /** True while a coordinator job for this agent is queued or running. */
   isCoordinatorPending?: (agentId: string) => boolean;
+  /** Open/closed owner action requests per agent (same source as notifications). */
+  ownerRequests?: Map<string, OwnerRequest[]>;
 }
 
 export function buildInbox(
@@ -170,6 +174,7 @@ export function buildInbox(
     loops: [],
     comments: {},
     questions: Object.fromEntries(questions ?? new Map<string, AgentQuestion[]>()),
+    ownerRequests: Object.fromEntries(options.ownerRequests ?? new Map<string, OwnerRequest[]>()),
     inbox: { schema: 'inbox/v1', generated_at: now, items: [] },
     status: 'running',
     corrupt: false,
@@ -210,8 +215,11 @@ function projectInboxItem(item: AttentionItem, now: string): InboxItem | null {
     agentId: item.agentId,
     agentTitle: item.agentTitle,
     // Inbox items are stamped with the generation time, except questions
-    // which keep the time they were asked.
-    createdAt: item.kind === 'agent_question' ? item.createdAt : now,
+    // and owner action requests which keep the time they were created.
+    createdAt:
+      item.kind === 'agent_question' || item.kind === 'owner_action_required'
+        ? item.createdAt
+        : now,
   };
   switch (item.detail.kind) {
     case 'agent_question':
@@ -222,6 +230,16 @@ function projectInboxItem(item: AttentionItem, now: string): InboxItem | null {
         round: item.round,
         questionId: item.detail.questionId,
         questionPreview: item.detail.questionText,
+      };
+    case 'owner_action_required':
+      return {
+        ...base,
+        id: item.itemId,
+        kind: 'owner_action_required',
+        round: item.round,
+        title: item.detail.title,
+        summary: item.detail.message,
+        ...(item.detail.url ? { url: item.detail.url } : {}),
       };
     case 'review_due':
       return {

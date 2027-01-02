@@ -330,6 +330,7 @@ export type BoardGlyph =
   | 'not_run'
   | 'passed'
   | 'question'
+  | 'action'
   | 'gate'
   | 'waiting';
 
@@ -341,6 +342,7 @@ export function bucketGlyph(
   switch (bucket) {
     case 'needs_you':
       if (firstPendingKind === 'agent_question') return 'question';
+      if (firstPendingKind === 'owner_action_required') return 'action';
       if (
         firstPendingKind === 'review_due' ||
         firstPendingKind === 'draft_ready' ||

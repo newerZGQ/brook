@@ -23,6 +23,7 @@ import { buildCodexEnv } from './env.js';
 import {
   ASK_TOOL_NAME,
   COORDINATOR_TOOL_NAME,
+  NOTIFY_TOOL_NAME,
   withAskServer,
 } from './mcp/config.js';
 import { renderPrompt } from './prompt.js';
@@ -147,8 +148,12 @@ export class CodexAgentRuntime implements AgentRuntime {
     }
     const askEnabled = request.task.askUserLevel !== 'off';
     const coordinator = request.task.role === 'coordinator';
-    const needsToolServer = askEnabled || coordinator;
-    if (needsToolServer && !host.toolBridge) {
+    // Every agent attempt can tell the owner it needs help through the
+    // non-blocking `workflow_notify_owner` tool, and every coordinator attempt
+    // needs its decision tool, so all attempts mount the Brook MCP server
+    // regardless of `ask_user_level`.
+    const toolBridge = host.toolBridge;
+    if (!toolBridge) {
       return {
         status: 'failed',
         code: 'adapter_error',
@@ -201,15 +206,14 @@ export class CodexAgentRuntime implements AgentRuntime {
         ? request.profile.options.reasoningEffort
         : undefined;
 
-    const bridgeEnv: Record<string, string> = {};
-    if (needsToolServer && host.toolBridge) {
-      bridgeEnv.BROOK_TOOL_API_BASE = host.toolBridge.baseUrl;
-      bridgeEnv.BROOK_ATTEMPT_ID = host.toolBridge.attemptId;
-      bridgeEnv.BROOK_ATTEMPT_TOKEN = host.toolBridge.token;
-      bridgeEnv.BROOK_PROTOCOL_VERSION = String(host.toolBridge.protocolVersion);
-      bridgeEnv.BROOK_ASK_USER_LEVEL = request.task.askUserLevel;
-      if (coordinator) bridgeEnv.BROOK_COORDINATOR = '1';
-    }
+    const bridgeEnv: Record<string, string> = {
+      BROOK_TOOL_API_BASE: toolBridge.baseUrl,
+      BROOK_ATTEMPT_ID: toolBridge.attemptId,
+      BROOK_ATTEMPT_TOKEN: toolBridge.token,
+      BROOK_PROTOCOL_VERSION: String(toolBridge.protocolVersion),
+      BROOK_ASK_USER_LEVEL: request.task.askUserLevel,
+      ...(coordinator ? { BROOK_COORDINATOR: '1' } : {}),
+    };
     const askServerPath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       'mcp',
@@ -229,17 +233,14 @@ export class CodexAgentRuntime implements AgentRuntime {
       }
       throw error;
     }
-    const config = needsToolServer
-      ? withAskServer(
-          userMcp.config,
-          askServerPath,
-          coordinator && !askEnabled
-            ? [COORDINATOR_TOOL_NAME]
-            : askEnabled && !coordinator
-              ? [ASK_TOOL_NAME]
-              : [ASK_TOOL_NAME, COORDINATOR_TOOL_NAME],
-        )
-      : userMcp.config;
+    const enabledTools = coordinator
+      ? askEnabled
+        ? [ASK_TOOL_NAME, COORDINATOR_TOOL_NAME]
+        : [COORDINATOR_TOOL_NAME]
+      : askEnabled
+        ? [ASK_TOOL_NAME, NOTIFY_TOOL_NAME]
+        : [NOTIFY_TOOL_NAME];
+    const config = withAskServer(userMcp.config, askServerPath, enabledTools);
     const additionalDirectories =
       coordinator
         ? []

@@ -21,6 +21,7 @@ import {
   type BoardAnnouncementState,
 } from '../src/pages/board/boardDerive';
 import { formatDateTime } from '../src/components';
+import { kindLabels } from '../src/agent-labels';
 import type { ProjectAgentSummary, ProjectSummary } from '../src/types';
 
 function agent(
@@ -503,5 +504,25 @@ describe('announcementFor (IA-45 / IS-14)', () => {
         true,
       ),
     ).toBe('');
+  });
+});
+
+describe('owner_action_required kind on the board (AC-7)', () => {
+  it('labels the new kind, maps it to the action glyph and renders a status line', () => {
+    const item = inboxItem('i-action', 'prj_pay', 'owner_action_required', {
+      title: 'MR #11 等待你审查合并',
+      summary: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+      url: 'https://github.com/owner/repo/pull/11',
+    });
+    expect(kindLabels.owner_action_required).toBe('Action needed');
+    expect(bucketGlyph('needs_you', 'owner_action_required')).toBe('action');
+    const rowProject = project('prj_pay', 'payroll-sync', 'running');
+    const row = buildRow(rowProject, [item], true);
+    expect(row.bucket).toBe('needs_you');
+    expect(row.dominantKind).toBe('owner_action_required');
+    expect(statusLineText(row, true)).toBe(
+      'Needs you · Action needed · Planner · R1',
+    );
+    expect(waitingTitle(row)).toBe('1 waiting for you: Action needed');
   });
 });

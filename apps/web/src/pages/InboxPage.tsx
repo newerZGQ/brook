@@ -108,6 +108,51 @@ function InboxQuestionItem({
   );
 }
 
+function InboxActionItem({ item }: { item: InboxItem }) {
+  const externalUrl =
+    item.url && /^https?:\/\//i.test(item.url) ? item.url : undefined;
+  const summary =
+    item.summary && item.summary.length > 240
+      ? `${item.summary.slice(0, 240)}…`
+      : item.summary;
+  const externalLabel = `Open ${item.title ?? item.agentTitle} (opens in a new tab)`;
+  const agentUrl = `/projects/${encodeURIComponent(item.projectId)}/agents/${encodeURIComponent(
+    item.agentId,
+  )}`;
+  return (
+    <li>
+      <div className="inbox-row inbox-row-action">
+        <div>
+          <div className="inbox-kind">
+            <span className={`pill kind-${item.kind}`}>{kindLabels[item.kind]}</span>
+          </div>
+          <div className="inbox-title">{item.title ?? item.agentTitle}</div>
+          {summary && <p className="question-text inbox-action-text">{summary}</p>}
+          <div className="muted small">{item.agentTitle}</div>
+          <div className="button-row">
+            {externalUrl && (
+              <a
+                className="button primary small"
+                href={externalUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                aria-label={externalLabel}
+                title={externalLabel}
+              >
+                Open link ↗
+              </a>
+            )}
+            <Link className="button ghost small" to={agentUrl}>
+              Open agent →
+            </Link>
+          </div>
+        </div>
+        <div className="muted small">Round {item.round}</div>
+      </div>
+    </li>
+  );
+}
+
 export function InboxPage() {
   const inbox = useInbox();
   const items = inbox.data?.items ?? [];
@@ -148,6 +193,8 @@ export function InboxPage() {
                       item={item}
                       questionId={item.questionId}
                     />
+                  ) : item.kind === 'owner_action_required' ? (
+                    <InboxActionItem key={item.id} item={item} />
                   ) : (
                     <li key={item.id}>
                       <Link

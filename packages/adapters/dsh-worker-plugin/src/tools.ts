@@ -131,6 +131,48 @@ export function registerTools(ctx: PluginContext): void {
         return { written: path };
       },
     });
+
+    register(ctx, {
+      name: 'workflow_notify_owner',
+      description:
+        'Tell the project owner that they need to do something outside the workflow (for example review and merge a pull request). Non-blocking: it records the request and returns immediately, never waits for an answer and does not consume the owner-question budget. Reuse the same "id" when reporting the same request again so it stays idempotent.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description:
+              'Optional stable idempotency key for this request, for example mr:owner/repo#11. Repeating the same id never duplicates the request or the notification.',
+          },
+          title: {
+            type: 'string',
+            description: 'Short single-line title of what the owner needs to do.',
+          },
+          message: {
+            type: 'string',
+            description:
+              'Single-line message shown to the owner. Do not include tokens, credentials or full logs.',
+          },
+          url: {
+            type: 'string',
+            description:
+              'Optional http/https link the owner should open to act (userinfo is not allowed).',
+          },
+        },
+        required: ['title', 'message'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args, exec) {
+        const title = stringArg(args, 'title');
+        const message = stringArg(args, 'message');
+        const payload: Record<string, unknown> = { title, message };
+        if (typeof args.id === 'string' && args.id.trim().length > 0) payload.id = args.id;
+        if (typeof args.url === 'string' && args.url.trim().length > 0) payload.url = args.url;
+        const result = await callBridge('notifyOwner', payload, exec?.signal);
+        return { text: JSON.stringify(result) };
+      },
+    });
   }
 
   const askUserLevel = process.env.BROOK_ASK_USER_LEVEL?.trim() || 'off';

@@ -4,6 +4,7 @@ import type { InboxItem } from '@brook/contracts';
 export const kindLabels: Record<InboxItem['kind'], string> = {
   review_due: 'Review due',
   agent_question: 'Agent question',
+  owner_action_required: 'Action needed',
   draft_ready: 'AI draft ready',
   owner_work_required: 'Your work needed',
   agent_failed: 'Agent failed',

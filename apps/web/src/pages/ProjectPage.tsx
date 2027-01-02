@@ -149,6 +149,12 @@ export function eventLabel(
       return `Agent question answered${agent}`;
     case 'agent.ai.question_closed':
       return `Agent question closed${agent}`;
+    case 'agent.owner_request.created':
+      return `Owner action requested${agent}`;
+    case 'agent.owner_request.resolved':
+      return `Owner action resolved${agent}`;
+    case 'agent.owner_request.closed':
+      return `Owner action closed${agent}`;
     case 'agent.passed':
       return `Agent passed${agent}`;
     case 'agent.failed':

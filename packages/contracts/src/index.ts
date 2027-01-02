@@ -4,6 +4,7 @@ export * from './worker.js';
 export * from './agent.js';
 export * from './context.js';
 export * from './question.js';
+export * from './owner-request.js';
 export * from './project.js';
 export * from './events.js';
 export * from './api.js';

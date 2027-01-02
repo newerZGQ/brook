@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ENV_SECRET_MASK } from '@brook/contracts';
+import { AGENT_PROTOCOL_VERSION } from '@brook/agent-runtime';
 import {
   createFakeNotificationChannelProvider,
   loadAppConfig,
@@ -183,6 +184,139 @@ async function waitFor(
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error('timed out waiting for project state');
+}
+
+const WAIT_FOR_FLAG_SCRIPT = [
+  "import { promises as fs } from 'node:fs';",
+  'export default async function (ctx) {',
+  "  await ctx.writeArtifact('artifacts/started.txt', String(ctx.round));",
+  '  const flag = ctx.workspaceDir + "/artifacts/continue-" + ctx.round + ".flag";',
+  '  const deadline = Date.now() + 15000;',
+  '  while (Date.now() < deadline) {',
+  '    try {',
+  '      await fs.access(flag);',
+  '      return;',
+  '    } catch {}',
+  '    await new Promise((resolve) => setTimeout(resolve, 20));',
+  '  }',
+  "  throw new Error('timed out waiting for test continue flag');",
+  '}',
+].join('\n');
+
+async function startScriptProject(
+  harness: Harness,
+  workflowId: string,
+  source = WAIT_FOR_FLAG_SCRIPT,
+): Promise<{ projectId: string; agentId: string }> {
+  const { app, service } = harness;
+  const agentId = `script-${workflowId}`;
+  const agentRes = await app.inject({
+    method: 'POST',
+    url: '/api/agents',
+    payload: {
+      agent: {
+        schema: 'agent/v1',
+        id: agentId,
+        name: `Script ${workflowId}`,
+        revision: 1,
+        pass_method: 'ai_ready',
+        inputs: [],
+        outputs: [],
+        script: { language: 'typescript', source, timeout_seconds: 30 },
+      },
+    },
+  });
+  expect(agentRes.statusCode, agentRes.body).toBe(200);
+  const workflowRes = await app.inject({
+    method: 'POST',
+    url: '/api/workflows',
+    payload: {
+      workflow: {
+        schema: 'workflow-definition/v2',
+        id: workflowId,
+        name: `Script Flow ${workflowId}`,
+        revision: 1,
+        agents: [agentId],
+        edges: [],
+        coordinator: {
+          agent: 'fake',
+          prompt: 'Diagnose the failed agent and either retry one agent or take no action.',
+          timeout_seconds: 30,
+          budget: { max_calls: 3 },
+        },
+      },
+    },
+  });
+  expect(workflowRes.statusCode, workflowRes.body).toBe(200);
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/projects',
+    payload: { name: `Script Project ${workflowId}`, workflowId },
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  const snapshot = created.json() as ProjectSnapshot;
+  const startRes = await app.inject({
+    method: 'POST',
+    url: `/api/projects/${snapshot.project.id}/start`,
+    headers: header(snapshot.project.revision),
+    payload: {},
+  });
+  expect(startRes.statusCode, startRes.body).toBe(200);
+  await waitFor(service, snapshot.project.id, (s) => s.agents[agentId]?.phase === 'ai_drafting');
+  return { projectId: snapshot.project.id, agentId };
+}
+
+async function activeAttempt(harness: Harness, projectId: string, agentId: string, round = 1) {
+  for (let i = 0; i < 400; i += 1) {
+    const snapshot = harness.service.getProjectSnapshot(projectId);
+    const state = snapshot.agents[agentId];
+    const record = harness.service
+      .getAttemptRegistry()
+      .list()
+      .find(
+        (entry) =>
+          entry.projectId === projectId &&
+          entry.agentId === agentId &&
+          entry.role === 'agent' &&
+          entry.active &&
+          entry.round === round &&
+          // Wait until the prepareAttempt command is committed: the tool API
+          // validates credentials against the committed snapshot.
+          state?.status === 'running' &&
+          state.phase === 'ai_drafting' &&
+          state.ai.active_attempt_id === entry.attemptId,
+      );
+    if (record) return record;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('timed out waiting for an active attempt');
+}
+
+async function callAttemptTool(
+  harness: Harness,
+  attempt: { attemptId: string; token: string },
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+  const res = await harness.app.inject({
+    method: 'POST',
+    url: `/internal/attempts/${attempt.attemptId}/tool`,
+    headers: {
+      authorization: `Bearer ${attempt.token}`,
+      'x-agent-protocol-version': String(AGENT_PROTOCOL_VERSION),
+    },
+    payload: { tool, args },
+  });
+  return { statusCode: res.statusCode, body: res.json() as Record<string, unknown> };
+}
+
+async function releaseScript(harness: Harness, projectId: string, round: number): Promise<void> {
+  const res = await harness.app.inject({
+    method: 'POST',
+    url: `/api/projects/${projectId}/files`,
+    payload: { path: `artifacts/continue-${round}.flag`, content: 'go' },
+  });
+  expect(res.statusCode, res.body).toBe(200);
 }
 
 function configureQuestions(
@@ -704,5 +838,376 @@ describe('notifications: one item set shared with the Inbox', () => {
 
     await h.service.runNotificationEvaluationNow();
     expect(h.fake.sent).toHaveLength(1);
+  });
+});
+
+describe('owner action requests (notifyOwner / resolveOwnerAction over the attempt tool API)', () => {
+  it('AC-1/AC-3/AC-4/AC-5: persists the request, notifies once, is idempotent, rejects bad URLs and resolves after merge', async () => {
+    const h = await setup({
+      configure: (config) => {
+        config.notifications = notificationsConfig();
+      },
+    });
+    const { projectId, agentId } = await startScriptProject(h, 'owner-action-smoke');
+    const attempt = await activeAttempt(h, projectId, agentId, 1);
+    const itemId = `${projectId}:${agentId}:action:mr:owner/repo#11`;
+    const notifyArgs = {
+      id: 'mr:owner/repo#11',
+      title: 'MR #11 等待你审查合并',
+      message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+      url: 'https://github.com/owner/repo/pull/11',
+    };
+
+    const first = await callAttemptTool(h, attempt, 'notifyOwner', notifyArgs);
+    expect(first.statusCode, JSON.stringify(first.body)).toBe(200);
+    expect(first.body).toMatchObject({
+      ok: true,
+      result: {
+        schema: 'owner-request/v1',
+        id: 'mr:owner/repo#11',
+        agent_id: agentId,
+        round: 1,
+        attempt_id: attempt.attemptId,
+        title: notifyArgs.title,
+        message: notifyArgs.message,
+        url: notifyArgs.url,
+        status: 'open',
+        resolved_at: null,
+        resolved_by: null,
+      },
+    });
+
+    const snapshot = h.service.getProjectSnapshot(projectId);
+    expect(snapshot.ownerRequests[agentId]).toHaveLength(1);
+    expect(snapshot.ownerRequests[agentId]![0]).toMatchObject({
+      id: 'mr:owner/repo#11',
+      status: 'open',
+    });
+    const inboxItem = snapshot.inbox.items.find((item) => item.id === itemId);
+    expect(inboxItem).toMatchObject({
+      kind: 'owner_action_required',
+      agentId,
+      round: 1,
+      title: notifyArgs.title,
+      summary: notifyArgs.message,
+      url: notifyArgs.url,
+    });
+    const projectRes = await h.app.inject({ method: 'GET', url: `/api/projects/${projectId}` });
+    expect(projectRes.statusCode).toBe(200);
+    expect((projectRes.json() as { ownerRequests: Record<string, unknown[]> }).ownerRequests[agentId]).toHaveLength(1);
+    const inboxRes = await h.app.inject({ method: 'GET', url: '/api/inbox' });
+    expect((inboxRes.json().items as Array<{ id: string }>).map((item) => item.id)).toContain(itemId);
+
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+    const sent = h.fake.sent[0]!;
+    expect(sent.kind).toBe('owner_action_required');
+    expect(sent.itemId).toBe(itemId);
+    expect(sent.deliveryKey).toBe(`${itemId}:fake-channel`);
+    expect(sent.summary).toBe(notifyArgs.message);
+    expect(sent.actionUrl).toBe(notifyArgs.url);
+    expect(sent.link).toBe(`https://brook.example.com/projects/${projectId}/agents/${agentId}`);
+    expect(sent.details.map((fact) => fact.label)).toEqual(['需要你处理', '处理方式']);
+
+    // AC-3: the same stable id is idempotent: no new record, event or notification.
+    const eventsBefore = await h.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events`,
+    });
+    const createdBefore = (eventsBefore.json().events as Array<{ type: string }>).filter(
+      (event) => event.type === 'agent.owner_request.created',
+    ).length;
+    const second = await callAttemptTool(h, attempt, 'notifyOwner', notifyArgs);
+    expect(second.body).toMatchObject({
+      ok: true,
+      result: { id: 'mr:owner/repo#11', status: 'open' },
+    });
+    expect(h.service.getProjectSnapshot(projectId).ownerRequests[agentId]).toHaveLength(1);
+    const eventsAfter = await h.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events`,
+    });
+    expect(
+      (eventsAfter.json().events as Array<{ type: string }>).filter(
+        (event) => event.type === 'agent.owner_request.created',
+      ).length,
+    ).toBe(createdBefore);
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+
+    // AC-2: the MCP tool name (workflow_notify_owner) is accepted as the same call.
+    const viaMcpName = await callAttemptTool(h, attempt, 'workflow_notify_owner', notifyArgs);
+    expect(viaMcpName.statusCode).toBe(200);
+    expect(viaMcpName.body).toMatchObject({
+      ok: true,
+      result: { id: 'mr:owner/repo#11', status: 'open' },
+    });
+    expect(h.service.getProjectSnapshot(projectId).ownerRequests[agentId]).toHaveLength(1);
+
+    // AC-5: unsafe URLs are rejected and never fail the script stage.
+    const userinfo = await callAttemptTool(h, attempt, 'notifyOwner', {
+      id: 'mr:bad#1',
+      title: 't',
+      message: 'm',
+      url: 'https://user:pw@example.com/x',
+    });
+    expect(userinfo.statusCode).toBe(200);
+    expect(userinfo.body).toMatchObject({ ok: false, error: { code: 'invalid_url' } });
+    const scheme = await callAttemptTool(h, attempt, 'notifyOwner', {
+      id: 'mr:bad#2',
+      title: 't',
+      message: 'm',
+      url: 'javascript:alert(1)',
+    });
+    expect(scheme.body).toMatchObject({ ok: false, error: { code: 'invalid_url' } });
+    expect(h.service.getProjectSnapshot(projectId).ownerRequests[agentId]).toHaveLength(1);
+
+    // AC-4/AC-6: resolveOwnerAction (e.g. mr-wait-merge merged) removes the item
+    // and turns the already sent delivery into resolved.
+    const resolved = await callAttemptTool(h, attempt, 'resolveOwnerAction', {
+      id: 'mr:owner/repo#11',
+    });
+    expect(resolved.body).toMatchObject({
+      ok: true,
+      result: { id: 'mr:owner/repo#11', status: 'resolved', resolved_by: 'agent' },
+    });
+    const afterResolve = h.service.getProjectSnapshot(projectId);
+    expect(afterResolve.ownerRequests[agentId]![0]!.status).toBe('resolved');
+    expect(afterResolve.inbox.items.some((item) => item.id === itemId)).toBe(false);
+    const resolvedEventsRes = await h.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events`,
+    });
+    const resolvedEvent = (
+      resolvedEventsRes.json().events as Array<{
+        type: string;
+        agentId?: string;
+        data?: Record<string, unknown>;
+      }>
+    ).find((event) => event.type === 'agent.owner_request.resolved');
+    expect(resolvedEvent).toBeDefined();
+    expect(resolvedEvent?.agentId).toBe(agentId);
+    expect(resolvedEvent?.data).toMatchObject({
+      request_id: 'mr:owner/repo#11',
+      resolved_by: 'agent',
+      attempt_id: attempt.attemptId,
+    });
+    await h.service.runNotificationEvaluationNow();
+    const resolvedDeliveries = await deliveries(h.app);
+    const entry = resolvedDeliveries.deliveries.find((item) => item.itemId === itemId);
+    expect(entry?.status).toBe('resolved');
+    expect(entry?.resolvedAt).toBeTruthy();
+    // Delivery records stay metadata-only: no title/message/url body leaks in.
+    const serialized = JSON.stringify(resolvedDeliveries);
+    expect(serialized).not.toContain('等待你审查合并');
+    expect(serialized).not.toContain('https://github.com/owner/repo/pull/11');
+    expect(h.fake.sent).toHaveLength(1);
+
+    // Resolving again is a no-op, and the script stage still succeeds.
+    const resolvedAgain = await callAttemptTool(h, attempt, 'resolveOwnerAction', {
+      id: 'mr:owner/repo#11',
+    });
+    expect(resolvedAgain.body).toMatchObject({ ok: true, result: null });
+    await releaseScript(h, projectId, 1);
+    await waitFor(h.service, projectId, (s) => s.agents[agentId]?.status === 'passed');
+  });
+
+  it('AC-3/AC-4: a retry (new round) auto-closes the request and never repeats the notification', async () => {
+    const h = await setup({
+      configure: (config) => {
+        config.notifications = notificationsConfig();
+      },
+    });
+    const { projectId, agentId } = await startScriptProject(h, 'owner-action-retry');
+    const attempt1 = await activeAttempt(h, projectId, agentId, 1);
+    const notifyArgs = {
+      id: 'mr:owner/repo#22',
+      title: 'MR #22 等待你审查合并',
+      message: 'MR #22 已创建，等待你在 GitHub 上审查并合并。',
+    };
+    const created = await callAttemptTool(h, attempt1, 'notifyOwner', notifyArgs);
+    expect(created.body, JSON.stringify(created.body)).toMatchObject({ ok: true, result: { id: 'mr:owner/repo#22', status: 'open' } });
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+
+    await releaseScript(h, projectId, 1);
+    await waitFor(h.service, projectId, (s) => s.agents[agentId]?.status === 'passed');
+
+    const detail = await h.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/agents/${agentId}`,
+    });
+    const revision = (detail.json() as { state: { revision: number } }).state.revision;
+    const retryRes = await h.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/agents/${agentId}/retry`,
+      headers: header(revision),
+      payload: {},
+    });
+    expect(retryRes.statusCode, retryRes.body).toBe(200);
+
+    // Round advanced → the previous round's open request is closed (round_end).
+    await waitFor(h.service, projectId, (s) => s.agents[agentId]?.round === 2);
+    const closedSnapshot = h.service.getProjectSnapshot(projectId);
+    expect(closedSnapshot.ownerRequests[agentId]).toHaveLength(1);
+    expect(closedSnapshot.ownerRequests[agentId]![0]).toMatchObject({
+      status: 'closed',
+      resolved_by: 'round_end',
+    });
+    expect(
+      closedSnapshot.inbox.items.some((item) => item.id === `${projectId}:${agentId}:action:mr:owner/repo#22`),
+    ).toBe(false);
+    const closedEventsRes = await h.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/events`,
+    });
+    const closedEvent = (
+      closedEventsRes.json().events as Array<{
+        type: string;
+        agentId?: string;
+        data?: Record<string, unknown>;
+      }>
+    ).find((event) => event.type === 'agent.owner_request.closed');
+    expect(closedEvent).toBeDefined();
+    expect(closedEvent?.agentId).toBe(agentId);
+    expect(closedEvent?.data).toMatchObject({
+      request_id: 'mr:owner/repo#22',
+      resolved_by: 'round_end',
+    });
+    await h.service.runNotificationEvaluationNow();
+    const afterClose = await deliveries(h.app);
+    expect(
+      afterClose.deliveries.find((item) => item.itemId === `${projectId}:${agentId}:action:mr:owner/repo#22`)
+        ?.status,
+    ).toBe('resolved');
+    expect(h.fake.sent).toHaveLength(1);
+
+    // Re-requesting the same id in the new round stays idempotent: no reopen and no new notification.
+    const attempt2 = await activeAttempt(h, projectId, agentId, 2);
+    const again = await callAttemptTool(h, attempt2, 'notifyOwner', notifyArgs);
+    expect(again.body).toMatchObject({ ok: true, result: { id: 'mr:owner/repo#22', status: 'closed' } });
+    expect(h.service.getProjectSnapshot(projectId).ownerRequests[agentId]).toHaveLength(1);
+    expect(h.service.getProjectSnapshot(projectId).ownerRequests[agentId]![0]!.status).toBe('closed');
+    await h.service.runNotificationEvaluationNow();
+    expect(h.fake.sent).toHaveLength(1);
+
+    await releaseScript(h, projectId, 2);
+    await waitFor(h.service, projectId, (s) => s.agents[agentId]?.status === 'passed');
+  });
+
+  it('CR-5: rejects an owner request id that another agent of the project already owns', async () => {
+    const h = await setup();
+    const { app, service } = h;
+    const agentA = 'script-owner-a';
+    const agentB = 'script-owner-b';
+    const waitOnlyScript = [
+      "import { promises as fs } from 'node:fs';",
+      'export default async function (ctx) {',
+      "  const flag = ctx.workspaceDir + '/artifacts/continue-' + ctx.env.BROOK_AGENT_ID + '-' + ctx.round + '.flag';",
+      '  const deadline = Date.now() + 15000;',
+      '  while (Date.now() < deadline) {',
+      '    try {',
+      '      await fs.access(flag);',
+      '      return;',
+      '    } catch {}',
+      '    await new Promise((resolve) => setTimeout(resolve, 20));',
+      '  }',
+      "  throw new Error('timed out waiting for test continue flag');",
+      '}',
+    ].join('\n');
+    for (const id of [agentA, agentB]) {
+      const agentRes = await app.inject({
+        method: 'POST',
+        url: '/api/agents',
+        payload: {
+          agent: {
+            schema: 'agent/v1',
+            id,
+            name: id,
+            revision: 1,
+            pass_method: 'ai_ready',
+            inputs: [],
+            outputs: [],
+            script: { language: 'typescript', source: waitOnlyScript, timeout_seconds: 30 },
+          },
+        },
+      });
+      expect(agentRes.statusCode, agentRes.body).toBe(200);
+    }
+    const workflowId = 'owner-action-cross-agent';
+    const workflowRes = await app.inject({
+      method: 'POST',
+      url: '/api/workflows',
+      payload: {
+        workflow: {
+          schema: 'workflow-definition/v2',
+          id: workflowId,
+          name: 'Cross Agent Owner Request',
+          revision: 1,
+          agents: [agentA, agentB],
+          edges: [],
+          coordinator: {
+            agent: 'fake',
+            prompt: 'Diagnose the failed agent and either retry one agent or take no action.',
+            timeout_seconds: 30,
+            budget: { max_calls: 3 },
+          },
+        },
+      },
+    });
+    expect(workflowRes.statusCode, workflowRes.body).toBe(200);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { name: 'Cross Agent Project', workflowId },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    const projectId = (created.json() as ProjectSnapshot).project.id;
+    const snapshot = service.getProjectSnapshot(projectId);
+    const startRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/start`,
+      headers: header(snapshot.project.revision),
+      payload: {},
+    });
+    expect(startRes.statusCode, startRes.body).toBe(200);
+
+    // Only one attempt runs at a time in this test: agent A records the id,
+    // then passes; agent B tries to reuse it.
+    const attemptA = await activeAttempt(h, projectId, agentA, 1);
+    const notifyArgs = {
+      id: 'mr:owner/shared#1',
+      title: 'MR #1 等待你审查合并',
+      message: 'MR #1 已创建。',
+    };
+    const first = await callAttemptTool(h, attemptA, 'notifyOwner', notifyArgs);
+    expect(first.body).toMatchObject({
+      ok: true,
+      result: { id: 'mr:owner/shared#1', agent_id: agentA },
+    });
+    const release = async (agentId: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/files`,
+        payload: { path: `artifacts/continue-${agentId}-1.flag`, content: 'go' },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+    await release(agentA);
+    await waitFor(service, projectId, (s) => s.agents[agentA]?.status === 'passed');
+
+    const attemptB = await activeAttempt(h, projectId, agentB, 1);
+    const second = await callAttemptTool(h, attemptB, 'notifyOwner', notifyArgs);
+    expect(second.statusCode).toBe(200);
+    expect(second.body).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_owner_request' },
+    });
+    const after = service.getProjectSnapshot(projectId);
+    expect(after.ownerRequests[agentA]).toHaveLength(1);
+    expect(after.ownerRequests[agentB] ?? []).toHaveLength(0);
+
+    await release(agentB);
+    await waitFor(service, projectId, (s) => s.agents[agentB]?.status === 'passed');
   });
 });

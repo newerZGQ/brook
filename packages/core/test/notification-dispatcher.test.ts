@@ -8,6 +8,7 @@ import {
   type AgentState,
   type NotificationChannelConfig,
   type NotificationPolicy,
+  type OwnerRequest,
   type ProjectWorkflow,
   type WorkflowAgent,
 } from '@brook/contracts';
@@ -83,6 +84,7 @@ function makeProject(options: {
   questions?: boolean;
   waiting?: boolean;
   gate?: boolean;
+  ownerRequest?: Partial<OwnerRequest> | null;
 }): AttentionProjectInput {
   const projectId = options.projectId ?? 'p';
   const agents: WorkflowAgent[] = [
@@ -92,6 +94,26 @@ function makeProject(options: {
   ];
   const states: Record<string, AgentState> = {};
   const questions: Record<string, AgentQuestion[]> = {};
+  const ownerRequests: Record<string, OwnerRequest[]> = {};
+  if (options.ownerRequest) {
+    states.a = agentState({ agent_id: 'a', phase: 'ai_drafting' });
+    const request: OwnerRequest = {
+      schema: 'owner-request/v1',
+      id: 'mr:owner/repo#11',
+      agent_id: 'a',
+      round: 1,
+      attempt_id: 'attempt-1',
+      title: 'MR #11 等待你审查合并',
+      message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+      url: 'https://github.com/owner/repo/pull/11',
+      created_at: '2026-01-01T00:00:00.000Z',
+      status: 'open',
+      resolved_at: null,
+      resolved_by: null,
+      ...options.ownerRequest,
+    };
+    ownerRequests.a = [request];
+  }
   if (options.questions) {
     states.a = agentState({ agent_id: 'a', phase: 'awaiting_answer' });
     questions.a = [openQuestion('q1', 'SENTINEL_QUESTION_TEXT which option?')];
@@ -123,6 +145,7 @@ function makeProject(options: {
     loops: [],
     comments: {},
     questions,
+    ownerRequests,
     inbox: { schema: 'inbox/v1', generated_at: 'x', items: [] },
     status: 'running',
     corrupt: false,
@@ -236,7 +259,7 @@ async function seedPending(
   store: NotificationDeliveryStore,
   item: {
     itemId: string;
-    kind: 'agent_question' | 'waiting_for_worker';
+    kind: 'agent_question' | 'waiting_for_worker' | 'owner_action_required';
     agentId: string;
     agentTitle: string;
     round: number;
@@ -690,5 +713,59 @@ describe('NotificationDispatcher', () => {
       await readFile(path.join(h.dir, 'notifications', 'state.json'), 'utf8'),
     ) as { lastReconciledAt: string };
     expect(state.lastReconciledAt).toBe('2027-01-01T00:00:00.000Z');
+  });
+});
+
+describe('NotificationDispatcher: owner action requests', () => {
+  it('AC-1/AC-5/AC-6: delivers owner_action_required once with the external link', async () => {
+    const h = await createHarness();
+    h.world.projects = [makeProject({ ownerRequest: {} })];
+    await h.dispatcher.evaluateNow();
+    expect(h.fake.sent).toHaveLength(1);
+    const sent = h.fake.sent[0]!;
+    expect(sent.kind).toBe('owner_action_required');
+    expect(sent.itemId).toBe('p:a:action:mr:owner/repo#11');
+    expect(sent.deliveryKey).toBe('p:a:action:mr:owner/repo#11:owner-qq-email');
+    expect(sent.summary).toBe('MR #11 已创建，等待你在 GitHub 上审查并合并。');
+    expect(sent.actionUrl).toBe('https://github.com/owner/repo/pull/11');
+    expect(sent.details.map((fact) => fact.label)).toEqual(['需要你处理', '处理方式']);
+
+    // Evaluating again never re-sends the same item.
+    await h.dispatcher.evaluateNow();
+    expect(h.fake.sent).toHaveLength(1);
+  });
+
+  it('AC-4: when the request resolves, a sent delivery becomes resolved and an unsent one skipped', async () => {
+    const project = makeProject({ ownerRequest: {} });
+    const h = await createHarness();
+    h.world.projects = [project];
+    await h.dispatcher.evaluateNow();
+    expect(h.fake.sent).toHaveLength(1);
+
+    // The request is resolved (e.g. mr-wait-merge merged, or round_end close).
+    project.snapshot.ownerRequests.a![0]!.status = 'resolved';
+    await h.dispatcher.evaluateNow();
+    const after = await readLines(h.dir);
+    const last = after[after.length - 1]!;
+    expect(last.status).toBe('resolved');
+    expect(last.itemId).toBe('p:a:action:mr:owner/repo#11');
+    expect(typeof last.resolvedAt).toBe('string');
+    expect(h.fake.sent).toHaveLength(1);
+
+    // An unsent (pending) delivery whose item disappears becomes skipped.
+    const skipped = await createHarness();
+    await seedPending(skipped.store, {
+      itemId: 'p:a:action:mr:owner/repo#12',
+      kind: 'owner_action_required',
+      agentId: 'a',
+      agentTitle: 'Agent A',
+      round: 1,
+    });
+    skipped.world.projects = [makeProject({ ownerRequest: null })];
+    await skipped.dispatcher.evaluateNow();
+    const skippedLines = await readLines(skipped.dir);
+    const skippedLast = skippedLines[skippedLines.length - 1]!;
+    expect(skippedLast.status).toBe('skipped');
+    expect(skipped.fake.sent).toHaveLength(0);
   });
 });

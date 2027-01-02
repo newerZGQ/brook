@@ -7,6 +7,7 @@ import type {
   WaitingReason,
   WorkflowAgent,
 } from '@brook/contracts';
+import { safeHttpUrl } from '@brook/contracts';
 import type { ProjectSnapshot } from './project-actor.js';
 import type { WorkflowGraphInfo } from './workflow.js';
 import type { LoopSegmentRuntime } from './loops.js';
@@ -33,6 +34,13 @@ export type AttentionItemKind = NotificationKind;
 
 export type AttentionDetail =
   | { kind: 'agent_question'; questionId: string; questionText: string }
+  | {
+      kind: 'owner_action_required';
+      requestId: string;
+      title: string;
+      message: string;
+      url?: string;
+    }
   | { kind: 'review_due'; aiDraft: boolean; automatedWorker: boolean }
   | { kind: 'draft_ready' }
   | { kind: 'owner_work_required' }
@@ -50,6 +58,11 @@ export interface AttentionItem {
   agentTitle: string;
   round: number;
   detail: AttentionDetail;
+  /**
+   * Optional external http/https link the owner should open for this item
+   * (generic across kinds; only ever a validated http/https URL).
+   */
+  url?: string;
   /** Display only; never part of the dedupe key. */
   createdAt: string;
 }
@@ -75,12 +88,13 @@ export interface AttentionInput {
 /** Canonical order of the attention dimension (shared by both presentations). */
 export const attentionKindOrder: Record<AttentionItemKind, number> = {
   agent_question: 0,
-  review_due: 1,
-  draft_ready: 2,
-  owner_work_required: 3,
-  gate_blocked: 4,
-  agent_failed: 5,
-  waiting_for_worker: 6,
+  owner_action_required: 1,
+  review_due: 2,
+  draft_ready: 3,
+  owner_work_required: 4,
+  gate_blocked: 5,
+  agent_failed: 6,
+  waiting_for_worker: 7,
 };
 
 export interface CoordinatorRecoveryContext {
@@ -178,6 +192,29 @@ export function deriveAttentionItems(input: AttentionInput): AttentionItem[] {
         agentId: def.id,
         agentTitle: def.title,
       };
+      // Open owner action requests are owner attention regardless of the
+      // requesting agent's status: the agent may have already passed (for
+      // example "MR created, please review and merge") while the owner still
+      // has to act outside the workflow.
+      for (const request of snapshot.ownerRequests?.[def.id] ?? []) {
+        if (request.status !== 'open') continue;
+        const url = safeHttpUrl(request.url) ?? undefined;
+        items.push({
+          ...base,
+          itemId: `${projectId}:${def.id}:action:${request.id}`,
+          kind: 'owner_action_required',
+          round: request.round,
+          detail: {
+            kind: 'owner_action_required',
+            requestId: request.id,
+            title: request.title,
+            message: request.message,
+            ...(url ? { url } : {}),
+          },
+          ...(url ? { url } : {}),
+          createdAt: request.created_at,
+        });
+      }
       if (agent.status === 'failed') {
         // A failure the coordinator can still recover on its own is not yet
         // the owner's turn: no Inbox item and no notification until the

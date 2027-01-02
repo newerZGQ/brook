@@ -12,6 +12,7 @@ import type {
   AgentState,
   AgentDefinition,
   Owner,
+  OwnerRequest,
   ProjectMeta,
   AgentSummary,
   ContextView,
@@ -59,6 +60,7 @@ export interface ProjectResponse {
   loops: Array<LoopSegmentState & { count: number; budget?: LoopBudget }>;
   comments: Record<string, Comment[]>;
   questions: Record<string, AgentQuestion[]>;
+  ownerRequests: Record<string, OwnerRequest[]>;
   inbox: { generated_at: string; items: InboxItem[] };
   status: ProjectStatus;
   corrupt: boolean;

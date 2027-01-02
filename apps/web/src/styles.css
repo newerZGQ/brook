@@ -1014,6 +1014,11 @@ p:last-child {
   color: var(--amber-ink);
 }
 
+.pill.kind-owner_action_required {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
 .pill.kind-gate_blocked {
   background: var(--cyan-bg);
   color: var(--cyan-ink);
@@ -2044,6 +2049,16 @@ textarea:focus {
   align-items: stretch;
   justify-content: flex-start;
   gap: 10px;
+}
+
+.inbox-row-action {
+  align-items: flex-start;
+}
+
+.inbox-action-text {
+  margin: 6px 0 8px;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .inbox-question-head {

@@ -81,6 +81,49 @@ async function writeText(baseDir, relativePath, content) {
   await fs.writeFile(target, String(content), 'utf8');
 }
 
+const toolApiBase = (env.BROOK_TOOL_API_BASE || '').trim().replace(/\\/+$/, '');
+const attemptId = (env.BROOK_ATTEMPT_ID || '').trim();
+const attemptToken = (env.BROOK_ATTEMPT_TOKEN || '').trim();
+const protocolVersion = (env.BROOK_PROTOCOL_VERSION || '1').trim();
+
+/** Best-effort call to the Brook Worker Tool API; never throws. */
+async function callAttemptTool(tool, args) {
+  if (!toolApiBase || !attemptId || !attemptToken) {
+    return { ok: false, error: 'owner notification bridge is not configured for this attempt' };
+  }
+  try {
+    const response = await fetch(
+      toolApiBase + '/internal/attempts/' + encodeURIComponent(attemptId) + '/tool',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + attemptToken,
+          'X-Agent-Protocol-Version': protocolVersion,
+        },
+        body: JSON.stringify({ tool: tool, args: args }),
+      },
+    );
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    if (!response.ok || !payload || payload.ok !== true) {
+      const code = payload && payload.error && payload.error.code ? payload.error.code : 'error';
+      const message =
+        payload && payload.error && payload.error.message
+          ? payload.error.message
+          : 'HTTP ' + response.status;
+      return { ok: false, error: code + ': ' + message };
+    }
+    return { ok: true, result: payload.result };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
 const context = {
   ...metadata,
   env,
@@ -97,6 +140,26 @@ const context = {
   },
   readArtifact: (relativePath) => readText(currentDir, relativePath),
   writeArtifact: (relativePath, content) => writeText(stagingDir, relativePath, content),
+  /**
+   * Ask the project owner to do something outside the workflow (for example
+   * review and merge a pull request). Non-blocking and best-effort: it never
+   * throws, so a failed notification never fails the script stage.
+   */
+  requestOwnerAction: async (input) => {
+    const args = { title: input && input.title, message: input && input.message };
+    if (input && typeof input.id === 'string' && input.id.trim()) args.id = input.id;
+    if (input && typeof input.url === 'string' && input.url.trim()) args.url = input.url;
+    const outcome = await callAttemptTool('notifyOwner', args);
+    if (!outcome.ok) return { ok: false, error: outcome.error };
+    const record = outcome.result || {};
+    return { ok: true, id: typeof record.id === 'string' ? record.id : undefined };
+  },
+  /** Close an earlier owner action request (best-effort, never throws). */
+  resolveOwnerAction: async (id) => {
+    const outcome = await callAttemptTool('resolveOwnerAction', { id: String(id ?? '') });
+    if (!outcome.ok) return { ok: false, error: outcome.error };
+    return { ok: true };
+  },
 };
 
 const stageModule = await import('./stage.mts');
@@ -148,6 +211,7 @@ function scriptOptions(profile: ResolvedAgentProfile): {
 function buildChildEnv(
   request: AttemptRequest,
   configuredEnv: Record<string, string>,
+  toolBridge?: AttemptHost['toolBridge'],
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of ALLOWED_ENV) {
@@ -168,6 +232,14 @@ function buildChildEnv(
     BROOK_CURRENT_DIR: request.materials.workspaceDir,
     BROOK_STAGING_DIR: request.materials.workspaceDir,
     BROOK_WORKSPACE_DIR: request.materials.workspaceDir,
+    ...(toolBridge
+      ? {
+          BROOK_TOOL_API_BASE: toolBridge.baseUrl,
+          BROOK_ATTEMPT_ID: toolBridge.attemptId,
+          BROOK_ATTEMPT_TOKEN: toolBridge.token,
+          BROOK_PROTOCOL_VERSION: String(toolBridge.protocolVersion),
+        }
+      : {}),
   });
   return env;
 }
@@ -255,7 +327,7 @@ export class ScriptRuntime implements AgentRuntime {
       [...AGENT_TYPE_ARGS, path.join(scriptDir, 'runner.mjs')],
       {
         cwd: request.materials.workspaceDir,
-        env: buildChildEnv(request, options.env),
+        env: buildChildEnv(request, options.env, host.toolBridge),
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );

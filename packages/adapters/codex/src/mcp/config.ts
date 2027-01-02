@@ -1,5 +1,6 @@
 export const ASK_SERVER_NAME = 'brook_ask';
 export const ASK_TOOL_NAME = 'workflow_ask_user';
+export const NOTIFY_TOOL_NAME = 'workflow_notify_owner';
 export const COORDINATOR_TOOL_NAME = 'workflow_coordinator_decide';
 export const ASK_ENV_VARS = [
   'BROOK_TOOL_API_BASE',

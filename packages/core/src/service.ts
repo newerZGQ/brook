@@ -41,6 +41,7 @@ import type {
   NotificationSettingsView,
   NotificationTestResult,
   NotificationsConfig,
+  OwnerRequest,
   GithubTriggerConfig,
   ScheduleTriggerConfig,
   Trigger,
@@ -2106,6 +2107,34 @@ export class ProductService {
       question,
       signal,
     );
+  }
+
+  /**
+   * Record a non-blocking owner action request for the active attempt (script
+   * `ctx.requestOwnerAction` / MCP `workflow_notify_owner`). Only writes the
+   * persisted request; the agent state machine and the caller are unaffected.
+   */
+  async requestOwnerAction(
+    attemptId: string,
+    input: { id?: unknown; title?: unknown; message?: unknown; url?: unknown },
+  ): Promise<OwnerRequest> {
+    const record = this.attempts.get(attemptId);
+    if (!record || !record.active) {
+      throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+    }
+    return this.getActorOrThrow(record.projectId).requestOwnerAction(attemptId, input);
+  }
+
+  /** Resolve an open owner action request from the active attempt. */
+  async resolveOwnerAction(
+    attemptId: string,
+    requestId: string,
+  ): Promise<OwnerRequest | null> {
+    const record = this.attempts.get(attemptId);
+    if (!record || !record.active) {
+      throw new WorkerToolError('attempt_inactive', 'attempt is not active');
+    }
+    return this.getActorOrThrow(record.projectId).resolveOwnerAction(attemptId, requestId);
   }
 
   async answerQuestion(

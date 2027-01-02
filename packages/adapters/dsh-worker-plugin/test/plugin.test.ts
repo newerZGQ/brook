@@ -196,3 +196,62 @@ describe('Brook DSH worker plugin coordinator gate decisions', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Brook DSH worker plugin owner action notifications', () => {
+  it('AC-2: registers workflow_notify_owner regardless of the question level and forwards notifyOwner without blocking', async () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    process.env.BROOK_TOOL_API_BASE = 'http://127.0.0.1:9';
+    process.env.BROOK_ATTEMPT_ID = 'att_notify';
+    process.env.BROOK_ATTEMPT_TOKEN = 'tok_notify';
+    process.env.BROOK_PROTOCOL_VERSION = '1';
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ ok: true, result: { id: 'mr:owner/repo#11', status: 'open' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { ctx, tools } = createContext();
+    apply(ctx as never);
+    expect(tools.has('workflow_ask_user')).toBe(false);
+    const tool = tools.get('workflow_notify_owner')!;
+    expect(tool).toBeTruthy();
+    const result = await tool.execute(
+      {
+        id: 'mr:owner/repo#11',
+        title: 'MR #11 等待你审查合并',
+        message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+        url: 'https://github.com/owner/repo/pull/11',
+      },
+      { signal: new AbortController().signal },
+    );
+    expect(result).toEqual({
+      text: JSON.stringify({ id: 'mr:owner/repo#11', status: 'open' }),
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      { method: string; headers: Record<string, string>; body: string },
+    ];
+    expect(url).toBe('http://127.0.0.1:9/internal/attempts/att_notify/tool');
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBe('Bearer tok_notify');
+    expect(init.headers['X-Agent-Protocol-Version']).toBe('1');
+    expect(JSON.parse(init.body)).toEqual({
+      tool: 'notifyOwner',
+      args: {
+        title: 'MR #11 等待你审查合并',
+        message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+        id: 'mr:owner/repo#11',
+        url: 'https://github.com/owner/repo/pull/11',
+      },
+    });
+  });
+
+  it('AC-2: coordinator attempts do not get workflow_notify_owner', () => {
+    process.env.BROOK_ASK_USER_LEVEL = 'off';
+    process.env.BROOK_COORDINATOR = '1';
+    const { ctx, tools } = createContext();
+    apply(ctx as never);
+    expect(tools.has('workflow_notify_owner')).toBe(false);
+  });
+});

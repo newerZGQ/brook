@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   AgentQuestion,
   AgentState,
+  OwnerRequest,
   ProjectWorkflow,
   WorkflowAgent,
 } from '@brook/contracts';
@@ -16,6 +17,7 @@ import {
 import {
   buildNotificationLink,
   buildOutboundNotification,
+  detailFacts,
   kindLabel,
   truncateText,
 } from '../src/notifications/render.js';
@@ -81,6 +83,24 @@ function workflowAgent(overrides: Partial<WorkflowAgent> & { id: string; title: 
   } as WorkflowAgent;
 }
 
+function ownerRequest(overrides: Partial<OwnerRequest> & { id: string; agent_id: string }): OwnerRequest {
+  return {
+    schema: 'owner-request/v1',
+    id: overrides.id,
+    agent_id: overrides.agent_id,
+    round: 1,
+    attempt_id: 'attempt-1',
+    title: 'MR #11 等待你审查合并',
+    message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+    url: 'https://github.com/owner/repo/pull/11',
+    created_at: '2026-01-01T00:00:00.000Z',
+    status: 'open',
+    resolved_at: null,
+    resolved_by: null,
+    ...overrides,
+  };
+}
+
 interface ProjectOptions {
   projectId?: string;
   projectName?: string;
@@ -89,6 +109,7 @@ interface ProjectOptions {
   agents: WorkflowAgent[];
   states: Record<string, AgentState>;
   questions?: Record<string, AgentQuestion[]>;
+  ownerRequests?: Record<string, OwnerRequest[]>;
   coordinators?: unknown[];
   loops?: Array<{ segment: string; status?: string; coordinator_calls?: number; coordinator_tokens?: number; budget?: { max_calls?: number; max_tokens?: number } }>;
 }
@@ -122,6 +143,7 @@ function makeProject(options: ProjectOptions): AttentionProjectInput {
     })),
     comments: {},
     questions: options.questions ?? {},
+    ownerRequests: options.ownerRequests ?? {},
     inbox: { schema: 'inbox/v1', generated_at: 'now', items: [] },
     status: 'running',
     corrupt: options.corrupt ?? false,
@@ -800,5 +822,215 @@ describe('one attention dimension, two presentations', () => {
     for (const fact of notification.details) {
       expect(fact.value.length).toBeLessThanOrEqual(120);
     }
+  });
+});
+
+describe('owner action requests (owner_action_required)', () => {
+  it('AC-1: an open owner request derives a stable attention item with its title/message/url', () => {
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: { 'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }) },
+      ownerRequests: {
+        'mr-create': [ownerRequest({ id: 'mr:owner/repo#11', agent_id: 'mr-create' })],
+      },
+    });
+    const first = deriveAttentionItems({ projects: [project], now: NOW });
+    const second = deriveAttentionItems({ projects: [project], now: NOW });
+    expect(first).toHaveLength(1);
+    expect(first[0]!.kind).toBe('owner_action_required');
+    expect(first[0]!.itemId).toBe('prj1:mr-create:action:mr:owner/repo#11');
+    expect(second[0]!.itemId).toBe(first[0]!.itemId);
+    expect(first[0]!.detail).toEqual({
+      kind: 'owner_action_required',
+      requestId: 'mr:owner/repo#11',
+      title: 'MR #11 等待你审查合并',
+      message: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+      url: 'https://github.com/owner/repo/pull/11',
+    });
+    expect(first[0]!.url).toBe('https://github.com/owner/repo/pull/11');
+    expect(first[0]!.createdAt).toBe('2026-01-01T00:00:00.000Z');
+
+    const inbox = buildInbox(
+      project.snapshot.project,
+      project.snapshot.workflow,
+      new Map(Object.entries(project.snapshot.agents)),
+      NOW,
+      new Map(Object.entries(project.snapshot.questions)),
+      { ownerRequests: new Map(Object.entries(project.snapshot.ownerRequests)) },
+    );
+    expect(inbox.items).toHaveLength(1);
+    expect(inbox.items[0]).toMatchObject({
+      id: 'prj1:mr-create:action:mr:owner/repo#11',
+      kind: 'owner_action_required',
+      agentId: 'mr-create',
+      round: 1,
+      title: 'MR #11 等待你审查合并',
+      summary: 'MR #11 已创建，等待你在 GitHub 上审查并合并。',
+      url: 'https://github.com/owner/repo/pull/11',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('AC-1/AC-3: resolved or closed requests produce no item; an open request survives its agent passing', () => {
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: {
+        'mr-create': agentState({ agent_id: 'mr-create', status: 'passed', phase: null }),
+      },
+      ownerRequests: {
+        'mr-create': [
+          ownerRequest({ id: 'resolved', agent_id: 'mr-create', status: 'resolved', resolved_by: 'agent' }),
+          ownerRequest({ id: 'closed', agent_id: 'mr-create', status: 'closed', resolved_by: 'round_end' }),
+          ownerRequest({ id: 'still-open', agent_id: 'mr-create' }),
+        ],
+      },
+    });
+    const items = deriveAttentionItems({ projects: [project], now: NOW });
+    expect(items.map((item) => item.itemId)).toEqual(['prj1:mr-create:action:still-open']);
+  });
+
+  it('AC-1/AC-3: derivation stays pure (no snapshot mutation)', () => {
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: { 'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }) },
+      ownerRequests: { 'mr-create': [ownerRequest({ id: 'r1', agent_id: 'mr-create' })] },
+    });
+    const before = JSON.stringify(project.snapshot);
+    expect(deriveAttentionItems({ projects: [project], now: NOW })).toHaveLength(1);
+    expect(JSON.stringify(project.snapshot)).toBe(before);
+  });
+
+  it('orders owner_action_required right after agent_question and shows it in the Inbox too', () => {
+    const project = makeProject({
+      agents: [
+        workflowAgent({ id: 'intake', title: 'Intake' }),
+        workflowAgent({ id: 'mr-create', title: 'Create MR' }),
+        workflowAgent({ id: 'rev', title: 'Review', pass_method: 'review' }),
+      ],
+      states: {
+        intake: agentState({ agent_id: 'intake', phase: 'awaiting_answer' }),
+        'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }),
+        rev: agentState({ agent_id: 'rev', phase: 'awaiting_review' }),
+      },
+      questions: { intake: [question('q1', 'intake', 'Which region?', 'open')] },
+      ownerRequests: { 'mr-create': [ownerRequest({ id: 'mr:owner/repo#11', agent_id: 'mr-create' })] },
+    });
+    const derived = deriveAttentionItems({ projects: [project], now: NOW });
+    expect(derived.map((item) => item.kind)).toEqual([
+      'agent_question',
+      'owner_action_required',
+      'review_due',
+    ]);
+    const inbox = buildInbox(
+      project.snapshot.project,
+      project.snapshot.workflow,
+      new Map(Object.entries(project.snapshot.agents)),
+      NOW,
+      new Map(Object.entries(project.snapshot.questions)),
+      { ownerRequests: new Map(Object.entries(project.snapshot.ownerRequests)) },
+    );
+    expect(inbox.items.map((item) => item.kind)).toEqual([
+      'agent_question',
+      'owner_action_required',
+      'review_due',
+    ]);
+    expect(inbox.items.map((item) => item.id).sort()).toEqual(
+      derived.map((item) => item.itemId).sort(),
+    );
+  });
+
+  it('AC-5: renders title/message/external link and drops unsafe URLs', () => {
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: { 'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }) },
+      ownerRequests: {
+        'mr-create': [
+          ownerRequest({
+            id: 'mr:owner/repo#11',
+            agent_id: 'mr-create',
+            title: 'T'.repeat(600),
+            message: 'Line one\n\nLine   two ' + 'M'.repeat(900),
+            url: 'https://github.com/owner/repo/pull/11',
+          }),
+        ],
+      },
+    });
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
+    const notification = buildOutboundNotification({
+      item,
+      channelId: 'owner-qq-email',
+      capabilities: { supportsUpdate: false, supportsActions: false, maxBodyChars: 1000 },
+      publicBaseUrl: 'https://brook.example.com',
+      summaryMaxChars: 500,
+      subjectMaxChars: 200,
+    });
+    expect(kindLabel('owner_action_required')).toBe('需要你处理');
+    expect(notification.kind).toBe('owner_action_required');
+    expect(notification.summary.startsWith('Line one Line two M')).toBe(true);
+    expect(notification.summary).not.toContain('\n');
+    expect(notification.summary.length).toBeLessThanOrEqual(500);
+    expect(notification.details[0]).toEqual({
+      label: '需要你处理',
+      value: expect.stringContaining('TTTT'),
+    });
+    expect(notification.details[0]!.value.length).toBeLessThanOrEqual(200);
+    expect(notification.details[0]!.value.endsWith('…')).toBe(true);
+    expect(notification.details[1]!.label).toBe('处理方式');
+    expect(notification.actionUrl).toBe('https://github.com/owner/repo/pull/11');
+    expect(notification.link).toBe('https://brook.example.com/projects/prj1/agents/mr-create');
+
+    const unsafe = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: { 'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }) },
+      ownerRequests: {
+        'mr-create': [
+          ownerRequest({ id: 'bad', agent_id: 'mr-create', url: 'javascript:alert(1)' }),
+          ownerRequest({ id: 'userinfo', agent_id: 'mr-create', url: 'https://user:pw@evil.example/x' }),
+        ],
+      },
+    });
+    for (const bad of deriveAttentionItems({ projects: [unsafe], now: NOW })) {
+      expect(bad.url).toBeUndefined();
+      const built = buildOutboundNotification({
+        item: bad,
+        channelId: 'owner-qq-email',
+        capabilities: { supportsUpdate: false, supportsActions: false, maxBodyChars: 1000 },
+        publicBaseUrl: '',
+        summaryMaxChars: 500,
+      });
+      expect(built.actionUrl).toBeUndefined();
+      expect(JSON.stringify(built)).not.toContain('javascript:');
+      expect(JSON.stringify(built)).not.toContain('user:pw@');
+    }
+  });
+
+  it('AC-5: caps the owner-request title with subjectMaxChars (not the summary cap)', () => {
+    const project = makeProject({
+      agents: [workflowAgent({ id: 'mr-create', title: 'Create MR' })],
+      states: { 'mr-create': agentState({ agent_id: 'mr-create', phase: 'ai_drafting' }) },
+      ownerRequests: {
+        'mr-create': [
+          ownerRequest({
+            id: 'mr:owner/repo#12',
+            agent_id: 'mr-create',
+            title: 'T'.repeat(120),
+            message: 'M'.repeat(120),
+          }),
+        ],
+      },
+    });
+    const item = deriveAttentionItems({ projects: [project], now: NOW })[0]!;
+    expect(detailFacts(item, 30)[0]?.maxChars).toBe(30);
+    const notification = buildOutboundNotification({
+      item,
+      channelId: 'owner-qq-email',
+      capabilities: { supportsUpdate: false, supportsActions: false, maxBodyChars: 500 },
+      publicBaseUrl: '',
+      summaryMaxChars: 100,
+      subjectMaxChars: 30,
+    });
+    expect(notification.details[0]!.value.length).toBeLessThanOrEqual(30);
+    expect(notification.details[0]!.value.endsWith('…')).toBe(true);
+    expect(notification.summary.length).toBeLessThanOrEqual(100);
   });
 });
