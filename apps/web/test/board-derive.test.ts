@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { InboxItem, ProjectStatus, WorkflowVariantDiff } from '@brook/contracts';
 import {
   announcementFor,
@@ -20,7 +20,7 @@ import {
   waitingTitle,
   type BoardAnnouncementState,
 } from '../src/pages/board/boardDerive';
-import { formatDateTime } from '../src/components';
+import { formatDateTime, relativeTime } from '../src/components';
 import { kindLabels } from '../src/agent-labels';
 import type { ProjectAgentSummary, ProjectSummary } from '../src/types';
 
@@ -272,11 +272,20 @@ describe('statusLineText / statusLineTitle', () => {
 
   it('renders the paused status line with a relative time plus the absolute title (IA-28)', () => {
     const pausedAt = '2027-01-01T07:00:00.000Z';
-    const row = buildRow(project('p1', 'paused', { pausedAt }), [], true);
-    expect(row.bucket).toBe('paused');
-    expect(statusLineText(row, true)).toMatch(/^Paused \d+[a-z]+ ago$/);
-    expect(statusLineTitle(row)).toBe(formatDateTime(pausedAt));
-    expect(statusLineTitle(row)).not.toBe(statusLineText(row, true));
+    // Pin "now" 2h after pausedAt: relativeTime() only stays relative while the
+    // gap is under the 24h cutoff, so a real wall clock would eventually flip
+    // this assertion to the absolute-time branch.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T09:00:00.000Z'));
+      const row = buildRow(project('p1', 'paused', { pausedAt }), [], true);
+      expect(row.bucket).toBe('paused');
+      expect(statusLineText(row, true)).toMatch(/^Paused \d+[a-z]+ ago$/);
+      expect(statusLineTitle(row)).toBe(formatDateTime(pausedAt));
+      expect(statusLineTitle(row)).not.toBe(statusLineText(row, true));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders a bare Paused with no title when pausedAt is null (IA-28)', () => {
@@ -298,27 +307,35 @@ describe('statusLineText / statusLineTitle', () => {
 describe('metaParts', () => {
   it('shows source, progress, failed count and started time in a fixed order (IA-29)', () => {
     const startedAt = '2027-01-01T06:00:00.000Z';
-    const row = buildRow(
-      project('p1', 'running', {
-        source: { segments: [{ key: 's1', workflow: { id: 'wf', name: 'Delivery', revision: 1 } }] },
-        agents: [
-          agent('a1', { status: 'passed' }),
-          agent('a2', { status: 'not_run' }),
-          agent('a3', { status: 'running' }),
-        ],
-        failedAgents: [agent('a2', { status: 'failed' }), agent('a3', { status: 'failed' })],
-        startedAt,
-      }),
-      [],
-      true,
-    );
-    const parts = metaParts(row);
-    expect(parts.map((part) => part.key)).toEqual(['source', 'progress', 'failed', 'started']);
-    expect(parts[0].text).toBe('Workflow: Delivery');
-    expect(parts[1].text).toBe('1/3 agents passed');
-    expect(parts[2].text).toBe('2 failed');
-    expect(parts[3].text).toMatch(/^Started \d+[a-z]+ ago$/);
-    expect(parts[3].title).toBe(formatDateTime(startedAt));
+    // Pin "now" 2h after startedAt so relativeTime() always takes the relative
+    // branch (< 24h) instead of depending on the wall clock.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T08:00:00.000Z'));
+      const row = buildRow(
+        project('p1', 'running', {
+          source: { segments: [{ key: 's1', workflow: { id: 'wf', name: 'Delivery', revision: 1 } }] },
+          agents: [
+            agent('a1', { status: 'passed' }),
+            agent('a2', { status: 'not_run' }),
+            agent('a3', { status: 'running' }),
+          ],
+          failedAgents: [agent('a2', { status: 'failed' }), agent('a3', { status: 'failed' })],
+          startedAt,
+        }),
+        [],
+        true,
+      );
+      const parts = metaParts(row);
+      expect(parts.map((part) => part.key)).toEqual(['source', 'progress', 'failed', 'started']);
+      expect(parts[0].text).toBe('Workflow: Delivery');
+      expect(parts[1].text).toBe('1/3 agents passed');
+      expect(parts[2].text).toBe('2 failed');
+      expect(parts[3].text).toMatch(/^Started \d+[a-z]+ ago$/);
+      expect(parts[3].title).toBe(formatDateTime(startedAt));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('prefers the blueprint name and appends +N more for multiple segments (IA-29)', () => {
@@ -578,5 +595,25 @@ describe('owner_action_required kind on the board (AC-7)', () => {
       'Needs you · Action needed · Planner · R1',
     );
     expect(waitingTitle(row)).toBe('1 waiting for you: Action needed');
+  });
+});
+
+describe('relativeTime 24h boundary', () => {
+  it('falls back from a relative string to the absolute time once hours rounds up to 24 (≈23.5h)', () => {
+    const startedAt = '2027-01-01T06:00:00.000Z';
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T08:00:00.000Z'));
+      expect(relativeTime(startedAt)).toBe('2h ago');
+
+      vi.setSystemTime(new Date('2027-01-02T05:00:00.000Z'));
+      expect(relativeTime(startedAt)).toBe('23h ago');
+
+      // 23.5h: hours = Math.round(1410 / 60) = 24 → falls back to the absolute time.
+      vi.setSystemTime(new Date('2027-01-02T05:30:00.000Z'));
+      expect(relativeTime(startedAt)).toBe(formatDateTime(startedAt));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
