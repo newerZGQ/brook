@@ -338,6 +338,15 @@ Local runs default to `127.0.0.1:18788` and `./app-data`; override with
 `--foreground` keeps the process attached to the terminal. PID/log/state files
 live under `.local/local-run/`.
 
+Background starts use `setsid`, so the server runs in its own session and
+process group instead of the caller's. `nohup` plus `disown` would not be
+enough: the server would stay in the launching shell's process group, and a
+tool that signals the command range it started (for example the DSH bash tool
+once its session is disposed) would kill Brook along with it. On start the
+previous log is copied to `brook.log.prev` before the new `brook.log` is
+opened, so the shutdown line or crash trace of the previous run survives the
+restart.
+
 ## Application data location
 
 The **Context → Application data** card changes the directory used for application data
