@@ -18,3 +18,8 @@ playwright-report/
 test-results/
 blob-report/
 playwright/.cache/
+
+# Documentation site build output and caches
+docs-site/.vitepress/dist/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/.temp/

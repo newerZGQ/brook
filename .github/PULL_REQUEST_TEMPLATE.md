@@ -27,11 +27,15 @@ configuration change that users will notice. -->
 - [ ] `pnpm test`
 - [ ] `pnpm typecheck`
 - [ ] `pnpm verify` (build + test)
-- [ ] `pnpm e2e` (if the SPA changed; see README "Testing and verification")
+- [ ] `pnpm e2e` (if the SPA changed; see [Testing and verification](https://newerzgq.github.io/brook/operations/testing.html))
 
 ## Tests and docs
 
-<!-- New or updated tests, and the docs (README.md, docs/) you updated. -->
+<!-- New or updated tests, and the docs (README.md, docs-site/) you updated. -->
+
+- [ ] If I changed documentation in English, I re-synced `README.zh-CN.md` / `docs-site/zh-CN/**`,
+      or marked the translation `stale` in `docs/i18n-status.md`.
+- [ ] `pnpm docs:check` passes (links, anchors, README parity, page map, blacklist).
 
 ## Checklist
 

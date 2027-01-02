@@ -32,13 +32,19 @@
     "local": "bash deploy/local/run.sh",
     "local:stop": "bash deploy/local/run.sh stop",
     "local:test": "bash deploy/local/run.sh test",
-    "local:restart": "bash deploy/local/restart.sh"
+    "local:restart": "bash deploy/local/restart.sh",
+    "docs:dev": "vitepress dev docs-site",
+    "docs:build": "vitepress build docs-site",
+    "docs:preview": "vitepress preview docs-site",
+    "docs:check": "node scripts/check-docs.mjs",
+    "docs:check:dist": "node scripts/check-docs-artifact.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
+    "vitepress": "1.6.4",
     "vitest": "^2.1.8"
   }
 }
