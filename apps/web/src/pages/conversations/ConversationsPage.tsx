@@ -13,9 +13,13 @@ export function ConversationsPage() {
   // the page heading is dropped to hand the space to the transcript.
   const breakpoint = useShellBreakpoint();
   const showHeader = breakpoint !== 'narrow' || !conversationId;
+  // An open conversation is the page itself on a phone: styles.css drops the page
+  // gutter and the panel's card chrome for this state so the transcript and the
+  // composer use the whole screen width instead of sitting in a rounded bubble.
+  const detailClass = conversationId ? 'conversations-page is-detail' : 'conversations-page';
 
   return (
-    <div className="conversations-page">
+    <div className={detailClass}>
       {showHeader ? <PageHeader title="Conversations" /> : null}
       <ErrorBanner message={notice} />
       <ConversationPanel

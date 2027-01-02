@@ -674,3 +674,93 @@ test('mobile reminder card and warning banner never push the composer off screen
   );
   await expect(composer).toHaveValue('');
 });
+
+test('at 390px the open conversation fills the screen width instead of floating in a card', async ({
+  page,
+  request,
+}) => {
+  const conversation = await createConversationViaApi(request);
+  await seedTranscript(conversation.id, 'mobile-full-bleed', 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const panel = page.locator('.conversations-page.is-detail .conversation-panel');
+  await expect(panel).toBeVisible();
+
+  // No page gutter and no card bubble: the panel touches both screen edges.
+  const panelBox = await panel.boundingBox();
+  const pageBox = await page.locator('.conversations-page').boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(pageBox).not.toBeNull();
+  expect(panelBox!.x).toBeLessThanOrEqual(0.5);
+  expect(panelBox!.width).toBeGreaterThanOrEqual(389);
+  expect(pageBox!.x).toBeLessThanOrEqual(0.5);
+  expect(pageBox!.width).toBeGreaterThanOrEqual(389);
+
+  const chrome = await panel.evaluate((element) => {
+    const style = window.getComputedStyle(element);
+    return {
+      borderTopWidth: style.borderTopWidth,
+      borderLeftWidth: style.borderLeftWidth,
+      borderRadius: style.borderTopLeftRadius,
+      boxShadow: style.boxShadow,
+      marginBottom: style.marginBottom,
+    };
+  });
+  expect(chrome).toEqual({
+    borderTopWidth: '0px',
+    borderLeftWidth: '0px',
+    borderRadius: '0px',
+    boxShadow: 'none',
+    marginBottom: '0px',
+  });
+
+  // The transcript and the composer keep their inner padding and stay inside the viewport.
+  const content = await page.evaluate(() => {
+    const transcript = document.querySelector('.agent-messages')!.getBoundingClientRect();
+    const composer = document.querySelector('.agent-composer')!.getBoundingClientRect();
+    const firstMessage = document
+      .querySelector('.agent-message')!
+      .getBoundingClientRect();
+    return {
+      transcriptLeft: transcript.left,
+      transcriptWidth: transcript.width,
+      composerLeft: composer.left,
+      composerWidth: composer.width,
+      firstMessageLeft: firstMessage.left,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  });
+  expect(content.scrollWidth).toBeLessThanOrEqual(content.innerWidth);
+  expect(content.transcriptLeft).toBeGreaterThan(0);
+  expect(content.composerLeft).toBeGreaterThan(0);
+  // Content uses the space the gutters used to waste (390 - 2*12 = 366 was the old card width).
+  expect(content.transcriptWidth).toBeGreaterThan(366);
+  expect(content.composerWidth).toBeGreaterThan(366);
+  expect(content.firstMessageLeft).toBeGreaterThanOrEqual(content.transcriptLeft);
+});
+
+test('at 1440px the conversation page keeps its padded card', async ({ page, request }) => {
+  const conversation = await createConversationViaApi(request);
+  await seedTranscript(conversation.id, 'desktop-card', 1);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/conversations/${conversation.id}`);
+
+  const panel = page.locator('.conversation-panel');
+  await expect(panel).toBeVisible();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(panelBox!.x).toBeGreaterThan(0);
+  const chrome = await panel.evaluate((element) => {
+    const style = window.getComputedStyle(element);
+    return {
+      borderTopWidth: style.borderTopWidth,
+      borderRadius: style.borderTopLeftRadius,
+      boxShadow: style.boxShadow,
+    };
+  });
+  expect(chrome.borderTopWidth).not.toBe('0px');
+  expect(chrome.borderRadius).not.toBe('0px');
+  expect(chrome.boxShadow).not.toBe('none');
+});

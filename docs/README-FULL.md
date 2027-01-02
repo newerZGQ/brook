@@ -30,6 +30,15 @@ See [Coordinator and execution workers](https://newerzgq.github.io/brook/operati
 
 See [Local run (testing)](https://newerzgq.github.io/brook/guide/local-run.html).
 
+Background starts use `setsid`, so the server runs in its own session and
+process group instead of the caller's. `nohup` plus `disown` would not be
+enough: the server would stay in the launching shell's process group, and a
+tool that signals the command range it started (for example the DSH bash tool
+once its session is disposed) would kill Brook along with it. On start the
+previous log is copied to `brook.log.prev` before the new `brook.log` is
+opened, so the shutdown line or crash trace of the previous run survives the
+restart.
+
 ## Application data location
 
 See [Application data location](https://newerzgq.github.io/brook/guide/application-data.html).

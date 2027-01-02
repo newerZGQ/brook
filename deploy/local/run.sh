@@ -332,6 +332,69 @@ run_foreground() {
     node "$REPO_ROOT/apps/server/dist/main.js"
 }
 
+# Keep the previous run's log so a shutdown line or crash trace survives the
+# next start instead of being truncated away by `> "$LOG_FILE"`.
+preserve_previous_log() {
+  if [[ -f "$LOG_FILE" && -s "$LOG_FILE" ]]; then
+    cp -f "$LOG_FILE" "$LOG_FILE.prev" 2>/dev/null || true
+  fi
+}
+
+# Launch the server in its own session and process group, print its pid.
+#
+# `nohup ... &` plus `disown` only ignores SIGHUP and edits the shell job table:
+# the server keeps the caller's session and process group. Tools that tear down
+# the command range they started (for example the DSH bash tool, which signals
+# the command's whole process group once its session is disposed) then kill
+# Brook as well, hours after the start command returned. `setsid` puts the
+# server in a fresh session and process group, so it only ends when the server
+# exits or the host stops it.
+#
+# setsid may fork when the caller is already a process group leader, so the
+# real pid is written by the new session leader right before it execs node.
+launch_detached() {
+  local node_bin pid=""
+  node_bin="$(command -v node)"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash -c '
+      pid_file="$1"; shift
+      echo "$$" >"$pid_file"
+      exec env "$@"
+    ' _ "$PID_FILE" \
+      BROOK_APP_DATA="$APP_DATA" \
+      BROOK_HOST="$HOST" \
+      BROOK_PORT="$PORT" \
+      BROOK_WEB_DIST="$REPO_ROOT/apps/web/dist" \
+      "$node_bin" "$REPO_ROOT/apps/server/dist/main.js" \
+      </dev/null >"$LOG_FILE" 2>&1 &
+    disown "$!" 2>/dev/null || true
+    for _ in $(seq 1 100); do
+      if [[ -s "$PID_FILE" ]]; then
+        pid="$(tr -d '[:space:]' <"$PID_FILE" 2>/dev/null || true)"
+        [[ "$pid" =~ ^[0-9]+$ ]] && break
+      fi
+      sleep 0.05
+    done
+    if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+      echo "error: could not determine the launched Brook pid" >&2
+      return 1
+    fi
+    printf '%s\n' "$pid"
+    return 0
+  fi
+  # No setsid available: keep the previous nohup behaviour.
+  nohup env \
+    BROOK_APP_DATA="$APP_DATA" \
+    BROOK_HOST="$HOST" \
+    BROOK_PORT="$PORT" \
+    BROOK_WEB_DIST="$REPO_ROOT/apps/web/dist" \
+    "$node_bin" "$REPO_ROOT/apps/server/dist/main.js" \
+    </dev/null >"$LOG_FILE" 2>&1 &
+  pid="$!"
+  disown "$pid" 2>/dev/null || true
+  printf '%s\n' "$pid"
+}
+
 start_process() {
   if is_running; then
     echo "Brook local process is already running (pid $(running_pid)). Use restart or stop." >&2
@@ -343,17 +406,14 @@ start_process() {
   fi
   rm -f "$PID_FILE" "$PORT_FILE" "$HOST_FILE" "$APP_DATA_FILE"
   mkdir -p "$APP_DATA"
+  preserve_previous_log
   echo "Starting Brook on ${HOST}:${PORT}..."
   echo "App data: $APP_DATA"
   echo "Log file: $LOG_FILE"
-  nohup env \
-    BROOK_APP_DATA="$APP_DATA" \
-    BROOK_HOST="$HOST" \
-    BROOK_PORT="$PORT" \
-    BROOK_WEB_DIST="$REPO_ROOT/apps/web/dist" \
-    node "$REPO_ROOT/apps/server/dist/main.js" >"$LOG_FILE" 2>&1 &
-  local pid=$!
-  disown "$pid" 2>/dev/null || true
+  local pid
+  if ! pid="$(launch_detached)"; then
+    exit 1
+  fi
   echo "$pid" > "$PID_FILE"
   echo "$PORT" > "$PORT_FILE"
   echo "$HOST" > "$HOST_FILE"
