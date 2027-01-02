@@ -46,7 +46,7 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-      - name: Show Node version (package.json engines: >=24.22.3)
+      - name: 'Show Node version (package.json engines: >=24.22.3)'
         run: node --version
       - run: pnpm install --frozen-lockfile
       - run: pnpm docs:check
